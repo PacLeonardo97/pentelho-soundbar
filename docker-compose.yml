@@ -1,0 +1,47 @@
+services:
+  teamspeak-soundbot-server:
+    build: { context: ., dockerfile: apps/server/Dockerfile }
+    env_file: .env
+    restart: unless-stopped
+    networks:
+      - internal
+      - teamspeak6_default
+    volumes:
+      - ./data/database:/app/data/database
+      - ./data/sounds:/app/data/sounds
+      - ./data/identity:/app/data/identity
+      - ./data/videos:/app/data/videos
+      - ./data/video-thumbnails:/app/data/video-thumbnails
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3030/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+  teamspeak-soundbot-web:
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    restart: unless-stopped
+    depends_on:
+      teamspeak-soundbot-server: { condition: service_healthy }
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8080}:80"
+    networks:
+      - internal
+      - teamspeak6_default
+    healthcheck:
+      test: [CMD, wget, -q, --spider, "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+networks:
+  internal: {}
+  teamspeak6_default:
+    external: true

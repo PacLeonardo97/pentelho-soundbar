@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS music_tracks(id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_id TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT, duration_ms INTEGER, thumbnail TEXT, url TEXT NOT NULL, playable INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(provider,provider_id));
+CREATE TABLE IF NOT EXISTS music_playlists(id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS music_playlist_tracks(playlist_id INTEGER NOT NULL REFERENCES music_playlists(id) ON DELETE CASCADE, track_id INTEGER NOT NULL REFERENCES music_tracks(id) ON DELETE CASCADE, position INTEGER NOT NULL, PRIMARY KEY(playlist_id,position));
+CREATE TABLE IF NOT EXISTS music_favorites(track_id INTEGER PRIMARY KEY REFERENCES music_tracks(id) ON DELETE CASCADE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS music_history(id INTEGER PRIMARY KEY, track_id INTEGER REFERENCES music_tracks(id) ON DELETE SET NULL, requested_by TEXT NOT NULL, status TEXT NOT NULL, error_message TEXT, played_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_music_history_played_at ON music_history(played_at DESC);

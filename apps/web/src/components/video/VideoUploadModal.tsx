@@ -1,0 +1,151 @@
+import { FileVideo, Upload, X } from "lucide-react";
+import { useRef, useState } from "react";
+
+import type { VideoModel } from "../../hooks/useVideoPlayer";
+import { videoSize } from "../../types/video";
+import { Button, Panel, SectionHeading } from "../ui";
+import { field, labelText } from "../ui-styles";
+
+const acceptedVideoTypes = ".mp4,.mkv,.webm,.mov,.avi";
+
+export function VideoUploadModal({ model, onClose }: { model: VideoModel; onClose: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [dragging, setDragging] = useState(false);
+
+  function select(next: File | undefined) {
+    if (!next) return;
+    setFile(next);
+    setTitle(next.name.replace(/\.[^.]+$/, ""));
+  }
+
+  async function submit() {
+    if (!file) return;
+    if (await model.upload(file, title, description)) onClose();
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="upload-video-title"
+    >
+      <Panel className="my-4 w-full max-w-2xl">
+        <SectionHeading
+          id="upload-video-title"
+          title="Enviar vídeo"
+          description="O arquivo será enviado integralmente ao servidor, sem conversão no navegador."
+        >
+          <Button
+            variant="subtle"
+            icon
+            aria-label="Fechar"
+            disabled={model.uploadProgress !== null}
+            onClick={onClose}
+          >
+            <X size={18} />
+          </Button>
+        </SectionHeading>
+        <button
+          type="button"
+          className={`grid w-full cursor-pointer place-items-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
+            dragging
+              ? "border-blue-400 bg-blue-950/30"
+              : "border-slate-600 bg-[#111a29] hover:border-slate-500"
+          }`}
+          onClick={() => input.current?.click()}
+          onDragEnter={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragOver={(event) => event.preventDefault()}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            select(event.dataTransfer.files[0]);
+          }}
+        >
+          <span className="mb-3 grid size-12 place-items-center rounded-xl bg-blue-600 text-white">
+            <Upload size={23} />
+          </span>
+          <strong className="text-slate-100">Arraste um vídeo ou clique para selecionar</strong>
+          <span className="mt-2 text-sm text-slate-400">MP4, MKV, WebM, MOV ou AVI</span>
+        </button>
+        <input
+          ref={input}
+          className="sr-only"
+          type="file"
+          accept={acceptedVideoTypes}
+          onChange={(event) => select(event.target.files?.[0])}
+        />
+        {file && (
+          <div className="mt-4 flex items-center gap-3 rounded-xl border border-[#2a3547] bg-[#111a29] p-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#253657] text-indigo-300">
+              <FileVideo size={20} />
+            </span>
+            <div className="min-w-0">
+              <strong className="block truncate text-sm text-slate-100">{file.name}</strong>
+              <span className="text-xs text-slate-400">
+                {videoSize(file.size)} · {file.name.split(".").pop()?.toUpperCase()}
+              </span>
+            </div>
+          </div>
+        )}
+        <div className="mt-5 grid gap-4">
+          <label className="grid gap-2">
+            <span className={labelText}>Nome do vídeo</span>
+            <input
+              className={field}
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="Nome exibido na biblioteca"
+            />
+          </label>
+          <label className="grid gap-2">
+            <span className={labelText}>Descrição opcional</span>
+            <textarea
+              className={`${field} min-h-24 py-3`}
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="Contexto ou observações sobre o vídeo"
+            />
+          </label>
+        </div>
+        {model.uploadProgress !== null && (
+          <div className="mt-5">
+            <div className="mb-2 flex justify-between text-sm text-slate-300">
+              <span>Enviando arquivo</span>
+              <strong>{model.uploadProgress}%</strong>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-slate-700">
+              <div
+                className="h-full rounded-full bg-blue-500 transition-[width]"
+                style={{ width: `${model.uploadProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
+        <div className="mt-6 flex flex-wrap justify-end gap-2">
+          {model.uploadProgress !== null ? (
+            <Button variant="danger" onClick={model.cancelUpload}>
+              Cancelar upload
+            </Button>
+          ) : (
+            <>
+              <Button variant="subtle" onClick={onClose}>
+                Cancelar
+              </Button>
+              <Button disabled={!file || !title.trim()} onClick={() => void submit()}>
+                <Upload size={16} /> Enviar vídeo
+              </Button>
+            </>
+          )}
+        </div>
+      </Panel>
+    </div>
+  );
+}

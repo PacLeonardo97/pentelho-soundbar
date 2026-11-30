@@ -1,0 +1,16 @@
+**/node_modules/**
+**/dist/**
+**/build/**
+**/out/**
+**/coverage/**
+**/.cache/**
+**/.vite/**
+**/.turbo/**
+**/*.tsbuildinfo
+vendor/
+data/
+logs/
+tmp/
+package-lock.json
+pnpm-lock.yaml
+yarn.lock

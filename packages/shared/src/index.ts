@@ -1,0 +1,78 @@
+export type BotStatus = { connected: boolean; channelId: string | null; error: string | null };
+export type Sound = {
+  id: number;
+  name: string;
+  original_filename: string;
+  stored_filename: string;
+  file_path: string;
+  mime_type: string;
+  size_bytes: number;
+  duration_ms: number;
+  volume: number;
+  created_at: string;
+  updated_at: string;
+};
+export type Command = {
+  id: number;
+  name: string;
+  description: string;
+  trigger: string;
+  sound_id: number;
+  enabled: number;
+  cooldown_seconds: number;
+  created_at: string;
+  updated_at: string;
+};
+export type WsEvent = { type: string; payload: unknown; at: string };
+
+export type PaginationMeta = {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+};
+export type PaginatedResponse<T> = { data: T[]; meta: PaginationMeta };
+
+export type VideoProvider = "local" | "youtube";
+export type VideoPlaybackState =
+  "IDLE" | "RESOLVING" | "BUFFERING" | "CONNECTING" | "PLAYING" | "PAUSED" | "STOPPING" | "ERROR";
+export interface VideoItem {
+  id: string;
+  provider: VideoProvider;
+  sourceUrl?: string;
+  title: string;
+  description: string;
+  thumbnailUrl: string;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  sizeBytes: number;
+  createdAt: string;
+}
+export interface VideoPlaybackStatus {
+  state: VideoPlaybackState;
+  currentVideo: VideoItem | null;
+  position: number;
+  duration: number | null;
+  volume: number;
+  viewers: number | null;
+  resolution: string;
+  fps: number;
+  bitrateKbps: number;
+  seekable: boolean;
+  error?: string;
+  available: boolean;
+}
+
+export type VideoQueueItem = { id: string; video: VideoItem };
+export type VideoHistoryItem = {
+  id: string;
+  video: VideoItem;
+  playedAt: string;
+  status: "playing" | "completed" | "stopped" | "error";
+  requestedBy: string;
+  error?: string;
+};

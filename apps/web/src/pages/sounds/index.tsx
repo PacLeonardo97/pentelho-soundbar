@@ -1,0 +1,178 @@
+import type { Sound } from "@soundbot/shared";
+import { useQueryClient } from "@tanstack/react-query";
+import { AudioLines, Upload } from "lucide-react";
+import { useState } from "react";
+
+import { Action } from "../../components/Action";
+import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
+import { field } from "../../components/ui-styles";
+import { useApi } from "../../hooks/useApi";
+import { api } from "../../lib/api";
+import { cx } from "../../lib/class-names";
+export function Sounds() {
+  const qc = useQueryClient();
+  const { data = [] } = useApi<Sound[]>("/sounds");
+  const [search, setSearch] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    text: string;
+    error: boolean;
+  } | null>(null);
+  async function upload() {
+    if (!files.length) return;
+    setBusy(true);
+    setFeedback(null);
+
+    let uploaded = 0;
+    const failures: string[] = [];
+    try {
+      for (const file of files) {
+        try {
+          const form = new FormData();
+          form.append("file", file, file.name);
+          await api<Sound>("/sounds", "POST", form);
+          uploaded++;
+        } catch (error) {
+          failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+
+      if (uploaded) await qc.invalidateQueries({ queryKey: ["/sounds"] });
+      setFiles([]);
+      setFeedback({
+        text: [uploaded ? `${uploaded} arquivo(s) enviado(s).` : "", ...failures]
+          .filter(Boolean)
+          .join(" "),
+        error: failures.length > 0,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const visible = data.filter((x) => x.name.toLowerCase().includes(search.toLowerCase()));
+
+  return (
+    <>
+      <PageHeader title="Soundboard" />
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+        <input
+          className={cx(field, "sm:flex-1")}
+          placeholder="Pesquisar sons"
+          aria-label="Pesquisar sons"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <div className="flex gap-3">
+          <label className="inline-flex min-h-10 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#222e45] px-4 text-sm text-slate-200 hover:bg-[#2b3a57] sm:flex-none">
+            <Upload size={16} /> Selecionar áudios
+            <input
+              type="file"
+              multiple
+              className="hidden"
+              accept=".mp3,.ogg,.oga,.wav,.flac,.m4a,audio/mpeg,audio/ogg,audio/wav,audio/flac,audio/mp4"
+              onChange={(e) => {
+                setFiles(Array.from(e.target.files || []));
+                setFeedback(null);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          <Button disabled={!files.length || busy} onClick={upload}>
+            {busy ? "Enviando..." : `Enviar${files.length ? ` (${files.length})` : ""}`}
+          </Button>
+        </div>
+      </div>
+      <div
+        className="mb-6 rounded-xl border border-dashed border-slate-600 bg-[#121b2a] p-5 text-center text-sm text-slate-400 transition-colors hover:border-indigo-400"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          setFiles(Array.from(e.dataTransfer.files));
+          setFeedback(null);
+        }}
+      >
+        Arraste arquivos MP3, OGG, WAV, FLAC ou M4A para cá.
+      </div>
+      {feedback && (
+        <div className="mb-6">
+          <Alert tone={feedback.error ? "error" : "success"}>{feedback.text}</Alert>
+        </div>
+      )}
+      {visible.length === 0 && <Empty>Nenhum som encontrado.</Empty>}
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-4">
+        {visible.map((x) => (
+          <Panel as="div" className="flex min-w-0 flex-col gap-4" key={x.id}>
+            <div className="flex items-start gap-3">
+              <div className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#223252] text-indigo-300">
+                <AudioLines size={20} />
+              </div>
+              <div className="min-w-0">
+                <h2 className="truncate text-lg font-semibold text-slate-100">{x.name}</h2>
+                <p className="text-sm text-slate-400">
+                  {(x.duration_ms / 1000).toFixed(1)}s · {(x.size_bytes / 1048576).toFixed(1)} MB
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <Action label="Transmitir" path="/playback/play" body={{ soundId: x.id }} />
+              <audio
+                className="h-9 w-full min-w-0 flex-1"
+                controls
+                preload="none"
+                src={`/api/sounds/${x.id}/stream`}
+              >
+                <track kind="captions" />
+              </audio>
+            </div>
+            <label className="grid gap-2 text-sm text-slate-300">
+              Volume {x.volume}%
+              <input
+                type="range"
+                min="0"
+                max="100"
+                className="w-full accent-blue-500"
+                defaultValue={x.volume}
+                onMouseUp={(e) =>
+                  void api(`/sounds/${x.id}`, "PATCH", {
+                    volume: Number((e.target as HTMLInputElement).value),
+                  })
+                }
+              />
+            </label>
+            <div className="mt-auto flex flex-wrap gap-2 border-t border-[#2c3749] pt-4">
+              <Button
+                variant="secondary"
+                onClick={async () => {
+                  const name = prompt("Novo nome", x.name);
+                  if (name) {
+                    await api(`/sounds/${x.id}`, "PATCH", { name });
+                    void qc.invalidateQueries();
+                  }
+                }}
+              >
+                Renomear
+              </Button>
+              <Button
+                variant="danger"
+                onClick={async () => {
+                  if (confirm(`Excluir ${x.name}?`)) {
+                    try {
+                      await api(`/sounds/${x.id}`, "DELETE");
+                      void qc.invalidateQueries();
+                    } catch (e) {
+                      alert(String(e));
+                    }
+                  }
+                }}
+              >
+                Excluir
+              </Button>
+            </div>
+          </Panel>
+        ))}
+      </div>
+    </>
+  );
+}

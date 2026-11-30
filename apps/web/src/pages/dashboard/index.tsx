@@ -1,0 +1,63 @@
+import type { BotStatus, Command as BotCommand, PaginatedResponse, Sound } from "@soundbot/shared";
+
+import { Action } from "../../components/Action";
+import { AutoChannelStatus } from "../../components/autoChannel/AutoChannelStatus";
+import { Card } from "../../components/Card";
+import { Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
+import { muted } from "../../components/ui-styles";
+import { useApi } from "../../hooks/useApi";
+import type { Channel, HistoryEntry, User } from "../../types/api";
+import type { PlaybackStatus } from "../../types/music";
+
+export function Dashboard() {
+  const bot = useApi<BotStatus>("/bot/status"),
+    sounds = useApi<Sound[]>("/sounds"),
+    commands = useApi<BotCommand[]>("/commands"),
+    users = useApi<User[]>("/teamspeak/users"),
+    channels = useApi<Channel[]>("/teamspeak/channels"),
+    play = useApi<PlaybackStatus>("/playback/status"),
+    history = useApi<PaginatedResponse<HistoryEntry>>("/history?page=1&limit=8");
+  const recent = history.data?.data ?? [];
+
+  return (
+    <>
+      <PageHeader title="Visão geral" />
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
+        <Card title="Conexão" value={bot.data?.connected ? "Online" : "Offline"} />
+        <Card title="Canal" value={bot.data?.channelId || "—"} />
+        <Card title="Usuários" value={users.data?.length ?? 0} />
+        <Card title="Canais" value={channels.data?.length ?? 0} />
+        <Card title="Sons" value={sounds.data?.length ?? 0} />
+        <Card title="Comandos" value={commands.data?.length ?? 0} />
+      </div>
+      <AutoChannelStatus />
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <Panel>
+          <SectionHeading title="Reprodução" />
+          <p className={muted}>
+            {play.data?.current ? `Som #${play.data.current.soundId}` : "Nenhum som tocando"}
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <Action label="Parar" path="/playback/stop" variant="secondary" />
+            <Action label="Pular" path="/playback/skip" />
+          </div>
+        </Panel>
+        <Panel>
+          <SectionHeading title="Histórico recente" />
+          {recent.length === 0 ? (
+            <Empty>Nada tocado ainda.</Empty>
+          ) : (
+            <ul className="divide-y divide-[#2c3749]">
+              {recent.map((x) => (
+                <li key={x.id} className="truncate py-2.5 text-sm text-slate-400">
+                  <span className="text-slate-200">{x.title || "Áudio removido"}</span> · {x.status}{" "}
+                  · {x.source}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+    </>
+  );
+}

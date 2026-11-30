@@ -1,0 +1,124 @@
+import cookie from "@fastify/cookie";
+import multipart from "@fastify/multipart";
+import rateLimit from "@fastify/rate-limit";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
+import websocket from "@fastify/websocket";
+import Fastify from "fastify";
+
+import { AutoChannelManager, closeQuerySession } from "./auto-channel.js";
+import { db, env, playback, ts } from "./core.js";
+import { createAuth } from "./modules/auth/auth-service.js";
+import { registerChatHandler } from "./modules/teamspeak/chat-handler.js";
+import { registerVideoModule } from "./modules/video/index.js";
+import type { VideoStreamService } from "./modules/video/services/video-stream-service.js";
+import { registerAudioRoutes } from "./transports/http/audio-routes.js";
+import { registerAuthRoutes } from "./transports/http/auth-routes.js";
+import { registerEventsRoutes } from "./transports/http/events-routes.js";
+import { registerMusicRoutes } from "./transports/http/music-routes.js";
+import { registerSettingsRoutes } from "./transports/http/settings-routes.js";
+import { registerSoundboardRoutes } from "./transports/http/soundboard-routes.js";
+import { registerTeamspeakRoutes } from "./transports/http/teamspeak-routes.js";
+import { NotificationHub } from "./transports/websocket/hub.js";
+import { registerWebSocket } from "./transports/websocket/routes.js";
+export async function createApp() {
+  const app = Fastify({
+    logger: {
+      level: process.env.LOG_LEVEL || "info",
+      redact: ["req.headers.authorization", "req.headers.cookie"],
+    },
+    bodyLimit: env.maxUpload + 1024,
+  });
+  await app.register(cookie);
+  await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
+  await app.register(multipart, {
+    limits: { fileSize: env.maxUpload, files: 10 },
+  });
+  await app.register(websocket);
+  await app.register(swagger, {
+    openapi: { info: { title: "TeamSpeak Soundbot API", version: "0.1.0" } },
+  });
+  await app.register(swaggerUi, { routePrefix: "/docs" });
+
+  const { auth, sessions } = createAuth(db);
+  const hub = new NotificationHub();
+  const wsClients = hub.clients;
+  const broadcast = hub.publish;
+  const autoChannel = new AutoChannelManager();
+  ts.onChange = (type, payload) => {
+    if (type.startsWith("bot.")) app.log.info({ type, payload }, "bot");
+    broadcast(type, payload);
+  };
+
+  playback.onChange = (type, payload) => {
+    if (type === "playback.queue.updated")
+      db.prepare(
+        "INSERT INTO settings(key,value) VALUES ('music_queue',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
+      ).run(JSON.stringify(playback.queue));
+    broadcast(type, payload);
+  };
+
+  autoChannel.onEvent = (type, payload) => {
+    app.log.info({ type, payload }, "auto channel");
+    broadcast(type, payload);
+  };
+
+  app.setErrorHandler((error, req, reply) => {
+    req.log.error(error);
+
+    const err = error as Error & { statusCode?: number };
+    reply.code(err.statusCode || 500).send({ error: err.message });
+  });
+  app.get("/api/health", async () => ({ ok: true }));
+  app.get("/api/ready", async () => ({
+    ok: true,
+    database: !!db.prepare("SELECT 1").get(),
+  }));
+  registerAuthRoutes(app, { auth, sessions }, db);
+  registerWebSocket({ app, auth, wsClients, ts, autoChannel });
+  app.addHook("preHandler", async (req) => {
+    if (
+      req.url.startsWith("/api/") &&
+      !["/api/health", "/api/ready", "/api/auth/login"].includes(req.url)
+    )
+      auth(req);
+  });
+  registerTeamspeakRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+  registerSoundboardRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+  registerAudioRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+  registerSettingsRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+  registerMusicRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+  registerEventsRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+
+  let videoStream: VideoStreamService | undefined;
+  await app.register(async (videoApp) => {
+    videoApp.setErrorHandler((error, req, reply) => {
+      req.log.error(error);
+
+      const failure = error as Error & { code?: string; statusCode?: number };
+      const filesystemError = failure.code?.startsWith("E") ?? false;
+      const status = failure.code === "ENOSPC" ? 507 : failure.statusCode || 500;
+      reply.code(status).send({
+        error: filesystemError ? "Falha no armazenamento de vídeos" : failure.message,
+      });
+    });
+    videoStream = await registerVideoModule(videoApp, db, (type, payload) => {
+      if (type !== "video:progress") app.log.info({ type, payload }, "video");
+      broadcast(type, payload);
+    });
+  });
+  registerChatHandler({ app, db, env, ts, playback, autoChannel, broadcast }, async (input) => {
+    if (!videoStream) throw new Error("Módulo de vídeo não inicializado");
+    await videoStream.playInput(input);
+  });
+
+  app.addHook("onClose", async () => {
+    autoChannel.stop();
+    closeQuerySession();
+    playback.suspendForIdle();
+    await ts.disconnect();
+    hub.close();
+  });
+
+  return { app, autoChannel };
+}

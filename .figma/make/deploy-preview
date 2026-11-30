@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+npm exec --workspace @soundbot/web -- vite build
+[[ -d "apps/web/dist" ]] || {
+  echo "Expected build output at apps/web/dist" >&2
+  exit 1
+}
+figma make deploy-preview --build-dir "apps/web/dist"

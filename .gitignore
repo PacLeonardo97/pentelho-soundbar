@@ -1,0 +1,50 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+.output
+.vinxi
+.tanstack/**
+.nitro
+*.local
+
+# Wrangler / Cloudflare
+.wrangler/
+.dev.vars
+
+# Editor directories and files
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+dist/
+.env
+
+# Incremental quality tooling
+.cache/
+*.tsbuildinfo
+
+/apps/server/data/**
+!/apps/server/data/**/
+!/apps/server/data/**/.gitkeep
+
+/data/database/*
+!/data/database/.gitkeep
+
+/data/identity/*
+!/data/identity/.gitkeep
+
+/data/sounds/*
+!/data/sounds/.gitkeep
