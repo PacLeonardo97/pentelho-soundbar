@@ -2,11 +2,14 @@ import { randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 
 import type Database from "better-sqlite3";
 import type { FastifyRequest } from "fastify";
+
+import { environment } from "../../config/env.js";
+
 export function createAuth(db: Database.Database) {
-  const secret = process.env.JWT_SECRET || "";
-  const admin = process.env.ADMIN_USERNAME || "admin";
-  const password = process.env.ADMIN_PASSWORD || "";
-  if (process.env.NODE_ENV === "production" && (!secret || !password))
+  const secret = environment.JWT_SECRET;
+  const admin = environment.ADMIN_USERNAME;
+  const password = environment.ADMIN_PASSWORD;
+  if (environment.NODE_ENV === "production" && (!secret || !password))
     throw new Error("Defina ADMIN_PASSWORD e JWT_SECRET");
   if (password) {
     const existing = db

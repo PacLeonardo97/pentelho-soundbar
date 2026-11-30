@@ -4,7 +4,10 @@ import { type Duplex } from "node:stream";
 
 import ssh2, { type ClientChannel } from "ssh2";
 
-import { db, env, playback, ts } from "./core.js";
+import { readEnvironment } from "./config/env.js";
+import { autoSettings } from "./config/settings.js";
+import { playback, ts } from "./core.js";
+import { settingsService } from "./infrastructure/database/connection.js";
 
 const { Client: SshClient } = ssh2;
 
@@ -34,30 +37,7 @@ type User = { uid: string; channelId: string };
 type Channel = { id: string; name: string };
 export type Snapshot = { users: User[]; channels: Channel[] };
 
-const defaults: Settings = {
-  enabled: process.env.AUTO_CHANNEL_MANAGEMENT_ENABLED !== "false",
-  idleTimeoutSeconds: Number(process.env.AUTO_CHANNEL_IDLE_TIMEOUT_SECONDS || 300),
-  joinDelaySeconds: Number(process.env.AUTO_CHANNEL_JOIN_DELAY_SECONDS || 30),
-  pollIntervalSeconds: Number(process.env.AUTO_CHANNEL_POLL_INTERVAL_SECONDS || 5),
-  disconnectWhenEmpty: process.env.AUTO_CHANNEL_DISCONNECT_WHEN_EMPTY !== "false",
-  selectionStrategy:
-    process.env.AUTO_CHANNEL_SELECTION_STRATEGY === "first_available"
-      ? "first_available"
-      : "most_users",
-  ignoredChannels: [],
-  ignoredUids: [],
-  resumePlaybackOnReconnect: false,
-};
-const row = db.prepare("SELECT value FROM settings WHERE key='auto_channel'").get() as
-  { value: string } | undefined;
-let initial = defaults;
-if (row) {
-  try {
-    initial = { ...defaults, ...JSON.parse(row.value) };
-  } catch {
-    /* retain defaults */
-  }
-}
+const initial: Settings = autoSettings;
 
 function decode(value: string) {
   return value
@@ -91,11 +71,12 @@ const awaitFingerprint = (key: Buffer) =>
   `SHA256:${createHash("sha256").update(key).digest("base64").replace(/=+$/, "")}`;
 /** An independent administrative connection remains active between polls. */
 async function openQuerySession(): Promise<QuerySession> {
-  const host = process.env.TS_QUERY_HOST || env.host;
-  const protocol = process.env.TS_QUERY_PROTOCOL || "ssh";
-  const port = Number(process.env.TS_QUERY_PORT || (protocol === "ssh" ? 10022 : 10011));
-  const user = process.env.TS_QUERY_USER;
-  const password = process.env.TS_QUERY_PASSWORD;
+  const environment = readEnvironment();
+  const host = environment.TS_QUERY_HOST;
+  const protocol = environment.TS_QUERY_PROTOCOL;
+  const port = environment.TS_QUERY_PORT;
+  const user = environment.TS_QUERY_USER;
+  const password = environment.TS_QUERY_PASSWORD;
   if (!host || !user || !password)
     throw new Error(
       "Configure TS_QUERY_HOST, TS_QUERY_USER e TS_QUERY_PASSWORD para monitorar usuários sem áudio",
@@ -118,8 +99,8 @@ async function openQuerySession(): Promise<QuerySession> {
         username: user,
         password,
         readyTimeout: 5000,
-        hostVerifier: process.env.TS_QUERY_HOST_FINGERPRINT
-          ? (key: Buffer) => awaitFingerprint(key) === process.env.TS_QUERY_HOST_FINGERPRINT
+        hostVerifier: environment.TS_QUERY_HOST_FINGERPRINT
+          ? (key: Buffer) => awaitFingerprint(key) === environment.TS_QUERY_HOST_FINGERPRINT
           : undefined,
       });
     }).catch((error) => {
@@ -211,7 +192,7 @@ async function openQuerySession(): Promise<QuerySession> {
       await command(
         `login client_login_name=${escape(user)} client_login_password=${escape(password)}`,
       );
-    await command(`use sid=${Number(process.env.TS_QUERY_SERVER_ID || 1)}`);
+    await command(`use sid=${environment.TS_QUERY_SERVER_ID}`);
 
     const session = { close, command };
     owner.on("close", () => {
@@ -307,9 +288,7 @@ export class AutoChannelManager {
   }
   update(settings: Settings) {
     this.settings = settings;
-    db.prepare(
-      "INSERT INTO settings(key,value) VALUES ('auto_channel',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
-    ).run(JSON.stringify(settings));
+    settingsService.auto(settings);
     this.clearTimers();
     this.retrySeconds = 0;
     this.schedulePoll();

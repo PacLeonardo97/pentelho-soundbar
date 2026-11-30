@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
+import { affectedResources } from "../lib/query-keys";
 import { Button } from "./ui";
 
 export function Action({
@@ -19,7 +20,12 @@ export function Action({
   const qc = useQueryClient();
   const m = useMutation({
     mutationFn: () => api(path, method, body),
-    onSuccess: () => qc.invalidateQueries(),
+    onSuccess: () =>
+      Promise.all(
+        affectedResources(path).map((key) =>
+          qc.invalidateQueries({ queryKey: [key], refetchType: "active" }),
+        ),
+      ),
   });
 
   return (

@@ -40,6 +40,7 @@ export class VideoRtpSource {
     options: { position?: number; volume?: number; media?: VideoMediaSource } = {},
   ) {
     const position = options.position ?? 0;
+    const quality = config.quality;
     const media = options.media;
     const input = (target: string) => [
       "-re",
@@ -76,7 +77,7 @@ export class VideoRtpSource {
       "-t",
       String(duration - position),
       "-vf",
-      `scale=${config.VIDEO_DEFAULT_WIDTH}:${config.VIDEO_DEFAULT_HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=${config.VIDEO_DEFAULT_FPS}`,
+      `scale=${quality.width}:${quality.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=${quality.fps}`,
       "-c:v",
       "libvpx",
       "-deadline",
@@ -86,9 +87,9 @@ export class VideoRtpSource {
       "-threads",
       "2",
       "-b:v",
-      `${config.VIDEO_DEFAULT_BITRATE_KBPS}k`,
+      `${quality.bitrateKbps}k`,
       "-g",
-      String(config.VIDEO_DEFAULT_FPS),
+      String(quality.fps),
       "-payload_type",
       "96",
       "-f",
@@ -144,7 +145,7 @@ export class VideoRtpSource {
   }
   private async transmitAudio(child: ChildProcess) {
     const encoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
-    encoder.encoderCTL(4002, config.VIDEO_AUDIO_BITRATE_KBPS * 1000);
+    encoder.encoderCTL(4002, config.quality.audioBitrateKbps * 1000);
 
     let buffer = Buffer.alloc(0);
     let sequence = randomInt(65536);

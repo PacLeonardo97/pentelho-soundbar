@@ -1,6 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
 
+import { YTDLP_PATH } from "../../config/constants/music.constants.js";
+import { operational } from "../../config/operational.js";
+
 export type AudioInput = { path?: string; url?: string; seekMs?: number; volume?: number };
 
 /** Decoded PCM, bounded to eight seconds; pipe backpressure stops further decoding. */
@@ -29,7 +32,7 @@ export class AudioPipeline {
     this.decoder.stdout!.pipe(this.pcm);
     if (input.url) {
       this.source = spawn(
-        process.env.YTDLP_PATH || "yt-dlp",
+        YTDLP_PATH,
         ["--ignore-config", "--no-playlist", "-f", "bestaudio/best", "-o", "-", "--", input.url],
         { stdio: ["ignore", "pipe", "ignore"] },
       );
@@ -40,7 +43,7 @@ export class AudioPipeline {
 
     this.startup = setTimeout(
       () => this.fail(new Error("Tempo limite aguardando áudio")),
-      Math.max(1, Number(process.env.MUSIC_STREAM_TIMEOUT_SECONDS || 30)) * 1000,
+      operational.MUSIC_STREAM_TIMEOUT_SECONDS * 1000,
     );
   }
   private clearStartup() {

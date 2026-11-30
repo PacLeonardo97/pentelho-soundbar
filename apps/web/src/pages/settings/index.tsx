@@ -20,7 +20,8 @@ export function Settings() {
             ))}
         </dl>
         <p className={`${muted} mt-5`}>
-          Edite o arquivo .env e reinicie os containers para alterar a configuração.
+          As preferências são persistidas no servidor pela API de configurações. O arquivo .env
+          contém apenas infraestrutura e credenciais.
         </p>
       </Panel>
       <AutoChannelSettings />

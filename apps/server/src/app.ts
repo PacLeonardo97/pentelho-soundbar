@@ -7,6 +7,7 @@ import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 
 import { AutoChannelManager, closeQuerySession } from "./auto-channel.js";
+import { environment } from "./config/env.js";
 import { db, env, playback, ts } from "./core.js";
 import { createAuth } from "./modules/auth/auth-service.js";
 import { registerChatHandler } from "./modules/teamspeak/chat-handler.js";
@@ -24,7 +25,7 @@ import { registerWebSocket } from "./transports/websocket/routes.js";
 export async function createApp() {
   const app = Fastify({
     logger: {
-      level: process.env.LOG_LEVEL || "info",
+      level: environment.LOG_LEVEL,
       redact: ["req.headers.authorization", "req.headers.cookie"],
     },
     bodyLimit: env.maxUpload + 1024,
@@ -80,8 +81,17 @@ export async function createApp() {
     if (
       req.url.startsWith("/api/") &&
       !["/api/health", "/api/ready", "/api/auth/login"].includes(req.url)
-    )
-      auth(req);
+    ) {
+      const session = auth(req);
+      if (
+        req.method === "PATCH" &&
+        ["/api/settings", "/api/auto-channel/settings"].includes(req.url.split("?")[0]) &&
+        session.role !== "admin"
+      )
+        throw Object.assign(new Error("Permissão de administrador necessária"), {
+          statusCode: 403,
+        });
+    }
   });
   registerTeamspeakRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerSoundboardRoutes({ app, db, env, ts, playback, autoChannel, broadcast });

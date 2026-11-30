@@ -11,13 +11,9 @@ import Database from "better-sqlite3";
 import Fastify from "fastify";
 
 const dir = mkdtempSync(join(tmpdir(), "soundbot-video-"));
-process.env.DATABASE_PATH = join(dir, "api.sqlite");
-process.env.SOUNDS_PATH = join(dir, "sounds");
-process.env.IDENTITY_PATH = join(dir, "identity");
+process.env.DATA_PATH = dir;
 process.env.VIDEO_ENABLED = "false";
 process.env.VIDEO_LOCAL_ENABLED = "true";
-process.env.VIDEOS_PATH = join(dir, "videos");
-process.env.VIDEO_THUMBNAILS_PATH = join(dir, "thumbs");
 process.env.VIDEO_MAX_UPLOAD_SIZE_MB = "1";
 
 const { VideoLibraryService } =
@@ -74,7 +70,7 @@ void test("biblioteca local preserva MP4, gera thumbnail, pagina, edita e exclui
     const stored = repository.get(result.id)!;
     assert.deepEqual(
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixture created under a private mkdtemp directory or fixed migration URL.
-      readFileSync(join(process.env.VIDEOS_PATH!, stored.stored_filename)),
+      readFileSync(join(join(dir, "videos"), stored.stored_filename)),
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixture created under a private mkdtemp directory or fixed migration URL.
       readFileSync(file),
     );
@@ -89,7 +85,7 @@ void test("biblioteca local preserva MP4, gera thumbnail, pagina, edita e exclui
     await service.delete(result.id);
     assert.equal(repository.list(new PaginationHandler({})).meta.total, 0);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixture created under a private mkdtemp directory or fixed migration URL.
-    assert.deepEqual(readdirSync(process.env.VIDEOS_PATH!), []);
+    assert.deepEqual(readdirSync(join(dir, "videos")), []);
     assert.equal(events.length, 3);
     await assert.rejects(
       service.upload({
@@ -99,7 +95,7 @@ void test("biblioteca local preserva MP4, gera thumbnail, pagina, edita e exclui
       }),
     );
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixture created under a private mkdtemp directory or fixed migration URL.
-    assert.deepEqual(readdirSync(process.env.VIDEOS_PATH!), []);
+    assert.deepEqual(readdirSync(join(dir, "videos")), []);
   } finally {
     db.close();
   }

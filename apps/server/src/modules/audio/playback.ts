@@ -4,9 +4,11 @@ import { join } from "node:path";
 import OpusScript from "opusscript";
 
 import { AudioFrameClock } from "../../audio-clock.js";
+import { MUSIC_MAX_QUEUE_SIZE } from "../../config/constants/music.constants.js";
 import { env } from "../../config/environment.js";
+import { settings } from "../../config/settings.js";
 import { finishMusic, markMusicPlaying, recordMusicQueued } from "../../history.js";
-import { db } from "../../infrastructure/database/connection.js";
+import { db, settingsService } from "../../infrastructure/database/connection.js";
 import { applyPcmVolume } from "../../pcm-volume.js";
 import { ts } from "../teamspeak/teamspeak.js";
 import { AudioPipeline } from "./audio-pipeline.js";
@@ -22,8 +24,6 @@ export type QueueItem = {
   commandId?: number;
 };
 
-const savedMusicVolume = db.prepare("SELECT value FROM settings WHERE key='music_volume'").get() as
-  { value: string } | undefined;
 const savedQueue = db.prepare("SELECT value FROM settings WHERE key='music_queue'").get() as
   { value: string } | undefined;
 let restoredQueue: QueueItem[] = [];
@@ -55,17 +55,13 @@ for (const row of db
       "UPDATE music_history SET status='interrupted',error_message='Fila não restaurada após reinicialização' WHERE id=?",
     ).run(row.id);
 
-const defaultMusicVolume = Number(process.env.MUSIC_DEFAULT_VOLUME ?? 20);
 export class Playback {
   mediaLock = false;
   queue: QueueItem[] = restoredQueue;
   current: QueueItem | null = null;
   queueSuspended = restoredQueue.length > 0;
-  volume = Number(process.env.DEFAULT_VOLUME || 50);
-  musicVolume = Math.max(
-    0,
-    Math.min(100, Number(savedMusicVolume?.value ?? defaultMusicVolume) || 0),
-  );
+  volume = settings.volume;
+  musicVolume = settings.musicVolume;
   progress = 0;
   paused = false;
   repeat: "off" | "one" | "all" = "off";
@@ -82,10 +78,7 @@ export class Playback {
       throw Object.assign(new Error("Pare o vídeo antes de reproduzir música ou efeito sonoro"), {
         statusCode: 409,
       });
-    if (
-      item.musicId &&
-      this.queue.length >= Math.max(1, Number(process.env.MUSIC_MAX_QUEUE_SIZE || 200))
-    )
+    if (item.musicId && this.queue.length >= MUSIC_MAX_QUEUE_SIZE)
       throw new Error("Fila de músicas cheia");
     if (item.musicId) recordMusicQueued(db, item);
     this.queueSuspended = !ts.status.connected;
@@ -373,15 +366,14 @@ export class Playback {
   }
   setVolume(value: number) {
     this.volume = Math.max(0, Math.min(100, value));
+    settingsService.update({ volume: this.volume });
     this.onChange?.("playback.volume.changed", this.volume);
   }
   setMusicVolume(value: number) {
     if (!Number.isInteger(value) || value < 0 || value > 100)
       throw new Error("Volume da música deve estar entre 0 e 100");
     this.musicVolume = value;
-    db.prepare(
-      "INSERT INTO settings(key,value) VALUES ('music_volume',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
-    ).run(String(value));
+    settingsService.update({ musicVolume: value });
     this.onChange?.("playback.music_volume.changed", value);
   }
 }

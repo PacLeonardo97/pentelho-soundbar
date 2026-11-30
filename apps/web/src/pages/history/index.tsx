@@ -1,6 +1,6 @@
 import type { PaginatedResponse } from "@soundbot/shared";
 import { AudioLines, Music2 } from "lucide-react";
-import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
 import { useApi } from "../../hooks/useApi";
@@ -36,7 +36,10 @@ const statusTone: Record<string, string> = {
 };
 
 export function History() {
-  const [page, setPage] = useState(1);
+  const [params, setParams] = useSearchParams();
+  const requested = Number(params.get("page") ?? 1);
+  const page = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
+  const setPage = (next: number) => setParams({ page: String(next) });
   const {
     data: response,
     isPending,

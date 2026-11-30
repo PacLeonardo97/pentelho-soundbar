@@ -1,13 +1,29 @@
-import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { z } from "zod";
 
 import { Alert, Button, Panel } from "../../components/ui";
 import { field } from "../../components/ui-styles";
+import { useAppForm } from "../../forms/form";
 import { api } from "../../lib/api";
 
 export function Login({ done }: { done: () => void }) {
-  const [username, setU] = useState("admin"),
-    [password, setP] = useState(""),
-    [error, setE] = useState("");
+  const mutation = useMutation({
+    mutationFn: (value: { username: string; password: string }) =>
+      api("/auth/login", "POST", value),
+    onSuccess: done,
+  });
+  const form = useAppForm({
+    defaultValues: { username: "admin", password: "" },
+    validators: { onSubmit: z.object({ username: z.string(), password: z.string() }) },
+    onSubmit: async ({ value }) => {
+      try {
+        await mutation.mutateAsync(value);
+      } catch {
+        /* The mutation exposes the backend error below. */
+      }
+    },
+  });
+  const error = mutation.error?.message;
 
   return (
     <div className="grid min-h-screen place-items-center px-4">
@@ -24,31 +40,26 @@ export function Login({ done }: { done: () => void }) {
         <p className="mt-4 text-slate-400">Entrar no painel</p>
         <form
           className="mt-6 grid gap-3"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              await api("/auth/login", "POST", { username, password });
-              done();
-            } catch (x) {
-              setE(String(x));
-            }
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
           }}
         >
-          <input
-            className={field}
-            value={username}
-            onChange={(e) => setU(e.target.value)}
-            placeholder="Usuário"
-            aria-label="Usuário"
-          />
-          <input
-            className={field}
-            type="password"
-            value={password}
-            onChange={(e) => setP(e.target.value)}
-            placeholder="Senha"
-            aria-label="Senha"
-          />
+          <form.AppField name="username">
+            {(input) => (
+              <input.TextInput className={field} placeholder="Usuário" aria-label="Usuário" />
+            )}
+          </form.AppField>
+          <form.AppField name="password">
+            {(input) => (
+              <input.TextInput
+                className={field}
+                type="password"
+                placeholder="Senha"
+                aria-label="Senha"
+              />
+            )}
+          </form.AppField>
           <Button className="mt-1">Entrar</Button>
         </form>
         {error && (

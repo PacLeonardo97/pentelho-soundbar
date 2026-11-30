@@ -2,18 +2,25 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
+import {
+  MUSIC_MAX_PLAYLIST_SIZE,
+  MUSIC_MAX_QUEUE_SIZE,
+  MUSIC_SEARCH_LIMIT,
+} from "../../config/constants/music.constants.js";
+import { settings } from "../../config/settings.js";
 import { MusicRepository } from "../../modules/music/repositories/music-repository.js";
 import { MusicLibraryService } from "../../modules/music/services/music-library-service.js";
-import { classifyMusicInput, musicProviders, musicSearch } from "../../music.js";
+import {
+  classifyMusicInput,
+  isMusicProviderEnabled,
+  musicProviders,
+  musicSearch,
+} from "../../music.js";
 import { id, saveMusicTrack, validate } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
 export function registerMusicRoutes({ app, db, playback, broadcast }: ApplicationContext) {
   const repository = new MusicRepository(db);
-  const library = new MusicLibraryService(
-    repository,
-    broadcast,
-    Math.max(1, Number(process.env.MUSIC_MAX_PLAYLIST_SIZE || 200)),
-  );
+  const library = new MusicLibraryService(repository, broadcast, MUSIC_MAX_PLAYLIST_SIZE);
 
   const musicInput = z.object({
     query: z.string().trim().min(1).max(300),
@@ -25,41 +32,38 @@ export function registerMusicRoutes({ app, db, playback, broadcast }: Applicatio
     async (req) => {
       const b = validate(musicInput, req.query);
 
-      return musicSearch(
-        b.query,
-        b.provider,
-        Math.min(20, Math.max(1, Number(process.env.MUSIC_SEARCH_LIMIT || 20))),
-      );
+      return musicSearch(b.query, b.provider, MUSIC_SEARCH_LIMIT);
     },
   );
   app.post("/api/music/resolve", async (req) => {
-    if (process.env.MUSIC_ENABLED === "false")
+    if (!settings.musicEnabled)
       throw Object.assign(new Error("Music Player desativado"), { statusCode: 503 });
 
     const b = validate(z.object({ url: z.string().url().max(500) }), req.body);
     const url = classifyMusicInput(b.url);
     if (!url) throw Object.assign(new Error("URL inválida"), { statusCode: 400 });
 
-    const provider = musicProviders.find((p) => p.supportsUrl(url));
+    const provider = musicProviders.find(
+      (p) => p.supportsUrl(url) && isMusicProviderEnabled(p.name),
+    );
     if (!provider) throw Object.assign(new Error("Provedor indisponível"), { statusCode: 400 });
 
     return saveMusicTrack(await provider.resolve(url));
   });
   app.post("/api/music/import", async (req) => {
-    if (process.env.MUSIC_ENABLED === "false")
+    if (!settings.musicEnabled)
       throw Object.assign(new Error("Music Player desativado"), { statusCode: 503 });
 
     const b = validate(z.object({ url: z.string().url().max(500) }), req.body);
     const url = classifyMusicInput(b.url);
     if (!url) throw Object.assign(new Error("URL inválida"), { statusCode: 400 });
 
-    const provider = musicProviders.find((p) => p.supportsUrl(url));
+    const provider = musicProviders.find(
+      (p) => p.supportsUrl(url) && isMusicProviderEnabled(p.name),
+    );
     if (!provider) throw Object.assign(new Error("Provedor indisponível"), { statusCode: 400 });
 
-    const tracks = await provider.getPlaylist(
-      url,
-      Math.min(200, Math.max(1, Number(process.env.MUSIC_MAX_PLAYLIST_SIZE || 200))),
-    );
+    const tracks = await provider.getPlaylist(url, MUSIC_MAX_PLAYLIST_SIZE);
     const result = db.transaction(() => {
       const name =
         `Importada: ${provider.name} ${url.searchParams.get("list") || url.pathname.split("/").pop() || ""}`.slice(
@@ -110,14 +114,16 @@ export function registerMusicRoutes({ app, db, playback, broadcast }: Applicatio
   );
   app.get("/api/music/history", async () => library.history());
   app.post("/api/music/queue", async (req) => {
-    if (process.env.MUSIC_ENABLED === "false")
+    if (!settings.musicEnabled)
       throw Object.assign(new Error("Music Player desativado"), { statusCode: 503 });
 
     const b = validate(z.object({ url: z.string().url().max(500) }), req.body);
     const url = classifyMusicInput(b.url);
     if (!url) throw Object.assign(new Error("URL inválida"), { statusCode: 400 });
 
-    const provider = musicProviders.find((p) => p.supportsUrl(url));
+    const provider = musicProviders.find(
+      (p) => p.supportsUrl(url) && isMusicProviderEnabled(p.name),
+    );
     if (!provider) throw Object.assign(new Error("Provedor indisponível"), { statusCode: 400 });
 
     const track = await provider.resolve(url);
@@ -128,7 +134,7 @@ export function registerMusicRoutes({ app, db, playback, broadcast }: Applicatio
       );
 
     const saved = saveMusicTrack(track);
-    if (playback.queue.length >= Number(process.env.MUSIC_MAX_QUEUE_SIZE || 200))
+    if (playback.queue.length >= MUSIC_MAX_QUEUE_SIZE)
       throw Object.assign(new Error("Fila cheia"), { statusCode: 409 });
 
     return playback.enqueue({

@@ -63,17 +63,12 @@ void test("yt-dlp encerrado por timeout informa a causa em vez de null", async (
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- Test fixture path comes from mkdtemp or a fixed migration URL, never a request.
   chmodSync(file, 0o700);
 
-  const previousPath = process.env.YTDLP_PATH,
-    previousTimeout = process.env.MUSIC_SEARCH_TIMEOUT_SECONDS;
-  process.env.YTDLP_PATH = file;
-  process.env.MUSIC_SEARCH_TIMEOUT_SECONDS = "1";
   try {
-    await assert.rejects(ytdlpJson("ytsearch1:Love Is Gone"), /Busca excedeu 1 segundos/);
+    await assert.rejects(
+      ytdlpJson("ytsearch1:Love Is Gone", false, { binary: file, timeoutMs: 1000 }),
+      /Busca excedeu 1 segundos/,
+    );
   } finally {
-    if (previousPath === undefined) delete process.env.YTDLP_PATH;
-    else process.env.YTDLP_PATH = previousPath;
-    if (previousTimeout === undefined) delete process.env.MUSIC_SEARCH_TIMEOUT_SECONDS;
-    else process.env.MUSIC_SEARCH_TIMEOUT_SECONDS = previousTimeout;
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -85,13 +80,12 @@ void test("yt-dlp mostra o erro original do provedor", async () => {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- Test fixture path comes from mkdtemp or a fixed migration URL, never a request.
   chmodSync(file, 0o700);
 
-  const previous = process.env.YTDLP_PATH;
-  process.env.YTDLP_PATH = file;
   try {
-    await assert.rejects(ytdlpJson("ytsearch1:Love Is Gone"), /rede indisponivel/);
+    await assert.rejects(
+      ytdlpJson("ytsearch1:Love Is Gone", false, { binary: file }),
+      /rede indisponivel/,
+    );
   } finally {
-    if (previous === undefined) delete process.env.YTDLP_PATH;
-    else process.env.YTDLP_PATH = previous;
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,0 +1,42 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+
+import { useFeatureUI } from "../state/feature-ui";
+import { Alert } from "./ui";
+function useRequestError(scope: "music" | "video") {
+  const client = useQueryClient();
+
+  return useSyncExternalStore(
+    (listener) => client.getQueryCache().subscribe(listener),
+    () =>
+      client
+        .getQueryCache()
+        .findAll({ type: "active" })
+        .find(
+          (query) =>
+            String(query.queryKey[0]).startsWith(scope === "video" ? "/videos" : "/music") &&
+            query.state.error,
+        )?.state.error?.message ?? "",
+    () => "",
+  );
+}
+
+export function MusicNotice() {
+  const error = useFeatureUI((s) => s.musicError);
+  const requestError = useRequestError("music");
+
+  return error || requestError ? <Alert>{error || requestError}</Alert> : null;
+}
+
+export function VideoNotices() {
+  const error = useFeatureUI((s) => s.videoError);
+  const notice = useFeatureUI((s) => s.videoNotice);
+  const requestError = useRequestError("video");
+
+  return (
+    <>
+      {(error || requestError) && <Alert>{error || requestError}</Alert>}
+      {notice && <Alert tone="success">{notice}</Alert>}
+    </>
+  );
+}

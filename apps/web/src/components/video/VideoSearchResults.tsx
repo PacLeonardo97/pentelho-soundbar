@@ -1,4 +1,4 @@
-import type { VideoModel } from "../../hooks/useVideoPlayer";
+import { useVideoResults } from "../../features/video/hooks";
 import { videoProvider, videoResolution, videoSize, videoTime } from "../../types/video";
 import { Alert, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoActions } from "./VideoActions";
@@ -24,7 +24,8 @@ function ResultsSkeleton() {
   );
 }
 
-export function VideoSearchResults({ model }: { model: VideoModel }) {
+export function VideoSearchResults() {
+  const model = useVideoResults();
   const data = model.results.data;
 
   return (
@@ -36,7 +37,7 @@ export function VideoSearchResults({ model }: { model: VideoModel }) {
       >
         {data && <CountBadge value={data.meta.total} />}
       </SectionHeading>
-      {model.results.isFetching ? (
+      {model.results.isPending && !data && model.hasSearched ? (
         <ResultsSkeleton />
       ) : model.results.error ? (
         <Alert>{model.results.error.message}</Alert>

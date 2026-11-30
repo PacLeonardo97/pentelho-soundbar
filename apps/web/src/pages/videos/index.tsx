@@ -1,7 +1,8 @@
 import { Upload } from "lucide-react";
 import { useState } from "react";
 
-import { Alert, Button, PageHeader } from "../../components/ui";
+import { VideoNotices } from "../../components/FeatureNotices";
+import { Button, PageHeader } from "../../components/ui";
 import { VideoHistory } from "../../components/video/VideoHistory";
 import { VideoLibrary } from "../../components/video/VideoLibrary";
 import { VideoPlayer } from "../../components/video/VideoPlayer";
@@ -9,10 +10,8 @@ import { VideoQueue } from "../../components/video/VideoQueue";
 import { VideoSearch } from "../../components/video/VideoSearch";
 import { VideoSearchResults } from "../../components/video/VideoSearchResults";
 import { VideoUploadModal } from "../../components/video/VideoUploadModal";
-import { useVideoPlayer } from "../../hooks/useVideoPlayer";
 
 export function Videos() {
-  const model = useVideoPlayer();
   const [uploadOpen, setUploadOpen] = useState(false);
 
   return (
@@ -26,21 +25,20 @@ export function Videos() {
           <Upload size={17} /> Enviar vídeo
         </Button>
       </div>
-      {model.error && <Alert>{model.error}</Alert>}
-      {model.notice && <Alert tone="success">{model.notice}</Alert>}
-      <VideoSearch model={model} />
+      <VideoNotices />
+      <VideoSearch />
       <div className="grid items-start gap-4 sm:gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.9fr)]">
         <div className="grid min-w-0 gap-4 sm:gap-6">
-          <VideoSearchResults model={model} />
-          <VideoLibrary model={model} />
-          <VideoHistory model={model} />
+          <VideoSearchResults />
+          <VideoLibrary />
+          <VideoHistory />
         </div>
         <div className="grid min-w-0 gap-4 sm:gap-6">
-          <VideoPlayer model={model} />
-          <VideoQueue model={model} />
+          <VideoPlayer />
+          <VideoQueue />
         </div>
       </div>
-      {uploadOpen && <VideoUploadModal model={model} onClose={() => setUploadOpen(false)} />}
+      {uploadOpen && <VideoUploadModal onClose={() => setUploadOpen(false)} />}
     </div>
   );
 }

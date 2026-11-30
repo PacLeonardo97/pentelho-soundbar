@@ -7,29 +7,40 @@ import type {
   VideoStatus,
 } from "../types/video";
 import { videoRequest } from "../types/video";
-import { api, DEBUG } from "./api";
+import { api } from "./api";
 
 const pageQuery = (page: number, limit = 20) => `page=${page}&limit=${limit}`;
 
 export const videoApi = {
-  library: (page: number) => api<VideoList<VideoItem>>(`/videos?${pageQuery(page)}`),
-  history: (page: number) => api<VideoList<VideoHistoryItem>>(`/videos/history?${pageQuery(page)}`),
-  search: (provider: VideoProvider, query: string, page: number) =>
+  library: (page: number, signal?: AbortSignal) =>
+    api<VideoList<VideoItem>>(`/videos?${pageQuery(page)}`, "GET", undefined, { signal }),
+  history: (page: number, signal?: AbortSignal) =>
+    api<VideoList<VideoHistoryItem>>(`/videos/history?${pageQuery(page)}`, "GET", undefined, {
+      signal,
+    }),
+  search: (provider: VideoProvider, query: string, page: number, signal?: AbortSignal) =>
     api<VideoList<VideoItem>>(
       `/videos/search?provider=${provider}&q=${encodeURIComponent(query)}&${pageQuery(page)}`,
+      "GET",
+      undefined,
+      { signal },
     ),
-  player: async () => {
+  player: async (signal?: AbortSignal) => {
     const status = await api<
       Omit<VideoStatus, "state" | "repeat"> & { state: string; repeat?: VideoStatus["repeat"] }
-    >("/videos/player");
+    >("/videos/player", "GET", undefined, { signal });
 
     return {
       ...status,
+      receivedAt: Date.now(),
       state: status.state.toLowerCase() as VideoStatus["state"],
       repeat: status.repeat ?? "off",
     };
   },
-  queue: (page: number) => api<VideoList<VideoQueueItem>>(`/videos/queue?${pageQuery(page, 100)}`),
+  queue: (page: number, signal?: AbortSignal) =>
+    api<VideoList<VideoQueueItem>>(`/videos/queue?${pageQuery(page, 100)}`, "GET", undefined, {
+      signal,
+    }),
   play: (video: VideoItem) => api("/videos/player/play", "POST", videoRequest(video)),
   enqueue: (video: VideoItem) => api("/videos/queue", "POST", videoRequest(video)),
   update: (id: string, title: string, description: string) =>
@@ -66,33 +77,37 @@ export async function uploadVideo({ file, title, description, signal, onProgress
   data.append("title", title);
   data.append("description", description);
 
-  try {
-    return await new Promise<VideoItem>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      const abort = () => xhr.abort();
-      xhr.open("POST", "/api/videos/upload");
-      xhr.withCredentials = true;
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
-      };
+  signal.throwIfAborted();
 
-      xhr.onload = () => {
-        signal.removeEventListener("abort", abort);
-        try {
-          resolve(parseUploadResponse(xhr));
-        } catch (cause) {
-          reject(cause);
-        }
-      };
+  return await new Promise<VideoItem>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    xhr.open("POST", "/api/videos/upload");
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
 
-      xhr.onerror = () => reject(new Error("Não foi possível enviar o vídeo."));
-      xhr.onabort = () => reject(new DOMException("Upload cancelado.", "AbortError"));
-      signal.addEventListener("abort", abort, { once: true });
-      xhr.send(data);
-    });
-  } catch (cause) {
-    if (!DEBUG || signal.aborted) throw cause;
+    xhr.onload = () => {
+      signal.removeEventListener("abort", abort);
+      try {
+        resolve(parseUploadResponse(xhr));
+      } catch (cause) {
+        reject(cause);
+      }
+    };
 
-    return api<VideoItem>("/videos/upload", "POST", data);
-  }
+    xhr.onerror = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new Error("Não foi possível enviar o vídeo."));
+    };
+
+    xhr.onabort = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new DOMException("Upload cancelado.", "AbortError"));
+    };
+
+    signal.addEventListener("abort", abort, { once: true });
+    xhr.send(data);
+  });
 }

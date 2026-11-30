@@ -7,9 +7,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 const directory = mkdtempSync(join(tmpdir(), "soundbot-prebuffer-"));
-process.env.DATABASE_PATH = join(directory, "test.sqlite");
-process.env.SOUNDS_PATH = join(directory, "sounds");
-process.env.IDENTITY_PATH = join(directory, "identity");
+process.env.DATA_PATH = directory;
 
 const wave = join(directory, "audio.wav");
 execFileSync("ffmpeg", [
@@ -27,14 +25,14 @@ execFileSync("ffmpeg", [
   wave,
 ]);
 
-const provider = join(directory, "provider");
+const provider = join(directory, "yt-dlp");
 // eslint-disable-next-line security/detect-non-literal-fs-filename -- Executable fixture under a fresh mkdtemp directory.
 writeFileSync(
   provider,
   `#!/usr/bin/env node\nimport('node:fs').then(fs=>fs.createReadStream(${JSON.stringify(wave)}).pipe(process.stdout));\n`,
   { mode: 0o700 },
 );
-process.env.YTDLP_PATH = provider;
+process.env.PATH = `${directory}:${process.env.PATH || ""}`;
 
 const { Playback, ts, db } = await import("../src/core.js");
 

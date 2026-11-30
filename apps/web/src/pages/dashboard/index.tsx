@@ -15,7 +15,10 @@ export function Dashboard() {
     commands = useApi<BotCommand[]>("/commands"),
     users = useApi<User[]>("/teamspeak/users"),
     channels = useApi<Channel[]>("/teamspeak/channels"),
-    play = useApi<PlaybackStatus>("/playback/status"),
+    play = useApi<PlaybackStatus, PlaybackStatus["current"]>(
+      "/playback/status",
+      (status) => status.current,
+    ),
     history = useApi<PaginatedResponse<HistoryEntry>>("/history?page=1&limit=8");
   const recent = history.data?.data ?? [];
 
@@ -34,9 +37,7 @@ export function Dashboard() {
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Panel>
           <SectionHeading title="Reprodução" />
-          <p className={muted}>
-            {play.data?.current ? `Som #${play.data.current.soundId}` : "Nenhum som tocando"}
-          </p>
+          <p className={muted}>{play.data ? `Som #${play.data.soundId}` : "Nenhum som tocando"}</p>
           <div className="mt-5 flex flex-wrap gap-2">
             <Action label="Parar" path="/playback/stop" variant="secondary" />
             <Action label="Pular" path="/playback/skip" />

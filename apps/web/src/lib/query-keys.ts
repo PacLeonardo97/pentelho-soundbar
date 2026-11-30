@@ -1,0 +1,25 @@
+export const queryKeys = {
+  resource: (path: string) => {
+    const [base, query] = path.split("?");
+
+    return query === undefined ? [base] : [base, new URLSearchParams(query).toString()];
+  },
+  musicSearch: (query: string, provider: string) => ["/music/search", query, provider],
+  playlist: (id: string) => [`/music/playlists/${id}`],
+  videoLibrary: (page: number) => ["/videos", page],
+  videoHistory: (page: number) => ["/videos/history", page],
+  videoSearch: (q: string, provider: string, page: number) => ["/videos/search", q, provider, page],
+};
+export function affectedResources(path: string) {
+  if (path.startsWith("/bot/"))
+    return ["/bot/status", "/teamspeak/channels", "/teamspeak/users", "/auto-channel/status"];
+  if (path.startsWith("/commands"))
+    return [
+      "/commands",
+      ...(path.endsWith("/execute") ? ["/playback/status", "/playback/queue", "/history"] : []),
+    ];
+  if (path.startsWith("/sounds")) return ["/sounds"];
+  if (path.startsWith("/playback")) return ["/playback/status", "/playback/queue", "/history"];
+
+  return [path.split("?")[0]];
+}

@@ -3,20 +3,22 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { VideoItem, VideoPlaybackStatus } from "@soundbot/shared";
 
+import { SERVER_PORT } from "../../config/constants/server.constants.js";
+import { environment } from "../../config/env.js";
 import { LocalVideoProvider } from "./providers/local-video-provider.js";
 
 const file = process.argv[2];
 if (!file) throw new Error("Uso: npm run video:poc -w @soundbot/server -- /caminho/video.mp4");
 await new LocalVideoProvider().inspect(file, "mp4", "video/mp4");
 
-const base = process.env.VIDEO_POC_API_URL || "http://127.0.0.1:3030";
-const password = process.env.ADMIN_PASSWORD;
+const base = environment.VIDEO_POC_API_URL || `http://127.0.0.1:${SERVER_PORT}`;
+const password = environment.ADMIN_PASSWORD;
 if (!password) throw new Error("Defina ADMIN_PASSWORD no ambiente da PoC");
 
 const login = await fetch(`${base}/api/auth/login`, {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ username: process.env.ADMIN_USERNAME || "admin", password }),
+  body: JSON.stringify({ username: environment.ADMIN_USERNAME, password }),
 });
 if (!login.ok) throw new Error(`Login da PoC: HTTP ${login.status}`);
 

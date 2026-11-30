@@ -1,0 +1,2 @@
+export const VIDEO_MAX_CONCURRENT_STREAMS = 1;
+export const VIDEO_SEARCH_LIMIT = 10;

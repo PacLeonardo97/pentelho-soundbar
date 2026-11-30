@@ -19,6 +19,7 @@ export type QueueItem = {
   title: string;
 };
 export type PlaybackStatus = {
+  receivedAt?: number;
   current: QueueItem | null;
   progressMs: number;
   musicVolume: number;

@@ -1,29 +1,39 @@
+import { useStore } from "@tanstack/react-form";
 import { FileVideo, Upload, X } from "lucide-react";
 import { useRef, useState } from "react";
+import { z } from "zod";
 
-import type { VideoModel } from "../../hooks/useVideoPlayer";
+import { useVideoUpload } from "../../features/video/hooks";
+import { useAppForm } from "../../forms/form";
 import { videoSize } from "../../types/video";
 import { Button, Panel, SectionHeading } from "../ui";
 import { field, labelText } from "../ui-styles";
 
 const acceptedVideoTypes = ".mp4,.mkv,.webm,.mov,.avi";
 
-export function VideoUploadModal({ model, onClose }: { model: VideoModel; onClose: () => void }) {
+export function VideoUploadModal({ onClose }: { onClose: () => void }) {
+  const model = useVideoUpload();
   const input = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const form = useAppForm({
+    defaultValues: { file: null as File | null, title: "", description: "" },
+    validators: {
+      onSubmit: z.object({
+        file: z.custom<File>((value) => value instanceof File),
+        title: z.string().trim().min(1),
+        description: z.string(),
+      }),
+    },
+    onSubmit: async ({ value }) => {
+      if (value.file && (await model.upload(value.file, value.title, value.description))) onClose();
+    },
+  });
+  const file = useStore(form.store, (state) => state.values.file);
   const [dragging, setDragging] = useState(false);
 
   function select(next: File | undefined) {
     if (!next) return;
-    setFile(next);
-    setTitle(next.name.replace(/\.[^.]+$/, ""));
-  }
-
-  async function submit() {
-    if (!file) return;
-    if (await model.upload(file, title, description)) onClose();
+    form.setFieldValue("file", next);
+    form.setFieldValue("title", next.name.replace(/\.[^.]+$/, ""));
   }
 
   return (
@@ -96,23 +106,29 @@ export function VideoUploadModal({ model, onClose }: { model: VideoModel; onClos
           </div>
         )}
         <div className="mt-5 grid gap-4">
-          <label className="grid gap-2">
+          <label htmlFor="upload-title" className="grid gap-2">
             <span className={labelText}>Nome do vídeo</span>
-            <input
-              className={field}
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="Nome exibido na biblioteca"
-            />
+            <form.AppField name="title">
+              {(input) => (
+                <input.TextInput
+                  id="upload-title"
+                  className={field}
+                  placeholder="Nome exibido na biblioteca"
+                />
+              )}
+            </form.AppField>
           </label>
-          <label className="grid gap-2">
+          <label htmlFor="upload-description" className="grid gap-2">
             <span className={labelText}>Descrição opcional</span>
-            <textarea
-              className={`${field} min-h-24 py-3`}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Contexto ou observações sobre o vídeo"
-            />
+            <form.AppField name="description">
+              {(input) => (
+                <input.TextArea
+                  id="upload-description"
+                  className={`${field} min-h-24 py-3`}
+                  placeholder="Contexto ou observações sobre o vídeo"
+                />
+              )}
+            </form.AppField>
           </label>
         </div>
         {model.uploadProgress !== null && (
@@ -139,9 +155,15 @@ export function VideoUploadModal({ model, onClose }: { model: VideoModel; onClos
               <Button variant="subtle" onClick={onClose}>
                 Cancelar
               </Button>
-              <Button disabled={!file || !title.trim()} onClick={() => void submit()}>
-                <Upload size={16} /> Enviar vídeo
-              </Button>
+              <form.Subscribe
+                selector={(state) => Boolean(state.values.file && state.values.title.trim())}
+              >
+                {(valid) => (
+                  <Button disabled={!valid} onClick={() => void form.handleSubmit()}>
+                    <Upload size={16} /> Enviar vídeo
+                  </Button>
+                )}
+              </form.Subscribe>
             </>
           )}
         </div>

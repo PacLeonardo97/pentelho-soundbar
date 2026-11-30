@@ -1,6 +1,7 @@
 import { ListPlus, Play } from "lucide-react";
 
-import type { VideoModel } from "../../hooks/useVideoPlayer";
+import type { useVideoActions } from "../../features/video/hooks";
+type VideoModel = Pick<ReturnType<typeof useVideoActions>, "busy" | "play" | "enqueue">;
 import type { VideoItem } from "../../types/video";
 import { Button } from "../ui";
 

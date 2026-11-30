@@ -137,7 +137,7 @@ export class YouTubeVideoProvider {
     const data = await this.extract(
       youtubeVideoUrl(input),
       signal,
-      `bv[height<=${config.VIDEO_DEFAULT_HEIGHT}][protocol=https]+ba[protocol=https]/b[height<=${config.VIDEO_DEFAULT_HEIGHT}][protocol=https]`,
+      `bv[height<=${config.quality.height}][protocol=https]+ba[protocol=https]/b[height<=${config.quality.height}][protocol=https]`,
     );
     if (data.has_drm || data.is_live || data.live_status === "is_live" || !(data.duration > 0))
       throw Object.assign(

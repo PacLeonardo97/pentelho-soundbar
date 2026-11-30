@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import Database from "better-sqlite3";
 
 import { env } from "../../config/environment.js";
+import { SettingsRepository } from "../../modules/settings/repositories/settings-repository.js";
+import { SettingsService } from "../../modules/settings/services/settings-service.js";
 // eslint-disable-next-line security/detect-non-literal-fs-filename -- Trusted runtime storage directory configured by the operator; no request input.
 mkdirSync(dirname(env.db), { recursive: true });
 // eslint-disable-next-line security/detect-non-literal-fs-filename -- Trusted runtime storage directory configured by the operator; no request input.
@@ -60,3 +62,6 @@ if (!db.prepare("SELECT 1 FROM migrations WHERE version=5").get())
     db.exec(migration);
     db.prepare("INSERT INTO migrations(version) VALUES (5)").run();
   })();
+
+export const settingsService = new SettingsService(new SettingsRepository(db));
+settingsService.initialize();

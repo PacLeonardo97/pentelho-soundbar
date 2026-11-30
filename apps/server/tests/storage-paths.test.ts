@@ -21,6 +21,7 @@ const script = `
 `;
 function paths(cwd: string, overrides: Record<string, string>) {
   const env = { ...process.env };
+  delete env.DATA_PATH;
 
   for (const key of Object.keys(settings)) delete env[key];
 
@@ -40,16 +41,18 @@ void test("armazenamento padrão e relativo usa apps/server/data a partir de qua
 
   for (const cwd of [root, server]) {
     assert.deepEqual(paths(cwd, {}), expected);
+    assert.deepEqual(paths(cwd, { DATA_PATH: "./data" }), expected);
     assert.deepEqual(paths(cwd, settings), expected);
   }
 });
 void test("armazenamento mantém overrides absolutos para volumes e testes isolados", () => {
+  const directory = join(tmpdir(), "soundbot-custom-storage");
   const absolute = Object.fromEntries(
     Object.entries(settings).map(([key, value]) => [
       key,
-      join(tmpdir(), "soundbot-custom-storage", value),
+      join(directory, value.replace(/^data\//, "")),
     ]),
   );
-  assert.deepEqual(paths(root, absolute), absolute);
-  assert.deepEqual(paths(server, absolute), absolute);
+  assert.deepEqual(paths(root, { DATA_PATH: directory }), absolute);
+  assert.deepEqual(paths(server, { DATA_PATH: directory }), absolute);
 });

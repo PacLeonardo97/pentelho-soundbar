@@ -1,16 +1,33 @@
+import { join } from "node:path";
+
+import { STORAGE_LAYOUT } from "./constants/storage.constants.js";
+import { environment } from "./env.js";
+import { operational } from "./operational.js";
+import { settings } from "./settings.js";
 import { storagePath } from "./storage-paths.js";
 
+export const dataPath = storagePath(environment.DATA_PATH, "data");
 export const env = {
-  db: storagePath(process.env.DATABASE_PATH, "data/database/soundbot.sqlite"),
-  sounds: storagePath(process.env.SOUNDS_PATH, "data/sounds"),
-  identity: storagePath(process.env.IDENTITY_PATH, "data/identity"),
-  host: process.env.TS_HOST || "",
-  port: Number(process.env.TS_PORT || 9987),
-  password: process.env.TS_PASSWORD || "",
-  name: process.env.TS_BOT_NAME || "Soundboard Bot",
-  channel: process.env.TS_DEFAULT_CHANNEL || "",
-  channelPassword: process.env.TS_CHANNEL_PASSWORD || "",
-  prefix: process.env.COMMAND_PREFIX || "/pentelho",
-  maxUpload: Number(process.env.MAX_UPLOAD_SIZE_MB || 20) * 1024 * 1024,
-  maxDuration: Number(process.env.MAX_AUDIO_DURATION_SECONDS || 300),
+  db: join(dataPath, STORAGE_LAYOUT.database, STORAGE_LAYOUT.databaseFile),
+  sounds: join(dataPath, STORAGE_LAYOUT.sounds),
+  identity: join(dataPath, STORAGE_LAYOUT.identity),
+  host: environment.TS_HOST,
+  port: environment.TS_PORT,
+  password: environment.TS_PASSWORD,
+  channelPassword: environment.TS_CHANNEL_PASSWORD,
+  get name() {
+    return settings.botName;
+  },
+  get channel() {
+    return settings.channel;
+  },
+  get prefix() {
+    return settings.prefix;
+  },
+  get maxUpload() {
+    return operational.MAX_UPLOAD_SIZE_MB * 1024 * 1024;
+  },
+  get maxDuration() {
+    return operational.MAX_AUDIO_DURATION_SECONDS;
+  },
 };

@@ -1,15 +1,16 @@
 import type { FormEvent } from "react";
 
-import type { MusicPlayerModel } from "../../hooks/useMusicPlayer";
+import { useMusicPlaylists } from "../../features/music/hooks";
 import { cx } from "../../lib/class-names";
 import { Button, Panel, SectionHeading } from "../ui";
 import { field, labelText, muted } from "../ui-styles";
 import { MiniRow } from "./MiniRow";
 
-export function MusicPlaylists({ model }: { model: MusicPlayerModel }) {
+export function MusicPlaylists() {
+  const model = useMusicPlaylists();
   function create(event: FormEvent) {
     event.preventDefault();
-    void model.createPlaylist();
+    void model.form.handleSubmit();
   }
 
   return (
@@ -20,14 +21,16 @@ export function MusicPlaylists({ model }: { model: MusicPlayerModel }) {
         description="Crie uma lista e salve faixas dos resultados."
       />
       <form className="mb-5 flex gap-2.5" onSubmit={create}>
-        <input
-          className={cx(field, "flex-1")}
-          aria-label="Nome da playlist"
-          value={model.playlistName}
-          onChange={(e) => model.setPlaylistName(e.target.value)}
-          placeholder="Nome da playlist"
-          required
-        />
+        <model.form.AppField name="name">
+          {(fieldApi) => (
+            <fieldApi.TextInput
+              className={cx(field, "flex-1")}
+              aria-label="Nome da playlist"
+              placeholder="Nome da playlist"
+              required
+            />
+          )}
+        </model.form.AppField>
         <Button type="submit">Criar</Button>
       </form>
       <label className="grid min-w-0 gap-2">
@@ -50,7 +53,7 @@ export function MusicPlaylists({ model }: { model: MusicPlayerModel }) {
           {model.selectedPlaylist?.tracks.length ? (
             model.selectedPlaylist.tracks.map((track, index) => (
               <MiniRow
-                key={`${track.id}:${index}`}
+                key={track.id}
                 title={`${index + 1}. ${track.title}`}
                 subtitle={track.artist}
               />

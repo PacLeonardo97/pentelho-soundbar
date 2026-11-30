@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   Eye,
   Gauge,
@@ -10,15 +11,33 @@ import {
   Square,
   Volume2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import type { VideoModel } from "../../hooks/useVideoPlayer";
+import { useVideoQueue } from "../../features/video/hooks";
+import { useVideoPlayer, type VideoModel } from "../../hooks/useVideoPlayer";
 import { cx } from "../../lib/class-names";
+import { videoApi } from "../../lib/video-api";
+import { usePlaybackTimeline } from "../../state/playback-timeline";
 import type { VideoStatus } from "../../types/video";
 import { videoProvider, videoStates, videoTime } from "../../types/video";
 import { Button, Panel, SectionHeading } from "../ui";
 import { videoTone } from "../ui-styles";
 import { VideoThumbnail } from "./VideoThumbnail";
+
+function usePosition() {
+  const snapshot = useQuery({
+    queryKey: ["/videos/player"],
+    queryFn: ({ signal }) => videoApi.player(signal),
+    select: (value) => ({ position: value.position, receivedAt: value.receivedAt }),
+    staleTime: 15000,
+  });
+  const tick = usePlaybackTimeline((state) => state.video);
+
+  return {
+    snapshot: snapshot.data?.position ?? 0,
+    tick: tick && tick.receivedAt >= (snapshot.data?.receivedAt ?? 0) ? tick : null,
+  };
+}
 
 const controlClass = "px-2 text-xs";
 
@@ -89,15 +108,17 @@ function PlayerSummary({ status }: { status?: VideoStatus }) {
 }
 
 function Progress({ status }: { status?: VideoStatus }) {
+  const { snapshot, tick } = usePosition();
+  const position = tick?.id === status?.currentVideo?.id ? (tick?.position ?? snapshot) : snapshot;
   const progress =
     status?.duration && status.duration > 0
-      ? Math.min(100, Math.round(((status.position ?? 0) / status.duration) * 100))
+      ? Math.min(100, Math.round((position / status.duration) * 100))
       : 0;
 
   return (
     <div className="mt-5">
       <div className="mb-2 flex justify-between gap-4 text-xs text-slate-400">
-        <span>{videoTime(status?.position)}</span>
+        <span>{videoTime(position)}</span>
         <span>{videoTime(status?.duration ?? 0)}</span>
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-slate-700">
@@ -111,6 +132,7 @@ function Progress({ status }: { status?: VideoStatus }) {
 }
 
 function TransportControls({ model }: { model: VideoModel }) {
+  const { queue } = useVideoQueue();
   const status = model.status;
   const active = Boolean(status?.currentVideo);
   const transitioning = ["resolving", "buffering", "connecting", "stopping"].includes(
@@ -146,7 +168,7 @@ function TransportControls({ model }: { model: VideoModel }) {
       <Button
         variant="secondary"
         className={controlClass}
-        disabled={model.busy || transitioning || (!active && model.queue.length === 0)}
+        disabled={model.busy || transitioning || (!active && queue.length === 0)}
         onClick={() => void model.control("next")}
       >
         <SkipForward size={16} /> Próximo
@@ -164,6 +186,7 @@ function TransportControls({ model }: { model: VideoModel }) {
 }
 
 function PlaybackOptions({ model }: { model: VideoModel }) {
+  const { queue } = useVideoQueue();
   const states = ["off", "one", "all"] as const;
   const repeat = model.status?.repeat ?? "off";
   const repeatLabel = repeat === "one" ? "uma" : repeat === "all" ? "todas" : "desligada";
@@ -172,7 +195,7 @@ function PlaybackOptions({ model }: { model: VideoModel }) {
     <div className="mt-3 flex flex-wrap gap-2">
       <Button
         variant="subtle"
-        disabled={model.busy || model.queue.length < 2}
+        disabled={model.busy || queue.length < 2}
         onClick={() => void model.control("shuffle")}
       >
         <Shuffle size={16} /> Embaralhar
@@ -191,20 +214,29 @@ function PlaybackOptions({ model }: { model: VideoModel }) {
   );
 }
 
-function PlayerSliders({
-  model,
-  seek,
-  setSeek,
-  volume,
-  setVolume,
-}: {
-  model: VideoModel;
-  seek: number;
-  setSeek: (value: number) => void;
-  volume: number;
-  setVolume: (value: number) => void;
-}) {
+function PlayerSliders({ model }: { model: VideoModel }) {
   const status = model.status;
+  const { snapshot, tick } = usePosition();
+  const savedVolume =
+    useQuery({
+      queryKey: ["/videos/player"],
+      queryFn: ({ signal }) => videoApi.player(signal),
+      select: (value) => value.volume,
+      staleTime: 15000,
+    }).data ?? 50;
+  const [seekDraft, setSeek] = useState<number | null>(null);
+  const [volumeDraft, setVolume] = useState<number | null>(null);
+  const seek =
+    seekDraft ?? (tick?.id === status?.currentVideo?.id ? (tick?.position ?? snapshot) : snapshot);
+  const volume = volumeDraft ?? savedVolume;
+  async function commit(kind: "seek" | "volume") {
+    const draft = kind === "seek" ? seekDraft : volumeDraft;
+    if (draft === null || model.busy) return;
+    if (await model.control(kind, kind === "seek" ? { position: draft } : { volume: draft })) {
+      if (kind === "seek") setSeek((current) => (current === draft ? null : current));
+      else setVolume((current) => (current === draft ? null : current));
+    }
+  }
 
   return (
     <div className="mt-5 grid gap-5 border-t border-[#2d3b50] pt-5">
@@ -221,8 +253,8 @@ function PlayerSliders({
           value={seek}
           disabled={!status?.currentVideo || !status.seekable || !status.duration}
           onChange={(event) => setSeek(Number(event.target.value))}
-          onPointerUp={() => void model.control("seek", { position: seek })}
-          onKeyUp={() => void model.control("seek", { position: seek })}
+          onPointerUp={() => void commit("seek")}
+          onKeyUp={() => void commit("seek")}
         />
       </div>
       <div className="grid gap-2">
@@ -241,20 +273,16 @@ function PlayerSliders({
           value={volume}
           disabled={model.busy}
           onChange={(event) => setVolume(Number(event.target.value))}
-          onPointerUp={() => void model.control("volume", { volume })}
-          onKeyUp={() => void model.control("volume", { volume })}
+          onPointerUp={() => void commit("volume")}
+          onKeyUp={() => void commit("volume")}
         />
       </div>
     </div>
   );
 }
 
-export function VideoPlayer({ model }: { model: VideoModel }) {
-  const [seek, setSeek] = useState(0);
-  const [volume, setVolume] = useState(model.status?.volume ?? 50);
-
-  useEffect(() => setSeek(model.status?.position ?? 0), [model.status?.position]);
-  useEffect(() => setVolume(model.status?.volume ?? 50), [model.status?.volume]);
+export function VideoPlayer() {
+  const model = useVideoPlayer();
 
   return (
     <Panel aria-labelledby="video-player-title">
@@ -269,13 +297,7 @@ export function VideoPlayer({ model }: { model: VideoModel }) {
       <Progress status={model.status} />
       <TransportControls model={model} />
       <PlaybackOptions model={model} />
-      <PlayerSliders
-        model={model}
-        seek={seek}
-        setSeek={setSeek}
-        volume={volume}
-        setVolume={setVolume}
-      />
+      <PlayerSliders model={model} />
     </Panel>
   );
 }

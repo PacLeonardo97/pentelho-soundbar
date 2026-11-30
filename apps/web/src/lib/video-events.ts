@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
+import { usePlaybackTimeline } from "../state/playback-timeline";
 import type { VideoStatus } from "../types/video";
 
 export function applyVideoEvent(client: QueryClient, type: string, payload: unknown) {
@@ -12,18 +13,17 @@ export function applyVideoEvent(client: QueryClient, type: string, payload: unkn
       position?: number;
       duration?: number | null;
     } | null;
-    if (progress && typeof progress.position === "number") {
+    if (progress && typeof progress.position === "number" && Number.isFinite(progress.position)) {
       const position = progress.position;
 
-      client.setQueryData<VideoStatus>(["/videos/player"], (old) =>
-        old && old.currentVideo?.id === progress.videoId ? { ...old, position } : old,
-      );
+      if (typeof progress.videoId === "string")
+        usePlaybackTimeline.getState().videoTick(progress.videoId, position);
     }
   } else if (type === "video:state" || type === "video:viewers") {
     const status = payload as Partial<VideoStatus> | null;
     if (status && type === "video:state" && status.state && "currentVideo" in status)
       client.setQueryData<VideoStatus>(["/videos/player"], (old) =>
-        old ? { ...old, ...status } : old,
+        old ? { ...old, ...status, receivedAt: Date.now() } : old,
       );
     else if (status && type === "video:viewers")
       client.setQueryData<VideoStatus>(["/videos/player"], (old) =>

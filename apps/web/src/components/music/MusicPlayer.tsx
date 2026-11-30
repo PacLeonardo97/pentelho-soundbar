@@ -8,28 +8,19 @@ import {
   SkipForward,
   Square,
 } from "lucide-react";
-import type { FormEvent } from "react";
 
-import type { MusicPlayerModel } from "../../hooks/useMusicPlayer";
+import { useMusicPlayer } from "../../hooks/useMusicPlayer";
 import { cx } from "../../lib/class-names";
 import { Button, CountBadge, Panel, SectionHeading } from "../ui";
-import { field, labelText, muted } from "../ui-styles";
+import { muted } from "../ui-styles";
 import { MiniRow } from "./MiniRow";
-
-function formatElapsed(milliseconds: number) {
-  const seconds = Math.floor(milliseconds / 1000);
-
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
+import { MusicElapsed, MusicSeek, MusicVolume } from "./MusicControls";
 
 const ctrl = "px-1.5 text-[13px]";
 
-export function MusicPlayer({ model }: { model: MusicPlayerModel }) {
+export function MusicPlayer() {
+  const model = useMusicPlayer();
   const current = model.status?.current;
-  function seek(event: FormEvent) {
-    event.preventDefault();
-    void model.seek();
-  }
 
   return (
     <Panel aria-labelledby="music-player-title">
@@ -58,9 +49,7 @@ export function MusicPlayer({ model }: { model: MusicPlayerModel }) {
             {current?.title || "Nenhuma música tocando"}
           </strong>
           <small className="text-slate-400">
-            {current
-              ? `${formatElapsed(model.status?.progressMs ?? 0)} · ${current.musicId ? "Música" : "Soundboard"}`
-              : "Adicione uma faixa para começar"}
+            {current ? <MusicElapsed current={current} /> : "Adicione uma faixa para começar"}
           </small>
         </div>
       </div>
@@ -124,40 +113,8 @@ export function MusicPlayer({ model }: { model: MusicPlayerModel }) {
         </Button>
       </div>
       <div className="grid gap-5 border-y border-[#2d3b50] py-5 sm:grid-cols-[minmax(0,1fr)_minmax(130px,165px)]">
-        <label className="grid min-w-0 gap-3">
-          <span className="flex justify-between gap-2.5 text-sm text-slate-300">
-            Volume da música <strong>{model.musicVolume}%</strong>
-          </span>
-          <input
-            className="w-full accent-blue-500"
-            type="range"
-            min="0"
-            max="100"
-            value={model.musicVolume}
-            onChange={(event) => model.setMusicVolume(Number(event.target.value))}
-            onPointerUp={() => void model.commitMusicVolume()}
-            onKeyUp={() => void model.commitMusicVolume()}
-            onBlur={() => void model.commitMusicVolume()}
-          />
-        </label>
-        <form className="grid gap-2" onSubmit={seek}>
-          <label htmlFor="music-seek-seconds" className={labelText}>
-            Ir para segundo
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="music-seek-seconds"
-              className={field}
-              type="number"
-              min="0"
-              value={model.seekSeconds}
-              onChange={(event) => model.setSeekSeconds(event.target.value)}
-            />
-            <Button type="submit" disabled={!current}>
-              Ir
-            </Button>
-          </div>
-        </form>
+        <MusicVolume commit={model.commitMusicVolume} />
+        <MusicSeek enabled={Boolean(current)} seek={model.seek} />
       </div>
       <div className="pt-5">
         <div className="mb-2 flex items-center justify-between gap-4">

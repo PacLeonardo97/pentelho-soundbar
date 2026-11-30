@@ -31,71 +31,717 @@ use the editor.
 
 <!-- LOVABLE:END -->
 
-## Soundbot project
+# SoundBot — Agent Engineering Harness
 
-- The real app is the monorepo in apps/ + packages/; edit only apps/web (user rule; backend apps/server is off-limits). Why: user owns backend separately.
-- No frontend code at the repo root: all frontend (src, public, vite config) lives in apps/web; root package.json is the npm-workspaces monorepo manifest (user-provided, needed in production); its `dev` script only delegates to dev:web, and apps/web vite config pins port 8080 for the preview.
-- apps/web/src/lib/api.ts falls back to apps/web/src/mocks/mockApi.ts when DEBUG=true (apps/web/.env) and the backend fails (network error, 5xx or non-JSON); 4xx backend errors never fall back. Why: develop without backend access.
-- apps/web pages live in pages/<name>/index.tsx exporting a component without a "Page" suffix (user rule).
-- apps/web styling is Tailwind-only: style.css holds just `@import 'tailwindcss'`; shared look lives in components/ui.tsx (Button, Panel, field classes). No other .css files.
+## 1. Purpose
 
-## Verificações obrigatórias
+This document defines the mandatory project-level instructions for all AI agents working on SoundBot, including Lovable, Figma Make, Codex and other development agents.
 
-- Após qualquer alteração de código ou configuração, execute `npm run lint` na raiz e corrija erros e warnings antes de concluir. Não reduza a severidade das regras para fazer o lint passar. Exceções pontuais de segurança exigem revisão e justificativa no local.
-- Execute também typecheck e testes pertinentes quando houver mudança de contratos, regras de negócio ou persistência.
+These instructions are persistent engineering requirements, not optional recommendations.
 
-## Commit e push
+All agents must preserve the existing architecture, functionality, contracts, infrastructure and visual identity.
 
-- Faça commit e push somente depois de criar testes novos para a alteração, quando aplicável, e confirmar que todos os testes, incluindo os novos, passaram, que `npm run typecheck` passou e que `npm run lint` terminou sem erros nem avisos.
-- Todas as mensagens de commit devem ser escritas exclusivamente em inglês.
-- Utilize obrigatoriamente o padrão Conventional Commits 1.0.0.
-- Utilize o formato `<type>(<scope>): <description>`, sendo o escopo opcional.
-- Utilize uma descrição curta, objetiva e específica, preferencialmente com até 72 caracteres.
-- Utilize verbos no imperativo, como `add`, `update`, `fix`, `remove`, `implement` e `refactor`.
-- Não utilize ponto final na descrição do commit.
-- Utilize o corpo do commit para detalhar alterações complexas quando necessário.
-- O corpo e os rodapés do commit também devem ser escritos exclusivamente em inglês.
-- Cada commit deve representar uma alteração lógica, coesa e independente sempre que possível.
-- Não inclua arquivos temporários, credenciais, segredos, dados locais ou artefatos desnecessários nos commits.
-- Utilize os seguintes tipos de commit:
+## 2. Mandatory skills
 
-| Tipo       | Finalidade                                               |
-| ---------- | -------------------------------------------------------- |
-| `feat`     | Introdução de novas funcionalidades                      |
-| `fix`      | Correção de bugs                                         |
-| `docs`     | Alterações na documentação                               |
-| `style`    | Formatação sem alteração de comportamento                |
-| `refactor` | Reestruturação de código sem alteração funcional         |
-| `perf`     | Melhorias de desempenho                                  |
-| `test`     | Criação ou atualização de testes                         |
-| `build`    | Alterações no build ou nas dependências                  |
-| `ci`       | Alterações em pipelines de integração e entrega contínua |
-| `chore`    | Manutenção geral do projeto                              |
-| `revert`   | Reversão de alterações anteriores                        |
+Before planning, implementing, modifying, refactoring or reviewing frontend code, agents MUST read and follow:
 
-- Para breaking changes, utilize `!` após o tipo ou escopo e documente a alteração no rodapé `BREAKING CHANGE:`.
-- Não reescreva históricos compartilhados nem execute force push sem autorização explícita.
+| Skill                | Path                                           | Scope                                                                                         |
+| -------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Frontend Engineering | `.agents/skills/frontend-engineering/SKILL.md` | Architecture, state management, forms, rendering, WebSocket, performance and visual stability |
 
-Exemplos de mensagens válidas:
+The skill is the canonical source of frontend engineering standards.
+
+Agents must:
+
+- Read the applicable skill before modifying code.
+- Inspect existing implementations before introducing new abstractions.
+- Apply the skill throughout the implementation.
+- Validate compliance before completing the task.
+- Report requirements that could not be verified.
+
+Do not duplicate or redefine skill requirements in individual implementations.
+
+Do not modify, weaken, remove or bypass a skill to make an implementation pass.
+
+Changes to engineering standards require explicit user approval.
+
+If a required skill cannot be accessed, report the limitation and do not proceed with architectural changes based on assumptions.
+
+## 3. Project structure
+
+SoundBot is an npm workspaces monorepo.
+
+```text
+.
+├── AGENTS.md
+├── .agents/
+│   └── skills/
+│       └── frontend-engineering/
+│           └── SKILL.md
+├── apps/
+│   ├── server/
+│   └── web/
+├── packages/
+│   ├── shared/
+│   └── code-style/
+└── package.json
+```
+
+### Workspace responsibilities
+
+- `apps/server`: backend application.
+- `apps/web`: React + Vite frontend application.
+- `packages/shared`: shared contracts and types.
+- `packages/code-style`: shared engineering and code-style configuration.
+- Root `package.json`: npm workspaces manifest and workspace scripts.
+
+The root package manifest is required for development and production.
+
+The root `dev` script delegates to `dev:web`.
+
+The frontend Vite configuration uses port `8080` for preview.
+
+Do not create frontend source code, public assets or Vite configuration at the repository root.
+
+## 4. Agent responsibilities and boundaries
+
+### Frontend agents
+
+Lovable, Figma Make and agents assigned to frontend tasks must restrict application code changes to `apps/web`.
+
+They may read backend code and shared contracts to understand existing behavior.
+
+They must not modify:
+
+- `apps/server`.
+- Backend business logic.
+- Database schemas or migrations.
+- Backend REST contracts.
+- Backend WebSocket contracts.
+- Docker infrastructure.
+- Shared packages.
+- Root workspace configuration.
+- Engineering skills.
+
+Exceptions require explicit user authorization.
+
+Frontend dependency changes must remain scoped to the frontend workspace. Necessary lockfile updates are allowed when they correspond to authorized frontend dependency changes.
+
+### Backend agents
+
+Agents explicitly assigned to backend tasks may modify backend code within the authorized scope.
+
+Do not assume that authorization to modify the frontend grants authorization to modify the backend, or vice versa.
+
+### Cross-workspace changes
+
+Changes involving shared contracts, root configuration, shared Code Style, infrastructure or multiple workspaces require explicit authorization.
+
+If a frontend feature requires an unavailable backend capability, document the required contract and report the dependency.
+
+Do not invent backend endpoints or silently implement alternative infrastructure.
+
+## 5. Frontend engineering standards
+
+All frontend implementations must comply with the Frontend Engineering skill.
+
+### Technology stack
+
+Use the existing project stack:
+
+- React.
+- TypeScript.
+- Vite.
+- Tailwind CSS.
+- Zustand.
+- TanStack Query.
+- TanStack Form.
+- Zod.
+- TanStack Virtual, when justified.
+- Shared ESLint and Prettier configuration.
+
+Do not introduce:
+
+- React Hook Form.
+- Redux.
+- Alternative state management libraries.
+- Alternative form management libraries.
+- Supabase or Firebase as replacement backend infrastructure.
+- Additional authentication systems.
+- Alternative CSS frameworks.
+
+New dependencies outside the established stack require justification and explicit approval.
+
+### State ownership
+
+| State category              | Owner                             |
+| --------------------------- | --------------------------------- |
+| Local UI state              | `useState`                        |
+| Complex local transitions   | `useReducer`                      |
+| Shared client state         | Zustand                           |
+| Remote server state         | TanStack Query                    |
+| Form state                  | TanStack Form                     |
+| Navigation state            | Router / URL                      |
+| Derived state               | Selectors or derived calculations |
+| Non-reactive mutable values | `useRef`                          |
+| Stable dependencies         | React Context                     |
+
+Every state must have a clearly defined owner.
+
+Avoid duplicated state and unnecessary state elevation.
+
+Do not migrate local state into global stores without a concrete requirement.
+
+### Performance requirements
+
+- Use granular subscriptions.
+- Isolate high-frequency state updates.
+- Preserve component identity.
+- Preserve unchanged object references.
+- Avoid unnecessary remounts.
+- Avoid unstable keys.
+- Avoid redundant effects.
+- Avoid monolithic pages and stores.
+- Avoid indiscriminate memoization.
+- Do not disable React StrictMode to hide defects.
+
+Playback progress, volume, metrics and WebSocket events must not cause unrelated components to render unnecessarily.
+
+Follow the detailed requirements in the Frontend Engineering skill.
+
+## 6. Frontend organization
+
+Use feature-oriented architecture where appropriate.
+
+Pages should primarily compose components and features.
+
+Keep business logic, state management, API integrations and rendering responsibilities separated.
+
+Page components must follow the existing convention:
+
+```text
+apps/web/src/pages/<name>/index.tsx
+```
+
+Page components must be exported without a `Page` suffix.
+
+Example:
+
+```tsx
+export function Music() {
+  return (
+    <>
+      <MusicSearch />
+      <MusicLibrary />
+      <MusicQueue />
+      <MusicPlayer />
+    </>
+  );
+}
+```
+
+Do not centralize all feature state inside page components.
+
+Do not introduce unnecessary directories, abstractions or architectural layers.
+
+Inspect and reuse existing components, hooks, services and utilities before creating new ones.
+
+## 7. Styling and design system
+
+The frontend uses Tailwind CSS exclusively.
+
+The existing `style.css` must contain only the Tailwind CSS import:
+
+```css
+@import "tailwindcss";
+```
+
+Do not create additional CSS files.
+
+Shared visual components and styling conventions are maintained in:
+
+```text
+apps/web/src/components/ui.tsx
+```
+
+Reuse existing components, including Button, Panel and shared field classes.
+
+Preserve:
+
+- Visual identity.
+- Design tokens.
+- Typography.
+- Spacing.
+- Responsive behavior.
+- Light and dark themes.
+- Accessibility.
+- Component variants.
+
+Do not redesign unrelated interfaces.
+
+Do not introduce inline styles or alternative styling systems when Tailwind utilities can express the same behavior.
+
+## 8. Visual stability
+
+All frontend changes must preserve visual continuity during state updates.
+
+Distinguish between:
+
+- Initial loading.
+- Background fetching.
+- Mutation.
+- Reconnecting.
+- Empty.
+- Error.
+- Ready.
+
+During background updates, preserve:
+
+- Existing content.
+- Component identity.
+- Scroll position.
+- Input focus.
+- Form values.
+- Modal state.
+- Selection.
+- Layout dimensions.
+
+Do not replace existing content with skeletons during background fetching.
+
+Do not remount components to update individual properties.
+
+Reserve dimensions for asynchronous content and images.
+
+Use tabular numbers for frequently changing numeric values.
+
+Avoid unnecessary animations and layout shifts.
+
+Respect `prefers-reduced-motion`.
+
+## 9. API integration
+
+Reuse the existing API client:
+
+```text
+apps/web/src/lib/api.ts
+```
+
+Reuse existing authentication, request handling and error handling mechanisms.
+
+Use shared contracts from `@soundbot/shared` when available.
+
+Do not:
+
+- Create parallel HTTP clients unnecessarily.
+- Invent backend endpoints.
+- Duplicate existing contracts.
+- Expose credentials.
+- Silently change request or response formats.
+- Implement backend business logic in frontend components.
+
+Use TanStack Query for remote state, caching, queries and mutations.
+
+Centralize query keys and invalidate only affected resources.
+
+## 10. Development mocks
+
+The existing mock implementation is located at:
+
+```text
+apps/web/src/mocks/mockApi.ts
+```
+
+The existing API client supports mock fallback when `DEBUG=true` is configured in `apps/web/.env` and the backend request fails because of:
+
+- Network errors.
+- HTTP 5xx responses.
+- Invalid or non-JSON responses.
+
+HTTP 4xx responses must never trigger mock fallback.
+
+Mock fallback exists exclusively to support development without backend access.
+
+Requirements:
+
+- Mock contracts must match real backend contracts.
+- Mock pagination must follow the real pagination contract.
+- Mock behavior must remain isolated from production.
+- Mock responses must not be presented as successful real backend operations.
+- Do not silently mask production backend failures.
+- Do not automatically replay failed mutations against mocks in a way that implies a real operation succeeded.
+- Do not introduce additional mock systems unnecessarily.
+
+When backend contracts change through authorized work, update the corresponding consumers, mocks and tests together.
+
+## 11. WebSocket integration
+
+Reuse the centralized WebSocket connection.
+
+Do not create one connection per component or feature.
+
+Route incoming events to domain-specific handlers.
+
+Update only affected Zustand stores or TanStack Query caches.
+
+Requirements:
+
+- Granular subscriptions.
+- Listener cleanup.
+- Duplicate listener prevention.
+- Controlled reconnection.
+- State resynchronization after reconnecting.
+- Preservation of the last valid state.
+- Isolation of high-frequency events.
+
+Do not propagate every WebSocket event through a global React Context.
+
+Do not invalidate the entire query cache after receiving an event.
+
+Do not refetch unrelated resources.
+
+Progress events must update only the consumers of playback progress.
+
+Queue events must update only affected queue resources and consumers.
+
+## 12. Pagination contract
+
+All new GET endpoints that return collections must use pagination.
+
+When an existing collection endpoint is intentionally migrated, update its consumers, mocks and tests together.
+
+Do not silently change existing API contracts.
+
+Frontend agents must consume the pagination contract without modifying backend implementations.
+
+### Query parameters
+
+| Parameter | Type    | Default | Constraints           |
+| --------- | ------- | ------- | --------------------- |
+| `page`    | Integer | `1`     | Positive integer      |
+| `limit`   | Integer | `20`    | Between `1` and `100` |
+
+Invalid values, fractional values, negative values, arrays and offsets outside the safe integer range must return HTTP `400`.
+
+### Response
+
+HTTP `200`:
+
+```json
+{
+  "data": [],
+  "meta": {
+    "page": 1,
+    "limit": 20,
+    "total": 0,
+    "totalPages": 0,
+    "hasNextPage": false,
+    "hasPreviousPage": false
+  }
+}
+```
+
+### Semantics
+
+- `total` counts all records matching the filters before pagination.
+- `totalPages = Math.ceil(total / limit)`.
+- `hasNextPage = page < totalPages`.
+- `hasPreviousPage = page > 1`.
+- A page beyond the last page returns an empty `data` array while preserving the requested page and correct total.
+- An empty collection has `totalPages: 0`.
+
+### Backend implementation
+
+For authorized backend tasks, use:
+
+```text
+apps/server/src/shared/pagination-handler.ts
+```
+
+Reuse:
+
+- `PaginationHandler`.
+- `PaginatedResponse<T>`.
+- `PaginationMeta`.
+
+Shared pagination types are provided by `@soundbot/shared`.
+
+Repositories must:
+
+- Execute counting and pagination in the database.
+- Use parameterized queries.
+- Use deterministic ordering.
+- Use `LIMIT` and `OFFSET`.
+- Avoid loading complete collections into memory.
+- Maintain consistency between count and returned records.
+- Use transactions when appropriate.
+
+### Frontend implementation
+
+Frontend consumers must:
+
+- Consume `data` and `meta`.
+- Include page, limit, filters and sorting in query keys.
+- Use TanStack Query for paginated resources.
+- Preserve existing data during background fetching.
+- Use placeholder data during page transitions when appropriate.
+- Avoid unnecessary requests.
+- Preserve pagination and filters during unrelated updates.
+- Invalidate only affected resource queries.
+- Keep mocks consistent with backend pagination.
+
+### Playback history
+
+`GET /api/history` follows this pagination contract.
+
+The backend ordering is:
+
+```sql
+played_at DESC, id DESC, kind ASC
+```
+
+WebSocket events affecting history must update or invalidate the affected history query family, including relevant cached pages.
+
+Do not invalidate unrelated query families.
+
+Avoid triggering immediate refetches for inactive pages unnecessarily.
+
+## 13. Code Style
+
+All code must comply with the shared Code Style workspace:
+
+```text
+packages/code-style/
+```
+
+Reuse the existing ESLint, Prettier and TypeScript configurations.
+
+Do not:
+
+- Create conflicting local configurations.
+- Reduce rule severity to make lint pass.
+- Disable rules globally to hide defects.
+- Introduce unnecessary `eslint-disable` directives.
+- Introduce unnecessary `@ts-ignore` or `@ts-nocheck` directives.
+- Bypass type checking.
+- Introduce explicit `any` merely to avoid proper typing.
+
+Exceptions require a concrete technical justification.
+
+Security-related exceptions require explicit review and local documentation.
+
+Changes to shared Code Style require explicit user authorization.
+
+## 14. Testing and regression prevention
+
+Every implementation must preserve existing functionality.
+
+Create or update tests when applicable.
+
+Performance-related changes must include regression coverage where practical.
+
+Validate:
+
+- Component identity.
+- Granular subscriptions.
+- Unnecessary remounts.
+- Duplicate requests.
+- Duplicate WebSocket listeners.
+- Form stability.
+- Focus preservation.
+- Scroll preservation.
+- Loading transitions.
+- Layout stability.
+- Playback state isolation.
+
+Reuse the existing test infrastructure.
+
+Do not delete or weaken existing tests to make an implementation pass.
+
+Do not fabricate test results.
+
+## 15. Mandatory quality gates
+
+After any code or configuration change, execute the applicable project scripts from the repository root.
+
+Required checks:
+
+```bash
+npm run lint
+npm run format:check
+npm run typecheck
+npm run test
+npm run build
+```
+
+Use the actual script names defined in the repository.
+
+Do not create or modify root scripts without authorization.
+
+Lint must complete without errors or warnings.
+
+Relevant tests must pass, including newly created regression tests.
+
+Type checking and build must pass.
+
+For changes involving high-frequency frontend updates, use React Profiler or equivalent instrumentation when available.
+
+If a required check cannot be executed because of environment limitations, missing scripts or unavailable dependencies:
+
+- Report the exact limitation.
+- Report which checks were executed.
+- Report which checks remain unverified.
+- Do not claim that unexecuted checks passed.
+- Do not bypass commit and push requirements.
+
+## 16. Definition of Done
+
+An implementation is complete only when:
+
+- The requested functionality is implemented.
+- Applicable engineering skills have been followed.
+- Changes remain within the authorized scope.
+- Existing functionality is preserved.
+- Existing API contracts are respected.
+- State ownership is explicit.
+- Subscriptions are granular.
+- No unnecessary state duplication is introduced.
+- No unnecessary remounts are introduced.
+- Visual stability is preserved.
+- Accessibility is preserved.
+- Relevant tests pass.
+- Required quality gates pass.
+
+Any unverified requirement must be explicitly reported.
+
+Do not weaken engineering standards to deliver a feature faster.
+
+## 17. Commit and push
+
+Only commit and push after:
+
+- Creating or updating tests when applicable.
+- Confirming that all relevant tests pass.
+- Confirming that `npm run typecheck` passes.
+- Confirming that `npm run lint` completes without errors or warnings.
+- Confirming that the remaining applicable quality gates pass.
+
+Commit and push only when authorized by the user or the active development workflow.
+
+All commit messages must be written exclusively in English.
+
+Follow Conventional Commits 1.0.0.
+
+Required format:
+
+```text
+<type>(<scope>): <description>
+```
+
+The scope is optional.
+
+Requirements:
+
+- Use a short, objective and specific description.
+- Prefer a maximum of 72 characters.
+- Use imperative verbs such as `add`, `update`, `fix`, `remove`, `implement` and `refactor`.
+- Do not end the description with a period.
+- Use the commit body to explain complex changes when necessary.
+- Write commit bodies and footers exclusively in English.
+- Keep each commit logical, cohesive and independent whenever possible.
+- Do not include temporary files, credentials, secrets, local data or unnecessary artifacts.
+
+### Commit types
+
+| Type       | Purpose                                       |
+| ---------- | --------------------------------------------- |
+| `feat`     | New functionality                             |
+| `fix`      | Bug fixes                                     |
+| `docs`     | Documentation changes                         |
+| `style`    | Formatting without behavioral changes         |
+| `refactor` | Code restructuring without functional changes |
+| `perf`     | Performance improvements                      |
+| `test`     | Test creation or updates                      |
+| `build`    | Build or dependency changes                   |
+| `ci`       | Continuous integration and delivery changes   |
+| `chore`    | General maintenance                           |
+| `revert`   | Reverting previous changes                    |
+
+For breaking changes, use `!` after the type or scope and document the change in a `BREAKING CHANGE:` footer.
+
+Do not rewrite published Git history.
+
+Do not force push, rebase, amend or squash commits that have already been pushed to the Lovable-connected branch.
+
+### Valid examples
 
 ```text
 feat(soundbar): add YouTube Music playback
 feat(video): implement local video streaming
 feat(teamspeak): add YouTube video broadcasting
 fix(player): handle playback interruption
+fix(frontend): prevent unnecessary component remounts
 refactor(backend): improve media processing
+refactor(frontend): isolate player state subscriptions
+refactor(forms): migrate forms to TanStack Form
+perf(websocket): isolate high-frequency playback events
+perf(frontend): eliminate loading flicker
 test(soundbar): add playback integration tests
+test(frontend): verify form state preservation
+docs(harness): add frontend engineering standards
 docs: update project documentation
 chore(deps): update project dependencies
 ```
 
-## Contrato de paginação de listas
+## 18. Agent execution workflow
 
-- Todo novo GET que retorna uma lista deve usar paginação. Ao alterar um GET de lista existente, adote o mesmo contrato e atualize seus consumidores, mocks e testes juntos. A migração dos demais GETs existentes deve ser explícita, sem mudar contratos silenciosamente.
-- Query: `page` (inteiro positivo, padrão `1`) e `limit` (inteiro de `1` a `100`, padrão `20`). Valores inválidos, fracionários, negativos, arrays e offsets fora do intervalo seguro retornam HTTP `400`.
-- Resposta HTTP `200`: `{ "data": [], "meta": { "page": 1, "limit": 20, "total": 0, "totalPages": 0, "hasNextPage": false, "hasPreviousPage": false } }`.
-- `total` conta todos os registros correspondentes aos filtros, antes da paginação; `totalPages = Math.ceil(total / limit)`. `hasNextPage = page < totalPages`; `hasPreviousPage = page > 1`.
-- Página além da última retorna `data: []` e mantém a página solicitada e o total correto. Coleção vazia tem `totalPages: 0`.
-- Use `PaginationHandler` em `apps/server/src/shared/pagination-handler.ts`; tipos `PaginatedResponse<T>` e `PaginationMeta` ficam em `@soundbot/shared`.
-- Repositories devem executar contagem e `LIMIT/OFFSET` no banco, com parâmetros vinculados e ordenação determinística. Evite carregar a coleção inteira para depois paginar. Mantenha contagem e itens consistentes, usando transação quando aplicável.
-- O histórico `GET /api/history` segue esse contrato; ordena por `played_at DESC, id DESC, kind ASC`. Frontend e mocks devem consumir `data` e `meta`, e invalidar todas as páginas afetadas por eventos WebSocket.
+Before implementation:
+
+1. Read this document.
+2. Read all applicable skills.
+3. Identify the authorized scope.
+4. Inspect existing implementations.
+5. Identify reusable components and services.
+6. Identify affected contracts and state owners.
+7. Identify potential regressions.
+
+During implementation:
+
+1. Make incremental changes.
+2. Preserve existing architecture.
+3. Follow the applicable skills.
+4. Avoid unrelated changes.
+5. Maintain a working application.
+6. Add or update relevant tests.
+
+After implementation:
+
+1. Review the changes.
+2. Verify architectural compliance.
+3. Execute mandatory quality gates.
+4. Verify relevant regression scenarios.
+5. Report implemented changes.
+6. Report validation results.
+7. Report limitations and unverified requirements.
+8. Commit and push only when authorized and all requirements are satisfied.
+
+## 19. Harness governance
+
+The project engineering harness consists of:
+
+- `AGENTS.md`.
+- Versioned skills under `.agents/skills/`.
+- Shared Code Style configuration.
+- TypeScript configuration.
+- Automated tests.
+- Build validation.
+- CI quality gates, when configured.
+
+The same engineering standards apply to Lovable, Figma Make, Codex and any other development agent.
+
+Tool-specific project instructions must remain consistent with the canonical skills.
+
+Do not introduce conflicting architectural standards between development tools.
+
+Do not modify the harness without explicit user approval.
+
+When an implementation conflicts with the harness, correct the implementation rather than weakening the harness.

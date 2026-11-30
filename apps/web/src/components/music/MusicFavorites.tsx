@@ -1,10 +1,12 @@
 import { Heart, Play, Trash2 } from "lucide-react";
 
-import type { MusicPlayerModel } from "../../hooks/useMusicPlayer";
+import { useMusicFavorites } from "../../features/music/hooks";
 import { Button, Empty, Panel, SectionHeading } from "../ui";
 import { MiniRow } from "./MiniRow";
 
-export function MusicFavorites({ model }: { model: MusicPlayerModel }) {
+export function MusicFavorites() {
+  const model = useMusicFavorites();
+
   return (
     <Panel aria-labelledby="music-favorites-title">
       <SectionHeading

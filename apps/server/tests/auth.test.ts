@@ -12,25 +12,30 @@ const port = 3030 + Math.floor(Math.random() * 20000);
 const base = `http://127.0.0.1:${port}`;
 let child: ChildProcess | undefined;
 async function start(password: string) {
-  child = spawn(process.execPath, ["apps/server/dist/index.js"], {
-    cwd: root,
-    env: {
-      ...process.env,
-      NODE_ENV: "production",
-      SERVER_PORT: String(port),
-      TS_HOST: "",
-      DATABASE_PATH: join(dir, "db.sqlite"),
-      SOUNDS_PATH: join(dir, "sounds"),
-      IDENTITY_PATH: join(dir, "identity"),
-      VIDEOS_PATH: join(dir, "videos"),
-      VIDEO_THUMBNAILS_PATH: join(dir, "video-thumbnails"),
-      ADMIN_USERNAME: "admin",
-      ADMIN_PASSWORD: password,
-      JWT_SECRET: "test-secret",
-      COOKIE_SECURE: "false",
+  child = spawn(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `const { createApp } = await import("./apps/server/src/app.ts"); const { app } = await createApp(); await app.listen({ port: ${port}, host: "127.0.0.1" });`,
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        NODE_ENV: "production",
+        DATA_PATH: dir,
+        TS_HOST: "",
+        ADMIN_USERNAME: "admin",
+        ADMIN_PASSWORD: password,
+        JWT_SECRET: "test-secret",
+        COOKIE_SECURE: "false",
+      },
+      stdio: "ignore",
     },
-    stdio: "ignore",
-  });
+  );
 
   for (let i = 0; i < 50; i++) {
     if (child.exitCode !== null) throw new Error(`Servidor terminou: ${child.exitCode}`);

@@ -1,7 +1,18 @@
 import { randomUUID } from "node:crypto";
 
 import { helpMessage, parseChatCommand } from "../../chat-commands.js";
-import { classifyMusicInput, musicProviders, musicSearch, type MusicTrack } from "../../music.js";
+import {
+  MUSIC_MAX_PLAYLIST_SIZE,
+  MUSIC_MAX_QUEUE_SIZE,
+  MUSIC_SEARCH_CHAT_LIMIT,
+} from "../../config/constants/music.constants.js";
+import {
+  classifyMusicInput,
+  isMusicProviderEnabled,
+  musicProviders,
+  musicSearch,
+  type MusicTrack,
+} from "../../music.js";
 import { execute, saveMusicTrack } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
 import { ChatHandlerRepository } from "../music/repositories/chat-handler-repository.js";
@@ -79,11 +90,7 @@ export function registerChatHandler(
               throw new Error("Aguarde 5 segundos antes de pesquisar novamente");
             chatSearchAt.set(m.invokerUID, Date.now());
 
-            const found = await musicSearch(
-              args.join(" "),
-              "all",
-              Math.min(10, Math.max(1, Number(process.env.MUSIC_SEARCH_CHAT_LIMIT || 5))),
-            );
+            const found = await musicSearch(args.join(" "), "all", MUSIC_SEARCH_CHAT_LIMIT);
             chatMusicResults.set(m.invokerUID, found);
             answer =
               found
@@ -119,21 +126,16 @@ export function registerChatHandler(
             const url = classifyMusicInput(args[0] || "");
             if (!url) throw new Error("URL de playlist obrigatória");
 
-            const provider = musicProviders.find((p) => p.supportsUrl(url));
+            const provider = musicProviders.find(
+              (p) => p.supportsUrl(url) && isMusicProviderEnabled(p.name),
+            );
             if (!provider) throw new Error("Provedor indisponível");
 
-            const tracks = await provider.getPlaylist(
-              url,
-              Math.min(200, Number(process.env.MUSIC_MAX_PLAYLIST_SIZE || 200)),
-            );
+            const tracks = await provider.getPlaylist(url, MUSIC_MAX_PLAYLIST_SIZE);
             let count = 0;
 
             for (const track of tracks) {
-              if (
-                !track.playable ||
-                playback.queue.length >= Number(process.env.MUSIC_MAX_QUEUE_SIZE || 200)
-              )
-                break;
+              if (!track.playable || playback.queue.length >= MUSIC_MAX_QUEUE_SIZE) break;
 
               const saved = saveMusicTrack(track);
               playback.enqueue({

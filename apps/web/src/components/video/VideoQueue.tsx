@@ -1,22 +1,24 @@
 import { GripVertical, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useRef } from "react";
 
-import type { VideoModel } from "../../hooks/useVideoPlayer";
+import { useVideoQueue } from "../../features/video/hooks";
 import { videoProvider, videoTime } from "../../types/video";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoThumbnail } from "./VideoThumbnail";
 
-export function VideoQueue({ model }: { model: VideoModel }) {
-  const [dragged, setDragged] = useState<number | null>(null);
+export function VideoQueue() {
+  const model = useVideoQueue();
+  const dragged = useRef<string | null>(null);
 
   async function drop(target: number) {
-    if (dragged === null || dragged === target) return;
+    const source = model.queue.findIndex((item) => item.id === dragged.current);
+    if (source < 0 || source === target) return;
 
     const reordered = [...model.queue];
-    const [item] = reordered.splice(dragged, 1);
+    const [item] = reordered.splice(source, 1);
     if (!item) return;
     reordered.splice(target, 0, item);
-    setDragged(null);
+    dragged.current = null;
     await model.moveQueue(reordered);
   }
 
@@ -38,8 +40,8 @@ export function VideoQueue({ model }: { model: VideoModel }) {
               <article
                 key={item.id}
                 draggable
-                onDragStart={() => setDragged(index)}
-                onDragEnd={() => setDragged(null)}
+                onDragStart={() => (dragged.current = item.id)}
+                onDragEnd={() => (dragged.current = null)}
                 onDragOver={(event) => event.preventDefault()}
                 onDrop={() => void drop(index)}
                 className="grid cursor-grab grid-cols-[auto_72px_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-[#2a3547] bg-[#111a29] p-2 active:cursor-grabbing"

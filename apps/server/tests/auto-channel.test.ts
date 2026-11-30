@@ -7,9 +7,7 @@ import { mock, test } from "node:test";
 import type { Snapshot } from "../src/auto-channel.js";
 
 const dir = mkdtempSync(join(tmpdir(), "soundbot-auto-channel-"));
-process.env.DATABASE_PATH = join(dir, "db.sqlite");
-process.env.SOUNDS_PATH = join(dir, "sounds");
-process.env.IDENTITY_PATH = join(dir, "identity");
+process.env.DATA_PATH = dir;
 
 const { AutoChannelManager } = await import("../src/auto-channel.js");
 const { ts, playback } = await import("../src/core.js");

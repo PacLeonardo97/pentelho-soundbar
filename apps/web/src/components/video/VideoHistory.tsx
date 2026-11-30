@@ -1,11 +1,12 @@
-import type { VideoModel } from "../../hooks/useVideoPlayer";
+import { useVideoHistory } from "../../features/video/hooks";
 import { videoProvider, videoTime } from "../../types/video";
 import { CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoActions } from "./VideoActions";
 import { VideoPagination } from "./VideoPagination";
 import { VideoThumbnail } from "./VideoThumbnail";
 
-export function VideoHistory({ model }: { model: VideoModel }) {
+export function VideoHistory() {
+  const model = useVideoHistory();
   const data = model.history.data;
 
   return (

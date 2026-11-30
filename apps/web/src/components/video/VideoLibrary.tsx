@@ -1,7 +1,9 @@
 import { Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 
-import type { VideoModel } from "../../hooks/useVideoPlayer";
+import { useVideoLibrary } from "../../features/video/hooks";
+import { useAppForm } from "../../forms/form";
 import type { VideoItem } from "../../types/video";
 import { videoResolution, videoSize, videoTime } from "../../types/video";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
@@ -25,21 +27,23 @@ function ProcessingState({ video }: { video: VideoItem }) {
   );
 }
 
-export function VideoLibrary({ model }: { model: VideoModel }) {
+export function VideoLibrary() {
+  const model = useVideoLibrary();
   const [editing, setEditing] = useState<VideoItem | null>(null);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const form = useAppForm({
+    defaultValues: { title: "", description: "" },
+    validators: {
+      onSubmit: z.object({ title: z.string().trim().min(1), description: z.string() }),
+    },
+    onSubmit: async ({ value }) => {
+      if (editing && (await model.edit(editing, value.title, value.description))) setEditing(null);
+    },
+  });
   const data = model.library.data;
 
   function startEdit(video: VideoItem) {
     setEditing(video);
-    setTitle(video.title);
-    setDescription(video.description ?? "");
-  }
-
-  async function save() {
-    if (!editing || !title.trim()) return;
-    if (await model.edit(editing, title, description)) setEditing(null);
+    form.reset({ title: video.title, description: video.description ?? "" });
   }
 
   return (
@@ -124,29 +128,34 @@ export function VideoLibrary({ model }: { model: VideoModel }) {
           <Panel className="w-full max-w-lg">
             <SectionHeading id="edit-video-title" title="Editar vídeo" />
             <div className="grid gap-4">
-              <label className="grid gap-2">
+              <label htmlFor="edit-title" className="grid gap-2">
                 <span className={labelText}>Nome</span>
-                <input
-                  className={field}
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                />
+                <form.AppField name="title">
+                  {(input) => <input.TextInput id="edit-title" className={field} />}
+                </form.AppField>
               </label>
-              <label className="grid gap-2">
+              <label htmlFor="edit-description" className="grid gap-2">
                 <span className={labelText}>Descrição</span>
-                <textarea
-                  className={`${field} min-h-28 py-3`}
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                />
+                <form.AppField name="description">
+                  {(input) => (
+                    <input.TextArea id="edit-description" className={`${field} min-h-28 py-3`} />
+                  )}
+                </form.AppField>
               </label>
               <div className="flex justify-end gap-2">
                 <Button variant="subtle" onClick={() => setEditing(null)}>
                   Cancelar
                 </Button>
-                <Button disabled={!title.trim() || model.busy} onClick={() => void save()}>
-                  Salvar alterações
-                </Button>
+                <form.Subscribe selector={(state) => state.values.title}>
+                  {(title) => (
+                    <Button
+                      disabled={!title.trim() || model.busy}
+                      onClick={() => void form.handleSubmit()}
+                    >
+                      Salvar alterações
+                    </Button>
+                  )}
+                </form.Subscribe>
               </div>
             </div>
           </Panel>

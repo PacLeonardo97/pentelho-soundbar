@@ -1,5 +1,14 @@
 import { spawn } from "node:child_process";
 
+import {
+  MUSIC_MAX_PLAYLIST_SIZE,
+  MUSIC_SEARCH_LIMIT,
+  YTDLP_PATH,
+} from "../../../config/constants/music.constants.js";
+import { environment } from "../../../config/env.js";
+import { operational } from "../../../config/operational.js";
+import { settings } from "../../../config/settings.js";
+
 export type YoutubeResult = {
   id?: string;
   title?: string;
@@ -56,7 +65,7 @@ export type MusicProvider = {
   getPlaylist(url: URL, limit: number): Promise<MusicTrack[]>;
 };
 
-const timeout = () => Math.max(1, Number(process.env.MUSIC_SEARCH_TIMEOUT_SECONDS || 8)) * 1000;
+const timeout = () => operational.MUSIC_SEARCH_TIMEOUT_SECONDS * 1000;
 const videoId = /^[A-Za-z0-9_-]{11}$/;
 const listId = /^[A-Za-z0-9_-]{10,100}$/;
 export function classifyMusicInput(input: string): URL | null {
@@ -94,7 +103,7 @@ function ytUrl(u: URL) {
 export async function ytdlpJson(
   target: string,
   playlist = false,
-  options: { timeoutMs?: number; signal?: AbortSignal; format?: string } = {},
+  options: { binary?: string; timeoutMs?: number; signal?: AbortSignal; format?: string } = {},
 ): Promise<YoutubeResult> {
   const args = [
     "--dump-single-json",
@@ -115,7 +124,7 @@ export async function ytdlpJson(
       1,
       "--flat-playlist",
       "--playlist-end",
-      String(Math.min(200, Math.max(1, Number(process.env.MUSIC_MAX_PLAYLIST_SIZE || 200)))),
+      String(MUSIC_MAX_PLAYLIST_SIZE),
     );
   else if (target.startsWith("ytsearch")) args.push("--flat-playlist");
   if (options.format) args.push("--format", options.format);
@@ -128,7 +137,7 @@ export async function ytdlpJson(
       return;
     }
 
-    const child = spawn(process.env.YTDLP_PATH || "yt-dlp", args, {
+    const child = spawn(options.binary ?? YTDLP_PATH, args, {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const abort = () => {
@@ -226,7 +235,9 @@ export class YouTubeProvider implements MusicProvider {
     return ["youtube.com", "www.youtube.com", "youtu.be"].includes(u.hostname);
   }
   async search(query: string, limit: number) {
-    const data = await ytdlpJson(`ytsearch${Math.min(10, Math.max(1, limit))}:${query}`);
+    const data = await ytdlpJson(
+      `ytsearch${Math.min(MUSIC_SEARCH_LIMIT, Math.max(1, limit))}:${query}`,
+    );
 
     return (data.entries || []).filter(Boolean).map((x) => ytTrack(x, "youtube"));
   }
@@ -251,7 +262,9 @@ export class YouTubeMusicProvider extends YouTubeProvider {
     return u.hostname === "music.youtube.com";
   }
   override async search(query: string, limit: number) {
-    const data = await ytdlpJson(`ytsearch${Math.min(10, Math.max(1, limit))}:${query} music`);
+    const data = await ytdlpJson(
+      `ytsearch${Math.min(MUSIC_SEARCH_LIMIT, Math.max(1, limit))}:${query} music`,
+    );
 
     return (data.entries || [])
       .slice(0, limit)
@@ -279,8 +292,8 @@ export class SpotifyProvider implements MusicProvider {
   private async accessToken() {
     if (this.token && Date.now() < this.expires) return this.token;
 
-    const id = process.env.SPOTIFY_CLIENT_ID,
-      secret = process.env.SPOTIFY_CLIENT_SECRET;
+    const id = environment.SPOTIFY_CLIENT_ID,
+      secret = environment.SPOTIFY_CLIENT_SECRET;
     if (!id || !secret) throw new Error("Credenciais Spotify não configuradas");
 
     const response = await fetch("https://accounts.spotify.com/api/token", {
@@ -325,7 +338,7 @@ export class SpotifyProvider implements MusicProvider {
   }
   async search(query: string, limit: number) {
     const data = await this.get(
-      `search?q=${encodeURIComponent(query)}&type=track&limit=${Math.min(limit, 10)}&market=${encodeURIComponent(process.env.SPOTIFY_MARKET || "BR")}`,
+      `search?q=${encodeURIComponent(query)}&type=track&limit=${Math.min(limit, MUSIC_SEARCH_LIMIT)}&market=${encodeURIComponent(settings.spotifyMarket)}`,
     );
 
     return (data.tracks?.items || []).map((x) => this.track(x));
@@ -364,35 +377,41 @@ export const musicProviders = [
   new SpotifyProvider(),
 ];
 
+export function isMusicProviderEnabled(name: MusicTrack["provider"]) {
+  return (
+    {
+      youtube: settings.youtubeEnabled,
+      youtube_music: settings.youtubeMusicEnabled,
+      spotify: settings.spotifyEnabled,
+    }[name] &&
+    (name !== "spotify" ||
+      Boolean(environment.SPOTIFY_CLIENT_ID && environment.SPOTIFY_CLIENT_SECRET))
+  );
+}
+
 const searchCache = new Map<string, { expires: number; tracks: MusicTrack[] }>();
 export async function musicSearch(
   input: string,
   provider = "all",
-  limit = 10,
+  limit = MUSIC_SEARCH_LIMIT,
 ): Promise<MusicTrack[]> {
-  if (process.env.MUSIC_ENABLED === "false") throw new Error("Music Player desativado");
+  if (!settings.musicEnabled) throw new Error("Music Player desativado");
   if (!input.trim() || input.length > 300) throw new Error("Busca inválida");
 
   const url = classifyMusicInput(input.trim());
   if (url) {
-    const p = musicProviders.find((x) => x.supportsUrl(url));
+    const p = musicProviders.find((x) => x.supportsUrl(url) && isMusicProviderEnabled(x.name));
     if (!p) throw new Error("Provedor não suportado");
 
     return [await p.resolve(url)];
   }
 
-  const key = `${provider}:${limit}:${input.trim().toLowerCase()}`;
+  const key = `${provider}:${limit}:${settings.youtubeEnabled}:${settings.youtubeMusicEnabled}:${settings.spotifyEnabled}:${settings.spotifyMarket}:${input.trim().toLowerCase()}`;
   const cached = searchCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.tracks;
 
   const enabled = musicProviders.filter(
-    (p) =>
-      (provider === "all" || provider === p.name) &&
-      process.env[`${p.name.toUpperCase()}_ENABLED`] !== "false" &&
-      (p.name !== "spotify" ||
-        (process.env.SPOTIFY_ENABLED === "true" &&
-          process.env.SPOTIFY_CLIENT_ID &&
-          process.env.SPOTIFY_CLIENT_SECRET)),
+    (p) => (provider === "all" || provider === p.name) && isMusicProviderEnabled(p.name),
   );
   const results = await Promise.allSettled(enabled.map((p) => p.search(input, limit)));
   const tracks = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));

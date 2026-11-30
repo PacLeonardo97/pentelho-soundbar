@@ -1,10 +1,12 @@
 import { Heart, ListPlus, Play } from "lucide-react";
 
-import type { MusicPlayerModel } from "../../hooks/useMusicPlayer";
+import { useMusicResults } from "../../features/music/hooks";
 import { formatDuration } from "../../types/music";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 
-export function MusicResults({ model }: { model: MusicPlayerModel }) {
+export function MusicResults() {
+  const model = useMusicResults();
+
   return (
     <Panel aria-labelledby="music-results-title">
       <SectionHeading
@@ -22,10 +24,10 @@ export function MusicResults({ model }: { model: MusicPlayerModel }) {
         </Empty>
       ) : (
         <ul className="divide-y divide-[#2d3b50]">
-          {model.results.map((track, index) => (
+          {model.results.map((track) => (
             <li
               className="grid grid-cols-[48px_minmax(0,1fr)] items-center gap-3 py-3.5 first:pt-0 last:pb-0 sm:grid-cols-[54px_minmax(0,1fr)_auto_auto] sm:gap-4"
-              key={`${track.provider}:${track.providerId}:${index}`}
+              key={`${track.provider}:${track.providerId}`}
             >
               {track.thumbnail ? (
                 <img

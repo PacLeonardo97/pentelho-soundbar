@@ -9,6 +9,7 @@ import {
 } from "@echosixhiya/teamspeak-client";
 import type { BotStatus } from "@soundbot/shared";
 
+import { TS_AUTO_RECONNECT } from "../../config/constants/teamspeak.constants.js";
 import { env } from "../../config/environment.js";
 import { videoConfig } from "../../config/video.js";
 import { resolveVoiceAddress } from "../../voice-address.js";
@@ -48,7 +49,7 @@ export class TeamSpeak {
     }
   }
   private scheduleRetry() {
-    if (!this.desired || this.timer) return;
+    if (!TS_AUTO_RECONNECT || !this.desired || this.timer) return;
 
     const delay = this.retryDelay;
     this.retryDelay = Math.min(60000, delay * 2);

@@ -21,6 +21,7 @@ export interface VideoItem {
 }
 
 export interface VideoStatus {
+  receivedAt?: number;
   state: VideoState;
   currentVideo: VideoItem | null;
   position: number;

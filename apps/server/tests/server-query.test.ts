@@ -12,9 +12,7 @@ import ssh2 from "ssh2";
 const { Server: SshServer } = ssh2;
 
 const dir = mkdtempSync(join(tmpdir(), "soundbot-query-"));
-process.env.DATABASE_PATH = join(dir, "db.sqlite");
-process.env.SOUNDS_PATH = join(dir, "sounds");
-process.env.IDENTITY_PATH = join(dir, "identity");
+process.env.DATA_PATH = dir;
 
 const { querySnapshot, closeQuerySession } = await import("../src/auto-channel.js");
 

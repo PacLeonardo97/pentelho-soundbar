@@ -1,11 +1,12 @@
 import { createApp } from "./app.js";
+import { SERVER_PORT } from "./config/constants/server.constants.js";
 import { env, ts } from "./core.js";
 
 const { app, autoChannel } = await createApp();
 autoChannel.start();
 if (env.host && !autoChannel.settings.enabled) void ts.connect().catch((e) => app.log.error(e));
 await app.listen({
-  port: Number(process.env.SERVER_PORT || 3030),
+  port: SERVER_PORT,
   host: "0.0.0.0",
 });
 

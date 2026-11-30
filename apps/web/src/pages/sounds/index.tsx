@@ -1,11 +1,14 @@
 import type { Sound } from "@soundbot/shared";
-import { useQueryClient } from "@tanstack/react-query";
+import { useStore } from "@tanstack/react-form";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AudioLines, Upload } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 
 import { Action } from "../../components/Action";
 import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
 import { field } from "../../components/ui-styles";
+import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { api } from "../../lib/api";
 import { cx } from "../../lib/class-names";
@@ -13,25 +16,16 @@ export function Sounds() {
   const qc = useQueryClient();
   const { data = [] } = useApi<Sound[]>("/sounds");
   const [search, setSearch] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{
-    text: string;
-    error: boolean;
-  } | null>(null);
-  async function upload() {
-    if (!files.length) return;
-    setBusy(true);
-    setFeedback(null);
+  const mutation = useMutation({
+    mutationFn: async (files: File[]) => {
+      let uploaded = 0;
+      const failures: string[] = [];
 
-    let uploaded = 0;
-    const failures: string[] = [];
-    try {
       for (const file of files) {
         try {
-          const form = new FormData();
-          form.append("file", file, file.name);
-          await api<Sound>("/sounds", "POST", form);
+          const body = new FormData();
+          body.append("file", file, file.name);
+          await api<Sound>("/sounds", "POST", body);
           uploaded++;
         } catch (error) {
           failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -39,17 +33,36 @@ export function Sounds() {
       }
 
       if (uploaded) await qc.invalidateQueries({ queryKey: ["/sounds"] });
-      setFiles([]);
-      setFeedback({
+
+      return {
         text: [uploaded ? `${uploaded} arquivo(s) enviado(s).` : "", ...failures]
           .filter(Boolean)
           .join(" "),
         error: failures.length > 0,
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
+      };
+    },
+  });
+  const form = useAppForm({
+    defaultValues: { files: [] as File[] },
+    validators: {
+      onSubmit: z.object({
+        files: z.array(z.custom<File>((value) => value instanceof File)).min(1),
+      }),
+    },
+    onSubmit: async ({ value }) => {
+      await mutation.mutateAsync(value.files);
+      form.reset();
+    },
+  });
+  const files = useStore(form.store, (state) => state.values.files);
+  const setFiles = (files: File[]) => {
+    form.setFieldValue("files", files);
+    mutation.reset();
+  };
+
+  const busy = mutation.isPending;
+  const feedback = mutation.data;
+  const upload = () => form.handleSubmit();
 
   const visible = data.filter((x) => x.name.toLowerCase().includes(search.toLowerCase()));
 
@@ -74,7 +87,7 @@ export function Sounds() {
               accept=".mp3,.ogg,.oga,.wav,.flac,.m4a,audio/mpeg,audio/ogg,audio/wav,audio/flac,audio/mp4"
               onChange={(e) => {
                 setFiles(Array.from(e.target.files || []));
-                setFeedback(null);
+
                 e.target.value = "";
               }}
             />
@@ -90,7 +103,6 @@ export function Sounds() {
         onDrop={(e) => {
           e.preventDefault();
           setFiles(Array.from(e.dataTransfer.files));
-          setFeedback(null);
         }}
       >
         Arraste arquivos MP3, OGG, WAV, FLAC ou M4A para cá.
@@ -148,7 +160,7 @@ export function Sounds() {
                   const name = prompt("Novo nome", x.name);
                   if (name) {
                     await api(`/sounds/${x.id}`, "PATCH", { name });
-                    void qc.invalidateQueries();
+                    void qc.invalidateQueries({ queryKey: ["/sounds"] });
                   }
                 }}
               >
@@ -160,7 +172,7 @@ export function Sounds() {
                   if (confirm(`Excluir ${x.name}?`)) {
                     try {
                       await api(`/sounds/${x.id}`, "DELETE");
-                      void qc.invalidateQueries();
+                      void qc.invalidateQueries({ queryKey: ["/sounds"] });
                     } catch (e) {
                       alert(String(e));
                     }

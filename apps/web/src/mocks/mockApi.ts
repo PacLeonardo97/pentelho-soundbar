@@ -20,7 +20,7 @@ function sound(id: number, name: string, duration_ms: number, volume = 50): Soun
     name,
     original_filename: `${name}.mp3`,
     stored_filename: `${id}.mp3`,
-    file_path: `/app/data/sounds/${id}.mp3`,
+    file_path: `/app/apps/server/data/sounds/${id}.mp3`,
     mime_type: "audio/mpeg",
     size_bytes: 120_000 + id * 3_000,
     duration_ms,
@@ -46,11 +46,27 @@ const db = {
   sounds: [sound(1, "Buzina", 1800, 60), sound(2, "Risada", 3200), sound(3, "Tambor", 2400, 40)],
   commands: [] as Command[],
   settings: {
+    botName: "Soundboard Bot",
+    host: "teamspeak-server",
+    port: 9987,
+    channel: "Laaal",
     prefix: "!pentelho",
-    defaultVolume: 50,
-    globalCooldownSeconds: 3,
-    maxUploadSizeMb: 20,
+    volume: 50,
+    musicVolume: 20,
+    maxUploadMb: 20,
+    maxDurationSeconds: 300,
+    ttsEnabled: false,
+    ttsProvider: "",
+    ttsLanguage: "pt-BR",
     musicEnabled: true,
+    youtubeEnabled: true,
+    youtubeMusicEnabled: true,
+    spotifyEnabled: false,
+    spotifyMarket: "BR",
+    videoEnabled: false,
+    videoLocalEnabled: true,
+    videoYoutubeEnabled: true,
+    videoMaxStorageSizeGb: 50,
     debugMock: true,
   },
   history: [] as {
@@ -345,7 +361,7 @@ function handle(path: string, method: string, body: MockBody): unknown {
       return db.users;
     },
     "GET /settings": () => {
-      return db.settings;
+      return { ...db.settings, musicVolume: db.status.musicVolume };
     },
     "GET /auto-channel/settings": () => {
       return db.auto;

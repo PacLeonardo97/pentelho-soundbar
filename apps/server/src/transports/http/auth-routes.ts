@@ -4,6 +4,7 @@ import type Database from "better-sqlite3";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
+import { environment } from "../../config/env.js";
 import type { createAuth } from "../../modules/auth/auth-service.js";
 import { AuthRepository } from "../../modules/auth/repositories/auth-repository.js";
 import { validate } from "../../shared/application.js";
@@ -39,7 +40,7 @@ export function registerAuthRoutes(
     reply.setCookie("sid", sid, {
       httpOnly: true,
       sameSite: "strict",
-      secure: process.env.COOKIE_SECURE === "true",
+      secure: environment.COOKIE_SECURE,
       path: "/",
     });
 

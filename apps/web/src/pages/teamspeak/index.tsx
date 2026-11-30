@@ -55,7 +55,11 @@ export function TeamSpeak() {
                     variant={bot.data?.channelId === c.id ? "subtle" : "primary"}
                     onClick={async () => {
                       await api("/bot/join", "POST", { channelId: c.id });
-                      void qc.invalidateQueries();
+                      void Promise.all(
+                        ["/bot/status", "/teamspeak/users", "/auto-channel/status"].map((key) =>
+                          qc.invalidateQueries({ queryKey: [key] }),
+                        ),
+                      );
                     }}
                   >
                     Entrar

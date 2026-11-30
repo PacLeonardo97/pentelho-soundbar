@@ -1,9 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
-export function useApi<T>(key: string) {
+import { queryKeys } from "../lib/query-keys";
+export function useApi<T, S = T>(key: string, select?: (value: T) => S) {
   return useQuery({
-    queryKey: key.includes("?") ? [key.split("?")[0], key.split("?")[1]] : [key],
-    queryFn: () => api<T>(key),
+    queryKey: queryKeys.resource(key),
+    queryFn: ({ signal }) => api<T>(key, "GET", undefined, { signal }),
+    select,
+    staleTime: 15000,
+    placeholderData: keepPreviousData,
   });
 }
