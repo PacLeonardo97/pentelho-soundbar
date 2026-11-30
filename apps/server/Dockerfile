@@ -64,7 +64,8 @@ RUN --mount=type=cache,id=runtime-apt-cache,target=/var/cache/apt,sharing=locked
         ffmpeg \
         ca-certificates \
         python3 \
-        python3-venv
+        python3-venv \
+        gosu
 
 # Ambiente virtual do yt-dlp
 RUN python3 -m venv /opt/ytdlp
@@ -85,18 +86,59 @@ COPY --from=build /app /app
 
 # Diretórios persistentes
 RUN mkdir -p \
-        /app/apps/server/data/database \
-        /app/apps/server/data/sounds \
-        /app/apps/server/data/identity \
-        /app/apps/server/data/videos \
-        /app/apps/server/data/video-thumbnails \
-    && chown -R node:node /app/apps/server/data
+        /app/data/database \
+        /app/data/sounds \
+        /app/data/identity \
+        /app/data/videos \
+        /app/data/video-thumbnails \
+    && chown -R node:node /app/data
 
-USER node
+
+# ============================================================
+# ENTRYPOINT
+# ============================================================
+
+# Inicialização dos volumes e correção de permissões
+RUN <<'EOF'
+cat > /usr/local/bin/soundbot-entrypoint.sh <<'SCRIPT'
+#!/bin/sh
+
+set -eu
+
+echo "[SoundBot] Initializing persistent directories..."
+
+mkdir -p \
+    /app/data/database \
+    /app/data/sounds \
+    /app/data/identity \
+    /app/data/videos \
+    /app/data/video-thumbnails
+
+echo "[SoundBot] Checking persistent directory permissions..."
+
+if [ "$(id -u)" = "0" ]; then
+    find /app/data \
+        \( ! -user node -o ! -group node \) \
+        -exec chown -h node:node {} +
+
+    echo "[SoundBot] Starting application as node user..."
+
+    exec gosu node "$@"
+fi
+
+echo "[SoundBot] Starting application..."
+
+exec "$@"
+SCRIPT
+
+chmod +x /usr/local/bin/soundbot-entrypoint.sh
+EOF
 
 EXPOSE 3030
 
 HEALTHCHECK --interval=30s --timeout=5s \
     CMD node -e "fetch('http://127.0.0.1:3030/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+ENTRYPOINT ["/usr/local/bin/soundbot-entrypoint.sh"]
 
 CMD ["node", "apps/server/dist/index.js"]
