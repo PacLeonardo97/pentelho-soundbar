@@ -6,7 +6,7 @@ export interface StreamingQuality {
   audioBitrateKbps: number;
 }
 export const videoSettingsDefaults = {
-  videoEnabled: false,
+  videoEnabled: true,
   videoLocalEnabled: true,
   videoYoutubeEnabled: true,
   videoMaxStorageSizeGb: 50,
