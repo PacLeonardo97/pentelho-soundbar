@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { finishMusic } from "../../history.js";
 import { AudioRepository } from "../../modules/audio/repositories/audio-repository.js";
+import { finishSound } from "../../modules/history/sound-history-adapter.js";
 import { execute, id, validate } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
 export function registerAudioRoutes({ app, db, playback }: ApplicationContext) {
@@ -95,7 +96,11 @@ export function registerAudioRoutes({ app, db, playback }: ApplicationContext) {
     return { volume: playback.musicVolume };
   });
   app.delete("/api/playback/queue", async () => {
-    for (const item of playback.queue) if (item.musicId) finishMusic(db, item.id, "cancelled");
+    for (const item of playback.queue) {
+      if (item.musicId) finishMusic(db, item.id, "cancelled");
+      else finishSound(db, item.id, "cancelled");
+    }
+
     playback.queue = [];
     playback.syncPrefetch();
     playback.onChange?.("playback.queue.updated", []);
@@ -106,6 +111,7 @@ export function registerAudioRoutes({ app, db, playback }: ApplicationContext) {
     const p = validate(z.object({ id: z.string().uuid() }), req.params);
     const removed = playback.queue.find((x) => x.id === p.id);
     if (removed?.musicId) finishMusic(db, removed.id, "cancelled");
+    else if (removed) finishSound(db, removed.id, "cancelled");
     playback.queue = playback.queue.filter((x) => x.id !== p.id);
     playback.syncPrefetch();
     playback.onChange?.("playback.queue.updated", playback.queue);

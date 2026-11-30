@@ -1,18 +1,8 @@
 import { autoChannelSchema, settings, settingsSchema } from "../../config/settings.js";
 import { settingsService } from "../../infrastructure/database/connection.js";
-import { HistoryRepository } from "../../modules/music/repositories/history-repository.js";
 import { validate } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
-import { PaginationHandler } from "../../shared/pagination-handler.js";
-export function registerSettingsRoutes({
-  app,
-  db,
-  env,
-  playback,
-  autoChannel,
-}: ApplicationContext) {
-  const history = new HistoryRepository(db);
-  app.get("/api/history", async (req) => history.paginate(new PaginationHandler(req.query)));
+export function registerSettingsRoutes({ app, env, playback, autoChannel }: ApplicationContext) {
   app.get("/api/settings", async () => ({
     ...settings,
     botName: env.name,

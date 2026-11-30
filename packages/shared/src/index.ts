@@ -65,6 +65,7 @@ export interface VideoPlaybackStatus {
   seekable: boolean;
   error?: string;
   available: boolean;
+  repeat?: "off" | "one" | "all";
 }
 
 export type VideoQueueItem = { id: string; video: VideoItem };
@@ -76,3 +77,23 @@ export type VideoHistoryItem = {
   requestedBy: string;
   error?: string;
 };
+
+/** Domain-independent activity; legacy media fields remain available during migration. */
+export interface ActivityHistoryEntry {
+  entry_id: number;
+  id: number;
+  kind: string;
+  title: string;
+  requested_by: string;
+  requested_name: string | null;
+  source: string;
+  status: string;
+  played_at: string;
+  error_message: string | null;
+  metadata: Record<string, unknown>;
+  artist: string | null;
+  command_name: string | null;
+  sound_id?: number | null;
+  track_id?: number | null;
+  sound_name?: string | null;
+}

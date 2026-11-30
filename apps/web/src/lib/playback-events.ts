@@ -14,6 +14,12 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   if (!isEvent(message)) return;
 
   const { type, payload } = message;
+  if (type === "history.updated") {
+    void queryClient.invalidateQueries({ queryKey: ["/history"] });
+
+    return;
+  }
+
   if (applyVideoEvent(queryClient, type, payload)) return;
   if (type === "playback.progress") {
     applyMusicProgress(payload);

@@ -32,6 +32,12 @@ type Peer = {
   connected: boolean;
 };
 export class VideoStreamService {
+  get canPlay() {
+    return Boolean(
+      config.VIDEO_ENABLED && ts.streamClient && ts.status.connected && !playback.current,
+    );
+  }
+  onEnded?: () => Promise<void>;
   private streams?: Streams;
   private publication?: PublishedStream;
   private source?: VideoRtpSource;
@@ -55,7 +61,7 @@ export class VideoStreamService {
     currentVideo: null,
     position: 0,
     duration: null,
-    volume: 100,
+    volume: playback.musicVolume,
     viewers: 0,
     resolution: `${config.VIDEO_DEFAULT_WIDTH}x${config.VIDEO_DEFAULT_HEIGHT}`,
     fps: config.VIDEO_DEFAULT_FPS,
@@ -69,7 +75,7 @@ export class VideoStreamService {
   ) {}
   private state(state: VideoPlaybackStatus["state"]) {
     this.status.state = state;
-    this.emit("video:state", { ...this.status, state: state.toLowerCase(), repeat: "off" });
+    this.emit("video:state", { ...this.status, state: state.toLowerCase() });
   }
   async playInput(input: string) {
     const title = input.trim();
@@ -99,6 +105,7 @@ export class VideoStreamService {
         statusCode: 409,
       });
 
+    this.status.volume = playback.musicVolume;
     this.busy = true;
 
     const generation = ++this.generation;
@@ -347,7 +354,9 @@ export class VideoStreamService {
         } else if (error) this.failure(error);
         else {
           this.emit("video:ended", this.status.currentVideo);
-          void this.stop();
+          void this.stop()
+            .then(() => this.onEnded?.())
+            .catch((error) => this.failure(error));
         }
       },
     );
@@ -377,6 +386,8 @@ export class VideoStreamService {
       if (position === this.status.duration) {
         this.emit("video:ended", this.status.currentVideo);
         await this.stop();
+        this.busy = false;
+        await this.onEnded?.();
 
         return this.status;
       }
@@ -400,7 +411,7 @@ export class VideoStreamService {
     }
   }
   async volume(volume: number) {
-    if (!Number.isFinite(volume) || volume < 0 || volume > 100)
+    if (!Number.isInteger(volume) || volume < 0 || volume > 100)
       throw Object.assign(new Error("Volume deve estar entre 0 e 100"), { statusCode: 400 });
     if (this.busy)
       throw Object.assign(new Error("Operação de vídeo em andamento"), { statusCode: 409 });
@@ -408,6 +419,7 @@ export class VideoStreamService {
     try {
       this.source?.setVolume(volume);
       this.status.volume = volume;
+      playback.setMusicVolume(volume);
       this.state(this.status.state);
 
       return this.status;
@@ -417,6 +429,12 @@ export class VideoStreamService {
     } finally {
       this.busy = false;
     }
+  }
+  syncVolume(volume: number) {
+    if (this.status.volume === volume) return;
+    this.source?.setVolume(volume);
+    this.status.volume = volume;
+    this.state(this.status.state);
   }
   private viewers() {
     this.status.viewers = [...this.peers].filter((peer) => peer.connected).length;

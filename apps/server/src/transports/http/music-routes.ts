@@ -142,7 +142,7 @@ export function registerMusicRoutes({ app, db, playback, broadcast }: Applicatio
       soundId: 0,
       musicId: saved.id,
       requestedBy: "web",
-      requestedName: "Painel",
+      requestedName: "admin",
       source: "web",
     });
   });

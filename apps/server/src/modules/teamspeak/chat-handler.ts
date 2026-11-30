@@ -16,10 +16,12 @@ import {
 import { execute, saveMusicTrack } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
 import { ChatHandlerRepository } from "../music/repositories/chat-handler-repository.js";
+import type { VideoRequestContext } from "../video/repositories/video-collections-repository.js";
 import { requireVideoStreaming } from "../video/services/video-stream-service.js";
 export function registerChatHandler(
   { db, env, ts, playback }: ApplicationContext,
-  playVideo: (input: string) => Promise<void> = async () => requireVideoStreaming(),
+  playVideo: (input: string, request: VideoRequestContext) => Promise<void> = async () =>
+    requireVideoStreaming(),
 ) {
   const repository = new ChatHandlerRepository(db);
 
@@ -38,7 +40,12 @@ export function registerChatHandler(
       let answer = "";
       const handlers: Record<string, () => Promise<void>> = {
         playvideo: async () => {
-          await playVideo(args.join(" "));
+          await playVideo(args.join(" "), {
+            requestedBy: m.invokerUID,
+            requestedName: m.invokerName,
+            source: "teamspeak",
+            commandName: "playvideo",
+          });
           answer = "Compartilhamento publicado. Abra a transmissão do bot para assistir.";
         },
         help: async () => {
@@ -61,6 +68,7 @@ export function registerChatHandler(
                 id: randomUUID(),
                 soundId: sound.id,
                 requestedBy: m.invokerUID,
+                requestedName: m.invokerName,
                 source: "teamspeak",
               });
               answer = `Adicionado à fila: ${sound.name}`;
@@ -235,7 +243,7 @@ export function registerChatHandler(
           {
             const custom = repository.selectCommands2().get(cmd);
             if (custom) {
-              execute(custom, m.invokerUID, "teamspeak");
+              execute(custom, m.invokerUID, "teamspeak", m.invokerName);
 
               const sound = repository
                 .selectSounds3()

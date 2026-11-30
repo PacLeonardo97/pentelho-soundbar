@@ -295,3 +295,24 @@ test("StrictMode setup cleanup setup leaves one live WebSocket", (t) => {
     else globalThis.location = originalLocation;
   }
 });
+
+test("video lifecycle refreshes every unified history page, but progress does not", () => {
+  const client = createClient();
+  const keys = [
+    queryKeys.resource("/history?page=1&limit=20"),
+    queryKeys.resource("/history?page=2&limit=20&kind=video"),
+  ];
+
+  for (const key of [...keys, ["/sounds"]]) client.setQueryData(key, []);
+  applyPlaybackMessage(
+    client,
+    JSON.stringify({ type: "video:progress", payload: { videoId: "video", position: 10 } }),
+  );
+
+  for (const key of keys) assert.equal(client.getQueryState(key).isInvalidated, false);
+  applyPlaybackMessage(client, JSON.stringify({ type: "video:ended", payload: { id: "video" } }));
+
+  for (const key of keys) assert.equal(client.getQueryState(key).isInvalidated, true);
+  assert.equal(client.getQueryState(["/sounds"]).isInvalidated, false);
+  client.clear();
+});

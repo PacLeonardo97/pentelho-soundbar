@@ -10,6 +10,11 @@ import { settings } from "../../config/settings.js";
 import { finishMusic, markMusicPlaying, recordMusicQueued } from "../../history.js";
 import { db, settingsService } from "../../infrastructure/database/connection.js";
 import { applyPcmVolume } from "../../pcm-volume.js";
+import {
+  finishSound,
+  markSoundPlaying,
+  recordSoundQueued,
+} from "../history/sound-history-adapter.js";
 import { ts } from "../teamspeak/teamspeak.js";
 import { AudioPipeline } from "./audio-pipeline.js";
 export type QueueItem = {
@@ -81,6 +86,7 @@ export class Playback {
     if (item.musicId && this.queue.length >= MUSIC_MAX_QUEUE_SIZE)
       throw new Error("Fila de músicas cheia");
     if (item.musicId) recordMusicQueued(db, item);
+    else recordSoundQueued(db, item);
     this.queueSuspended = !ts.status.connected;
     this.queue.push(item);
     this.onChange?.("playback.queue.updated", this.queue);
@@ -171,6 +177,9 @@ export class Playback {
     if (item.musicId) {
       recordMusicQueued(db, item);
       markMusicPlaying(db, item.id);
+    } else {
+      recordSoundQueued(db, item);
+      markSoundPlaying(db, item.id, ts.status.channelId);
     }
 
     this.onChange?.("playback.queue.updated", this.queue);
@@ -248,17 +257,7 @@ export class Playback {
   }
   private recordCompletion(item: QueueItem) {
     if (item.musicId) finishMusic(db, item.id, "completed");
-    else
-      db.prepare(
-        "INSERT INTO playback_history(sound_id,command_id,requested_by,source,channel_id,status) VALUES (?,?,?,?,?,?)",
-      ).run(
-        item.soundId,
-        item.commandId || null,
-        item.requestedBy,
-        item.source,
-        ts.status.channelId,
-        "completed",
-      );
+    else finishSound(db, item.id, "completed");
   }
   private recordFailure(item: QueueItem, error: unknown) {
     if (this.restartItem) return;
@@ -273,16 +272,11 @@ export class Playback {
         interrupted ? undefined : message,
       );
     else
-      db.prepare(
-        "INSERT INTO playback_history(sound_id,command_id,requested_by,source,channel_id,status,error_message) VALUES (?,?,?,?,?,?,?)",
-      ).run(
-        item.soundId,
-        item.commandId || null,
-        item.requestedBy,
-        item.source,
-        ts.status.channelId,
-        "error",
-        message,
+      finishSound(
+        db,
+        item.id,
+        interrupted ? "cancelled" : "error",
+        interrupted ? undefined : message,
       );
     if (!interrupted) this.onChange?.("playback.error", { item, error: message });
   }

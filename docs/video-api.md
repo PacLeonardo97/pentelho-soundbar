@@ -39,7 +39,7 @@ Mesma sessão cookie `sid` ou bearer já aceito pelo backend. Login em `POST /ap
 - `POST /api/videos/player/stop`, `/pause`, `/resume`: controla a transmissão corrente; pause/resume inválidos retornam 409.
 
 - `POST /api/videos/player/seek`: JSON `{ "position": 30.5 }` em segundos, finito, `0 <= position <= duration` (no fim exato, encerra a transmissão). Responde 200 com status atualizado; 400 para posição inválida e 409 sem vídeo/controle em andamento. Funciona também antes do primeiro espectador e durante pausa, mantendo o estado pausado.
-- `POST /api/videos/player/volume`: JSON `{ "volume": 50 }`, número de 0 a 100; zero silencia o áudio Opus. Responde 200 com status; 400 para valor inválido e 409 durante outro controle. Sem vídeo, define o volume da próxima reprodução.
+- `POST /api/videos/player/volume`: JSON `{ "volume": 50 }`, inteiro de 0 a 100; zero silencia o áudio Opus. Responde 200 com status; 400 para valor inválido e 409 durante outro controle. Sem vídeo, define o volume da próxima reprodução.
 
 Seek reinicia somente o processo FFmpeg na posição solicitada; mantêm a publicação e os peers WebRTC. Sequência, SSRC e timestamps RTP preservam continuidade entre processos. Pode haver uma breve interrupção de mídia no seek, especialmente ao renovar fontes do YouTube; não requer reconexão do espectador. `video:state` atualiza o status e seek também emite `video:progress`. Volume é aplicado em tempo real no PCM estéreo antes da codificação Opus, reutilizando o ganho de áudio existente. Não reinicia FFmpeg, não resolve novas URLs e não reabre conexões com o YouTube, inclusive ao silenciar ou restaurar o som.
 
@@ -65,10 +65,26 @@ Erros: `{ "error": "mensagem" }`. 400 validação/conteúdo inválido; 401 não 
 
 Migration aditiva `004_video_library.sql`: tabela `videos`, metadados e referências aos arquivos; sem binários no SQLite. Armazenamento local em `apps/server/data/videos` e `apps/server/data/video-thumbnails`, montado no container em `/app/apps/server/data`. Índice por título. A rede e portas existentes são preservadas. Nginx só amplia o limite em `/api/videos/upload` e desliga buffering dessa requisição, não dos uploads de áudio.
 
-## Funcionalidades ainda não implementadas
+## Fila e reprodução sequencial
 
-Mutações da fila, histórico de reprodução e prefetch de vídeo continuam pendentes. `playvideo <nome>` procura primeiro na biblioteca local (exata primeiro) e depois no YouTube; URLs válidas usam diretamente o provider YouTube. Todos chamam o mesmo serviço de play da REST. Essas limitações não são simuladas como sucesso. Codec passthrough não foi ativado: a implementação usa VP8/Opus com transcodificação em tempo real e dois threads de vídeo. Consumo no Raspberry Pi e múltiplos espectadores ainda precisam de medição.
+Todas as rotas usam a autenticação existente. REST e `playvideo` compartilham `VideoPlaybackService`.
+
+- `POST /api/videos/queue`: mesmo corpo de `/player/play`. Retorna `{ id, video }`. Se não há vídeo, o bot está conectado com o driver correto e não há áudio ativo, inicia automaticamente; caso contrário, persiste na fila para execução posterior. A fila tem limite de 1000 itens (409 quando cheia).
+- `PATCH /api/videos/queue/reorder`: `{ "ids": ["UUID", "UUID"] }`, lista completa dos identificadores atuais, sem duplicatas. Retorna `{ "ok": true }`. Fila alterada desde a leitura ou itens ausentes retornam 409, preservando a ordem existente.
+- `DELETE /api/videos/queue/:id` e `DELETE /api/videos/queue`: removem um item ou limpam a fila, retornando `{ "ok": true }`.
+- `POST /api/videos/player/next`: encerra o atual e publica o próximo. Fila vazia encerra o atual. Com fila e bot indisponível retorna 409 sem consumir o próximo.
+- `POST /api/videos/player/previous`: retorna ao vídeo anterior e recoloca o atual no início da fila; 409 se não há anterior.
+- `POST /api/videos/player/repeat`: `{ "repeat": "off" | "one" | "all" }`; sem corpo, alterna o modo. Retorna status com `repeat`; preferência persistida no SQLite. `one` repete o atual no término natural e `all` o recoloca ao fim da fila. Avanço manual ignora repetição do item atual.
+- `POST /api/videos/player/shuffle`: embaralha somente os itens aguardando e retorna `{ "ok": true }`.
+
+Término natural avança automaticamente após encerrar processos e peers anteriores. Stop não inicia o próximo. Metadados de autoria acompanham o item, inclusive após reinicialização da fila. Nome local exato tem prioridade no comando; URL usa o YouTube. Falhas reais de publicação são registradas no histórico e retornadas ao solicitante.
+
+O volume é compartilhado com a música: usa `musicVolume` persistido, mesma escala inteira de 0 a 100 e mesmo ganho PCM. Ajustar por qualquer uma das APIs atualiza a outra, inclusive durante a transmissão, sem reiniciar FFmpeg ou renovar fontes YouTube. A política de exclusividade de áudio/vídeo continua em vigor.
+
+O histórico de vídeo é registrado também no [histórico de atividades](history-api.md). `history.updated` informa alterações; `video:queue` atualiza a fila, e `video:state` inclui o modo de repetição.
+
+Prefetch de vídeo e codec passthrough continuam pendentes; usa VP8/Opus com transcodificação em tempo real e dois threads de vídeo. Consumo no Raspberry Pi e múltiplos espectadores ainda precisam de medição.
 
 ## Integração das consultas de vídeo
 
-Migration `005_video_collections.sql` cria `video_queue` e `video_history`. As consultas usam `LIMIT/OFFSET` e total em transação; fila ordenada por `position ASC, id ASC`, histórico por `played_at DESC, id DESC`. Snapshots de VideoItem mantêm o contrato público. Essas consultas não habilitam reprodução nem implementam as mutações de fila. O cliente web preserva erros JSON explícitos da API de vídeo, incluindo 501/503, sem substituir por mock; fallback de desenvolvimento continua disponível para indisponibilidade de rede. O adapter converte o estado do player para lowercase e fornece `repeat: off` quando omitido pelo backend.
+Migration `005_video_collections.sql` cria `video_queue` e `video_history`. As consultas usam `LIMIT/OFFSET` e total em transação; fila ordenada por `position ASC, id ASC`, histórico por `played_at DESC, id DESC`. Snapshots de VideoItem mantêm o contrato público. As mutações e a reprodução sequencial são implementadas pelo serviço descrito acima. O cliente web preserva erros JSON explícitos da API de vídeo, incluindo 501/503, sem substituir por mock; fallback de desenvolvimento continua disponível para indisponibilidade de rede. O adapter converte o estado do player para lowercase e fornece `repeat: off` quando omitido pelo backend.

@@ -35,6 +35,11 @@ void test("comandos de música aparecem no histórico junto dos sons locais", ()
     .run();
   migration(database, 3);
 
+  for (const name of ["004_video_library.sql", "005_video_collections.sql", "006_history.sql"]) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Names come exclusively from this fixed migration fixture list.
+    database.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+  }
+
   const request = {
     id: "fila-1",
     musicId: 1,

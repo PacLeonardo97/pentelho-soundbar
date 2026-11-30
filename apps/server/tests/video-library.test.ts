@@ -156,9 +156,58 @@ void test("upload HTTP funciona com transmissão desativada e biblioteca local a
     const result = response.json<{ id: string; title: string }>();
     assert.equal(result.title, "upload");
 
+    const queued = await app.inject({
+      method: "POST",
+      url: "/api/videos/queue",
+      payload: { provider: "local", videoId: result.id },
+    });
+    assert.equal(queued.statusCode, 200, queued.body);
+    assert.equal(
+      (await app.inject("/api/videos/queue")).json<{ meta: { total: number } }>().meta.total,
+      1,
+    );
+
+    const queueId = queued.json<{ id: string }>().id;
+    assert.equal(
+      (
+        await app.inject({
+          method: "PATCH",
+          url: "/api/videos/queue/reorder",
+          payload: { ids: [queueId] },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/videos/player/repeat",
+          payload: { repeat: "all" },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal((await app.inject("/api/videos/player")).json<{ repeat: string }>().repeat, "all");
+    assert.equal(
+      (await app.inject({ method: "POST", url: "/api/videos/player/next" })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await app.inject({ method: "POST", url: "/api/videos/player/shuffle" })).statusCode,
+      200,
+    );
+    assert.equal(
+      (await app.inject({ method: "DELETE", url: `/api/videos/queue/${queueId}` })).statusCode,
+      200,
+    );
+
     const post = (action: string, payload: unknown) =>
       app.inject({ method: "POST", url: `/api/videos/player/${action}`, payload });
     assert.equal((await post("volume", { volume: 25 })).statusCode, 200);
+
+    const { playback } = await import("../src/core.js");
+    assert.equal(playback.musicVolume, 25);
     assert.equal((await app.inject("/api/videos/player")).json<{ volume: number }>().volume, 25);
     assert.equal((await post("volume", { volume: 0 })).statusCode, 200);
 

@@ -49,6 +49,11 @@ void test("histórico pagina no SQLite, conta além de 200 registros e mantém o
       ),
     );
 
+    for (const name of ["004_video_library.sql", "005_video_collections.sql", "006_history.sql"]) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- Names come exclusively from this fixed migration fixture list.
+      db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+    }
+
     const repository = new HistoryRepository(db);
     assert.equal(repository.paginate(new PaginationHandler({})).meta.total, 0);
 

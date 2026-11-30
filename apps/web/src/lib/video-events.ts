@@ -39,6 +39,7 @@ export function applyVideoEvent(client: QueryClient, type: string, payload: unkn
     refresh("/videos/player");
     refresh("/videos/queue");
     refresh("/videos/history");
+    refresh("/history");
   }
 
   return true;

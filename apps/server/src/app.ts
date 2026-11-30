@@ -12,10 +12,11 @@ import { db, env, playback, ts } from "./core.js";
 import { createAuth } from "./modules/auth/auth-service.js";
 import { registerChatHandler } from "./modules/teamspeak/chat-handler.js";
 import { registerVideoModule } from "./modules/video/index.js";
-import type { VideoStreamService } from "./modules/video/services/video-stream-service.js";
+import type { VideoPlaybackService } from "./modules/video/services/video-playback-service.js";
 import { registerAudioRoutes } from "./transports/http/audio-routes.js";
 import { registerAuthRoutes } from "./transports/http/auth-routes.js";
 import { registerEventsRoutes } from "./transports/http/events-routes.js";
+import { registerHistoryRoutes } from "./transports/http/history-routes.js";
 import { registerMusicRoutes } from "./transports/http/music-routes.js";
 import { registerSettingsRoutes } from "./transports/http/settings-routes.js";
 import { registerSoundboardRoutes } from "./transports/http/soundboard-routes.js";
@@ -42,6 +43,7 @@ export async function createApp() {
   await app.register(swaggerUi, { routePrefix: "/docs" });
 
   const { auth, sessions } = createAuth(db);
+  let videoStream: VideoPlaybackService | undefined;
   const hub = new NotificationHub();
   const wsClients = hub.clients;
   const broadcast = hub.publish;
@@ -56,6 +58,16 @@ export async function createApp() {
       db.prepare(
         "INSERT INTO settings(key,value) VALUES ('music_queue',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
       ).run(JSON.stringify(playback.queue));
+    if (type === "playback.music_volume.changed") videoStream?.syncVolume(Number(payload));
+    if (
+      [
+        "playback.finished",
+        "playback.started",
+        "playback.queue.updated",
+        "playback.error",
+      ].includes(type)
+    )
+      broadcast("history.updated", {});
     broadcast(type, payload);
   };
 
@@ -96,11 +108,11 @@ export async function createApp() {
   registerTeamspeakRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerSoundboardRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerAudioRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+  registerHistoryRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerSettingsRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerMusicRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerEventsRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
 
-  let videoStream: VideoStreamService | undefined;
   await app.register(async (videoApp) => {
     videoApp.setErrorHandler((error, req, reply) => {
       req.log.error(error);
@@ -115,12 +127,25 @@ export async function createApp() {
     videoStream = await registerVideoModule(videoApp, db, (type, payload) => {
       if (type !== "video:progress") app.log.info({ type, payload }, "video");
       broadcast(type, payload);
+      if (
+        [
+          "video:published",
+          "video:ended",
+          "video:stopped",
+          "video:error",
+          "video:started",
+        ].includes(type)
+      )
+        broadcast("history.updated", {});
     });
   });
-  registerChatHandler({ app, db, env, ts, playback, autoChannel, broadcast }, async (input) => {
-    if (!videoStream) throw new Error("Módulo de vídeo não inicializado");
-    await videoStream.playInput(input);
-  });
+  registerChatHandler(
+    { app, db, env, ts, playback, autoChannel, broadcast },
+    async (input, request) => {
+      if (!videoStream) throw new Error("Módulo de vídeo não inicializado");
+      await videoStream.playInput(input, request);
+    },
+  );
 
   app.addHook("onClose", async () => {
     autoChannel.stop();

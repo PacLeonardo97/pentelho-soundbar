@@ -5,11 +5,13 @@ import { z } from "zod";
 import { videoConfig as config } from "../../config/video.js";
 import { validate } from "../../shared/application.js";
 import { PaginationHandler } from "../../shared/pagination-handler.js";
+import { SettingsRepository } from "../settings/repositories/settings-repository.js";
 import { LocalVideoProvider } from "./providers/local-video-provider.js";
 import { YouTubeVideoProvider } from "./providers/youtube-video-provider.js";
 import { VideoCollectionsRepository } from "./repositories/video-collections-repository.js";
 import { publicVideo, VideoRepository } from "./repositories/video-repository.js";
 import { VideoLibraryService } from "./services/video-library-service.js";
+import { VideoPlaybackService } from "./services/video-playback-service.js";
 import { VideoStreamService } from "./services/video-stream-service.js";
 
 const identifier = z.object({ id: z.string().uuid() });
@@ -28,12 +30,29 @@ export async function registerVideoModule(
       throw Object.assign(new Error("Biblioteca de vídeos desativada"), { statusCode: 503 });
   };
 
-  const stream = new VideoStreamService(repository, notify, youtube);
+  const collections = new VideoCollectionsRepository(db);
+  const stream = new VideoStreamService(
+    repository,
+    (type, payload) => {
+      playback.handleEvent(type, payload);
+      notify(type, payload);
+    },
+    youtube,
+  );
+  const playback = new VideoPlaybackService(
+    stream,
+    repository,
+    collections,
+    youtube,
+    new SettingsRepository(db),
+    notify,
+  );
+
+  stream.onEnded = () => playback.ended();
   app.addHook("onClose", async () => {
     await stream.stop();
   });
 
-  const collections = new VideoCollectionsRepository(db);
   app.get("/api/videos/queue", async (req) => collections.queue(new PaginationHandler(req.query)));
   app.get("/api/videos/history", async (req) =>
     collections.history(new PaginationHandler(req.query)),
@@ -109,7 +128,7 @@ export async function registerVideoModule(
 
     return reply.send(service.thumbnail(validate(identifier, req.params).id));
   });
-  app.get("/api/videos/player", async () => stream.status);
+  app.get("/api/videos/player", async () => playback.status);
   app.post("/api/videos/player/play", async (req) => {
     const input = validate(
       z.union([
@@ -119,9 +138,7 @@ export async function registerVideoModule(
       req.body,
     );
 
-    return input.provider === "local"
-      ? stream.play(input.videoId)
-      : stream.play(input.sourceUrl, "youtube");
+    return playback.play(input);
   });
   app.post("/api/videos/player/seek", async (req) => {
     const input = validate(
@@ -129,19 +146,55 @@ export async function registerVideoModule(
       req.body,
     );
 
-    return stream.seek(input.position);
+    return playback.seek(input.position);
   });
   app.post("/api/videos/player/volume", async (req) => {
     const input = validate(
-      z.object({ volume: z.number().finite().min(0).max(100) }).strict(),
+      z.object({ volume: z.number().int().min(0).max(100) }).strict(),
       req.body,
     );
 
-    return stream.volume(input.volume);
+    return playback.volume(input.volume);
   });
-  app.post("/api/videos/player/stop", async () => stream.stop());
-  app.post("/api/videos/player/pause", async () => stream.pause());
-  app.post("/api/videos/player/resume", async () => stream.resume());
+  app.post("/api/videos/player/stop", async () => playback.stop());
+  app.post("/api/videos/player/pause", async () => playback.pause());
+  app.post("/api/videos/player/resume", async () => playback.resume());
 
-  return stream;
+  app.post("/api/videos/queue", async (req) =>
+    playback.enqueue(
+      validate(
+        z.union([
+          z
+            .object({ provider: z.literal("local").default("local"), videoId: z.string().uuid() })
+            .strict(),
+          z
+            .object({ provider: z.literal("youtube"), sourceUrl: z.string().url().max(2048) })
+            .strict(),
+        ]),
+        req.body,
+      ),
+    ),
+  );
+  app.patch("/api/videos/queue/reorder", async (req) =>
+    playback.reorder(
+      validate(z.object({ ids: z.array(z.string().uuid()).max(1000) }).strict(), req.body).ids,
+    ),
+  );
+  app.delete("/api/videos/queue/:id", async (req) =>
+    playback.remove(validate(identifier, req.params).id),
+  );
+  app.delete("/api/videos/queue", async () => playback.clear());
+  app.post("/api/videos/player/next", async () => playback.next());
+  app.post("/api/videos/player/previous", async () => playback.previous());
+  app.post("/api/videos/player/shuffle", async () => playback.shuffle());
+  app.post("/api/videos/player/repeat", async (req) =>
+    playback.repeat(
+      validate(
+        z.object({ repeat: z.enum(["off", "one", "all"]).optional() }).strict(),
+        req.body ?? {},
+      ).repeat,
+    ),
+  );
+
+  return playback;
 }

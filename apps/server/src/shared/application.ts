@@ -48,6 +48,7 @@ export function execute(
   command: (Command & { permission: string }) | undefined,
   uid: string,
   source: "teamspeak" | "web" | "api",
+  requestedName?: string,
 ) {
   if (!command || !command.enabled)
     throw Object.assign(new Error("Comando indisponível"), { statusCode: 404 });
@@ -68,6 +69,7 @@ export function execute(
     soundId: command.sound_id,
     commandId: command.id,
     requestedBy: uid,
+    requestedName: requestedName ?? (source === "web" ? "admin" : uid),
     source,
   });
 }

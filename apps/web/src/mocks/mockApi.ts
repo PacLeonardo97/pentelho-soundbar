@@ -181,7 +181,7 @@ db.history = [
     source: "teamspeak",
     status: "completed",
     error_message: null,
-    played_at: "29/11/2026 05:10",
+    played_at: "2026-11-29T08:10:00Z",
     command_name: "buzina",
   },
   {
@@ -194,7 +194,7 @@ db.history = [
     source: "web",
     status: "completed",
     error_message: null,
-    played_at: "29/11/2026 05:02",
+    played_at: "2026-11-29T08:02:00Z",
     command_name: null,
   },
   {
@@ -207,10 +207,24 @@ db.history = [
     source: "teamspeak",
     status: "error",
     error_message: "Bot desconectado",
-    played_at: "29/11/2026 04:55",
+    played_at: "2026-11-29T07:55:00Z",
     command_name: "tambor",
   },
 ];
+
+db.history.unshift({
+  id: 4,
+  kind: "video",
+  title: "Trailer de exemplo",
+  artist: null,
+  requested_by: "admin",
+  requested_name: "admin",
+  source: "web",
+  status: "completed",
+  error_message: null,
+  played_at: "2026-11-29T08:20:00Z",
+  command_name: null,
+});
 
 const id = () => ++db.nextId;
 const fail = (msg: string): never => {
@@ -387,11 +401,16 @@ function handle(path: string, method: string, body: MockBody): unknown {
       )
         return fail("Paginação inválida");
 
-      const total = db.history.length,
+      const history = db.history.filter((item) => !q.get("kind") || item.kind === q.get("kind"));
+      const total = history.length,
         totalPages = Math.ceil(total / limit);
 
       return {
-        data: db.history.slice((page - 1) * limit, page * limit),
+        data: history.slice((page - 1) * limit, page * limit).map((item) => ({
+          ...item,
+          entry_id: item.id,
+          metadata: { artist: item.artist, command_name: item.command_name },
+        })),
         meta: {
           page,
           limit,
