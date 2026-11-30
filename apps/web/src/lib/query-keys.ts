@@ -2,7 +2,10 @@ export const queryKeys = {
   resource: (path: string) => {
     const [base, query] = path.split("?");
 
-    return query === undefined ? [base] : [base, new URLSearchParams(query).toString()];
+    const parameters = new URLSearchParams(query);
+    parameters.sort();
+
+    return query === undefined ? [base] : [base, parameters.toString()];
   },
   musicSearch: (query: string, provider: string) => ["/music/search", query, provider],
   playlist: (id: string) => [`/music/playlists/${id}`],

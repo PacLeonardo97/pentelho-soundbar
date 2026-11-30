@@ -21,7 +21,7 @@ function Row({ k, v }: { k: string; v: ReactNode }) {
 
 export function AutoChannelStatus() {
   const { data: s } = useApi<S>("/auto-channel/status");
-  if(!s)return null;
+  if (!s) return null;
 
   return (
     <Panel className="mt-4">
@@ -37,16 +37,16 @@ export function AutoChannelStatus() {
         <Row k="Usuários no canal" v={s.channelUsers} />
         <Row k="Usuários no servidor" v={s.serverUsers} />
         <Row k="Próximo canal" v={s.nextTarget || "—"} />
-        <Row k="Mudança de canal em" v={<Countdown deadline={s.channelChangeAt}/>} />
-        <Row k="Desconexão em" v={<Countdown deadline={s.disconnectAt}/>} />
-        <Row k="Reconexão em" v={<Countdown deadline={s.reconnectAt}/>} />
+        <Row k="Mudança de canal em" v={<Countdown deadline={s.channelChangeAt} />} />
+        <Row k="Desconexão em" v={<Countdown deadline={s.disconnectAt} />} />
+        <Row k="Reconexão em" v={<Countdown deadline={s.reconnectAt} />} />
       </dl>
       <p className={`${muted} mt-4`}>Último motivo: {s.lastReason || "—"}</p>
     </Panel>
   );
 }
 
-function Countdown({deadline}:{deadline:string|null}){
+function Countdown({ deadline }: { deadline: string | null }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -54,5 +54,5 @@ function Countdown({deadline}:{deadline:string|null}){
     return () => clearInterval(t);
   }, []);
 
- return <>{formatCountdown(secondsLeft(deadline,now))}</>;
+  return <>{formatCountdown(secondsLeft(deadline, now))}</>;
 }

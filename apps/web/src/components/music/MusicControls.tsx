@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
+import { useMusicVolume } from "../../hooks/useMusicPlayer";
 import { usePlaybackTimeline } from "../../state/playback-timeline";
 import type { PlaybackStatus, QueueItem } from "../../types/music";
 import { Button } from "../ui";
@@ -26,7 +27,8 @@ export function MusicElapsed({ current }: { current: QueueItem }) {
   );
 }
 
-export function MusicVolume({ commit }: { commit: (volume: number) => Promise<void> }) {
+export function MusicVolume() {
+  const { commitMusicVolume: commit } = useMusicVolume();
   const saved = useApi<PlaybackStatus, number>("/playback/status", (s) => s.musicVolume).data ?? 20;
   const [draft, setDraft] = useState<number | null>(null);
   const value = draft ?? saved;
@@ -34,8 +36,7 @@ export function MusicVolume({ commit }: { commit: (volume: number) => Promise<vo
   async function submit() {
     if (draft === null || submitting.current) return;
     submitting.current = true;
-    await commit(draft);
-    setDraft((current) => (current === draft ? null : current));
+    if (await commit(draft)) setDraft((current) => (current === draft ? null : current));
     submitting.current = false;
   }
 

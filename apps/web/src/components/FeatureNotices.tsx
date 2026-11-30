@@ -14,8 +14,9 @@ function useRequestError(scope: "music" | "video") {
         .findAll({ type: "active" })
         .find(
           (query) =>
-            String(query.queryKey[0]).startsWith(scope === "video" ? "/videos" : "/music") &&
-            query.state.error,
+            (scope === "video"
+              ? String(query.queryKey[0]).startsWith("/videos")
+              : /^\/(music|playback)/.test(String(query.queryKey[0]))) && query.state.error,
         )?.state.error?.message ?? "",
     () => "",
   );

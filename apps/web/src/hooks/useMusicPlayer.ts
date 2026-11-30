@@ -13,11 +13,23 @@ const metadata = (status: PlaybackStatus) => ({
   receivedAt: 0,
 });
 export function useMusicPlayer() {
-  const client = useQueryClient();
   const status = useApi<PlaybackStatus>("/playback/status", metadata);
   const queue = useApi<QueueItem[]>("/playback/queue");
   const actions = useMusicActions();
 
+  return {
+    ...actions,
+    status: status.data,
+    queue: queue.data ?? [],
+    seek: (seconds: string) =>
+      actions.control("seek", { positionMs: Math.floor(Number(seconds) * 1000) }),
+  };
+}
+
+export type MusicPlayerModel = ReturnType<typeof useMusicPlayer>;
+
+export function useMusicVolume() {
+  const client = useQueryClient();
   const volumeMutation = useMutation({
     mutationFn: (volume: number) => api<{ volume: number }>("/music/volume", "POST", { volume }),
     onSuccess: (result) =>
@@ -28,19 +40,15 @@ export function useMusicPlayer() {
   });
 
   return {
-    ...actions,
-    status: status.data,
-    queue: queue.data ?? [],
     commitMusicVolume: async (volume: number) => {
       try {
         await volumeMutation.mutateAsync(volume);
+
+        return true;
       } catch {
         /* Error is displayed by MusicNotice. */
+        return false;
       }
     },
-    seek: (seconds: string) =>
-      actions.control("seek", { positionMs: Math.floor(Number(seconds) * 1000) }),
   };
 }
-
-export type MusicPlayerModel = ReturnType<typeof useMusicPlayer>;

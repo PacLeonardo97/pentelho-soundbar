@@ -1,16 +1,15 @@
 import type { BotStatus } from "@soundbot/shared";
-import { useQueryClient } from "@tanstack/react-query";
 
 import { Action } from "../../components/Action";
 import { Button, Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
 import { useApi } from "../../hooks/useApi";
-import { api } from "../../lib/api";
+import { useResourceMutation } from "../../hooks/useResourceMutation";
 import { cx } from "../../lib/class-names";
 import type { Channel, User } from "../../types/api";
 
 export function TeamSpeak() {
-  const qc = useQueryClient(),
-    bot = useApi<BotStatus>("/bot/status"),
+  const join = useResourceMutation();
+  const bot = useApi<BotStatus>("/bot/status"),
     channels = useApi<Channel[]>("/teamspeak/channels"),
     users = useApi<User[]>("/teamspeak/users");
   const connected = Boolean(bot.data?.connected);
@@ -54,11 +53,9 @@ export function TeamSpeak() {
                   <Button
                     variant={bot.data?.channelId === c.id ? "subtle" : "primary"}
                     onClick={async () => {
-                      await api("/bot/join", "POST", { channelId: c.id });
-                      void Promise.all(
-                        ["/bot/status", "/teamspeak/users", "/auto-channel/status"].map((key) =>
-                          qc.invalidateQueries({ queryKey: [key] }),
-                        ),
+                      join.mutate(
+                        { path: "/bot/join", method: "POST", body: { channelId: c.id } },
+                        { onError: (error) => alert(error.message) },
                       );
                     }}
                   >

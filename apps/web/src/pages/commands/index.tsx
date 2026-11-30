@@ -7,6 +7,7 @@ import { Alert, Button, Empty, PageHeader, Panel, SectionHeading } from "../../c
 import { field, labelText, muted } from "../../components/ui-styles";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
+import { useResourceMutation } from "../../hooks/useResourceMutation";
 import { api } from "../../lib/api";
 function commandSlug(name: string) {
   return name
@@ -21,6 +22,7 @@ function commandSlug(name: string) {
 
 export function Commands() {
   const qc = useQueryClient();
+  const change = useResourceMutation();
   const { data = [] } = useApi<BotCommand[]>("/commands");
   const { data: sounds = [] } = useApi<Sound[]>("/sounds");
   const { data: settings } = useApi<{ prefix: string }>("/settings");
@@ -140,10 +142,14 @@ export function Commands() {
                   <Button
                     variant="secondary"
                     onClick={async () => {
-                      await api(`/commands/${x.id}`, "PATCH", {
-                        enabled: !x.enabled,
-                      });
-                      void qc.invalidateQueries({ queryKey: ["/commands"] });
+                      change.mutate(
+                        {
+                          path: `/commands/${x.id}`,
+                          method: "PATCH",
+                          body: { enabled: !x.enabled },
+                        },
+                        { onError: (error) => alert(error.message) },
+                      );
                     }}
                   >
                     {x.enabled ? "Desativar" : "Ativar"}
@@ -153,8 +159,7 @@ export function Commands() {
                     onClick={async () => {
                       if (confirm(`Excluir ${prefix} ${x.trigger}?`)) {
                         try {
-                          await api(`/commands/${x.id}`, "DELETE");
-                          await qc.invalidateQueries({ queryKey: ["/commands"] });
+                          await change.mutateAsync({ path: `/commands/${x.id}`, method: "DELETE" });
                         } catch (cause) {
                           alert(cause instanceof Error ? cause.message : String(cause));
                         }

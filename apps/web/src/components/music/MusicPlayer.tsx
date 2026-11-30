@@ -113,7 +113,7 @@ export function MusicPlayer() {
         </Button>
       </div>
       <div className="grid gap-5 border-y border-[#2d3b50] py-5 sm:grid-cols-[minmax(0,1fr)_minmax(130px,165px)]">
-        <MusicVolume commit={model.commitMusicVolume} />
+        <MusicVolume />
         <MusicSeek enabled={Boolean(current)} seek={model.seek} />
       </div>
       <div className="pt-5">

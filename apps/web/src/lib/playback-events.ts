@@ -94,11 +94,14 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   if (type === "music.favorites.updated") refresh("/music/favorites");
 }
 
-function applyMusicProgress(payload:unknown){
-    const progress = payload as { id: string; progressMs: number };
-    if (progress && typeof progress.id === "string" && Number.isFinite(progress.progressMs))
-      usePlaybackTimeline.getState().musicTick(progress.id, progress.progressMs);
-
+function applyMusicProgress(payload: unknown) {
+  const progress = payload as { id: string; progressMs: number };
+  if (progress && typeof progress.id === "string" && Number.isFinite(progress.progressMs))
+    usePlaybackTimeline.getState().musicTick(progress.id, progress.progressMs);
 }
 
-function isEvent(message:unknown):message is EventMessage {return Boolean(message&&typeof message==="object"&&"type" in message&&typeof message.type==="string");}
+function isEvent(message: unknown): message is EventMessage {
+  return Boolean(
+    message && typeof message === "object" && "type" in message && typeof message.type === "string",
+  );
+}

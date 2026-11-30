@@ -30,6 +30,7 @@ export async function api<T>(
 
     return await readResponse<T>(path, r);
   } catch (cause) {
+    if (!DEBUG) throw cause;
     if (
       options?.signal?.aborted ||
       cause instanceof BackendError ||
@@ -39,13 +40,13 @@ export async function api<T>(
       throw cause;
     console.warn(`[DEBUG] usando mock para ${method} ${path}`);
 
-    const {mockApi}=await import("../mocks/mockApi");
+    const { mockApi } = await import("../mocks/mockApi");
     options?.signal?.throwIfAborted();
 
-    const result=await mockApi<T>(path,method,body);
+    const result = await mockApi<T>(path, method, body);
     options?.signal?.throwIfAborted();
 
-    return stampPlayback(path,result);
+    return stampPlayback(path, result);
   }
 }
 
@@ -68,9 +69,11 @@ async function readResponse<T>(path: string, r: Response): Promise<T> {
 
   const result = (await r.json()) as T;
 
-  return stampPlayback(path,result);
+  return stampPlayback(path, result);
 }
 
-function stampPlayback<T>(path:string,result:T):T {
- return path==="/playback/status"&&result&&typeof result==="object"?{...result,receivedAt:Date.now()}:result;
+function stampPlayback<T>(path: string, result: T): T {
+  return path === "/playback/status" && result && typeof result === "object"
+    ? { ...result, receivedAt: Date.now() }
+    : result;
 }

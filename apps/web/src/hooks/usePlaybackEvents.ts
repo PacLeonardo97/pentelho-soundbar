@@ -5,7 +5,7 @@ import { DEBUG } from "../lib/api";
 import { connectRealtime } from "../lib/realtime";
 import { applyVideoEvent } from "../lib/video-events";
 
-const VIDEO_MOCK_EVENT="soundbot:video-mock";
+const VIDEO_MOCK_EVENT = "soundbot:video-mock";
 
 export function usePlaybackEvents() {
   const client = useQueryClient();

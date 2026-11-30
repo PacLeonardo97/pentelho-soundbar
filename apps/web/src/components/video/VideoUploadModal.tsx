@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { z } from "zod";
 
 import { useVideoUpload } from "../../features/video/hooks";
+import { useUploadProgress } from "../../features/video/upload";
 import { useAppForm } from "../../forms/form";
 import { videoSize } from "../../types/video";
 import { Button, Panel, SectionHeading } from "../ui";
@@ -53,7 +54,7 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
             variant="subtle"
             icon
             aria-label="Fechar"
-            disabled={model.uploadProgress !== null}
+            disabled={model.uploading}
             onClick={onClose}
           >
             <X size={18} />
@@ -131,22 +132,9 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
             </form.AppField>
           </label>
         </div>
-        {model.uploadProgress !== null && (
-          <div className="mt-5">
-            <div className="mb-2 flex justify-between text-sm text-slate-300">
-              <span>Enviando arquivo</span>
-              <strong>{model.uploadProgress}%</strong>
-            </div>
-            <div className="h-2 overflow-hidden rounded-full bg-slate-700">
-              <div
-                className="h-full rounded-full bg-blue-500 transition-[width]"
-                style={{ width: `${model.uploadProgress}%` }}
-              />
-            </div>
-          </div>
-        )}
+        {model.uploading && <UploadProgress />}
         <div className="mt-6 flex flex-wrap justify-end gap-2">
-          {model.uploadProgress !== null ? (
+          {model.uploading ? (
             <Button variant="danger" onClick={model.cancelUpload}>
               Cancelar upload
             </Button>
@@ -168,6 +156,25 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
           )}
         </div>
       </Panel>
+    </div>
+  );
+}
+
+function UploadProgress() {
+  const progress = useUploadProgress((state) => state.progress) ?? 0;
+
+  return (
+    <div className="mt-5">
+      <div className="mb-2 flex justify-between text-sm text-slate-300">
+        <span>Enviando arquivo</span>
+        <strong>{progress}%</strong>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-slate-700">
+        <div
+          className="h-full rounded-full bg-blue-500 transition-[width]"
+          style={{ width: `${progress}%` }}
+        />
+      </div>
     </div>
   );
 }

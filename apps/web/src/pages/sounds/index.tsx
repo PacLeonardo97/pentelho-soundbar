@@ -10,10 +10,12 @@ import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
 import { field } from "../../components/ui-styles";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
+import { useResourceMutation } from "../../hooks/useResourceMutation";
 import { api } from "../../lib/api";
 import { cx } from "../../lib/class-names";
 export function Sounds() {
   const qc = useQueryClient();
+  const change = useResourceMutation();
   const { data = [] } = useApi<Sound[]>("/sounds");
   const [search, setSearch] = useState("");
   const mutation = useMutation({
@@ -146,10 +148,25 @@ export function Sounds() {
                 max="100"
                 className="w-full accent-blue-500"
                 defaultValue={x.volume}
-                onMouseUp={(e) =>
-                  void api(`/sounds/${x.id}`, "PATCH", {
-                    volume: Number((e.target as HTMLInputElement).value),
-                  })
+                onPointerUp={(event) =>
+                  change.mutate(
+                    {
+                      path: `/sounds/${x.id}`,
+                      method: "PATCH",
+                      body: { volume: Number(event.currentTarget.value) },
+                    },
+                    { onError: (error) => alert(error.message) },
+                  )
+                }
+                onKeyUp={(event) =>
+                  change.mutate(
+                    {
+                      path: `/sounds/${x.id}`,
+                      method: "PATCH",
+                      body: { volume: Number(event.currentTarget.value) },
+                    },
+                    { onError: (error) => alert(error.message) },
+                  )
                 }
               />
             </label>
@@ -159,8 +176,10 @@ export function Sounds() {
                 onClick={async () => {
                   const name = prompt("Novo nome", x.name);
                   if (name) {
-                    await api(`/sounds/${x.id}`, "PATCH", { name });
-                    void qc.invalidateQueries({ queryKey: ["/sounds"] });
+                    change.mutate(
+                      { path: `/sounds/${x.id}`, method: "PATCH", body: { name } },
+                      { onError: (error) => alert(error.message) },
+                    );
                   }
                 }}
               >
@@ -171,8 +190,7 @@ export function Sounds() {
                 onClick={async () => {
                   if (confirm(`Excluir ${x.name}?`)) {
                     try {
-                      await api(`/sounds/${x.id}`, "DELETE");
-                      void qc.invalidateQueries({ queryKey: ["/sounds"] });
+                      await change.mutateAsync({ path: `/sounds/${x.id}`, method: "DELETE" });
                     } catch (e) {
                       alert(String(e));
                     }
