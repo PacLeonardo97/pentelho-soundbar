@@ -20,7 +20,7 @@ export default [
       "**/.turbo/**",
       "**/*.tsbuildinfo",
       "vendor/**",
-      "data/**",
+      "apps/server/data/**",
       "logs/**",
       "tmp/**",
       "**/package-lock.json",

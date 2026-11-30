@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { storagePath } from "./storage-paths.js";
+
 const flag = z.enum(["true", "false"]).transform((value) => value === "true");
 const integer = (fallback: number, min = 1, max = Number.MAX_SAFE_INTEGER) =>
   z.coerce.number().int().min(min).max(max).default(fallback);
@@ -32,4 +34,9 @@ const schema = z.object({
   WEBRTC_TURN_USERNAME: z.string().default(""),
   WEBRTC_TURN_PASSWORD: z.string().default(""),
 });
-export const videoConfig = schema.parse(process.env);
+const parsed = schema.parse(process.env);
+export const videoConfig = {
+  ...parsed,
+  VIDEOS_PATH: storagePath(parsed.VIDEOS_PATH, "data/videos"),
+  VIDEO_THUMBNAILS_PATH: storagePath(parsed.VIDEO_THUMBNAILS_PATH, "data/video-thumbnails"),
+};

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "NODE_ENV=development DATABASE_PATH=../../data/database/soundbot.sqlite SOUNDS_PATH=../../data/sounds IDENTITY_PATH=../../data/identity node --env-file=../../.env --import tsx --watch src/index.ts",
+    "dev": "NODE_ENV=development node --env-file=../../.env --import tsx --watch src/index.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",

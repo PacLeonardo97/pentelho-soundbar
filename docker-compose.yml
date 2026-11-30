@@ -7,11 +7,7 @@ services:
       - internal
       - teamspeak6_default
     volumes:
-      - ./data/database:/app/data/database
-      - ./data/sounds:/app/data/sounds
-      - ./data/identity:/app/data/identity
-      - ./data/videos:/app/data/videos
-      - ./data/video-thumbnails:/app/data/video-thumbnails
+      - ./apps/server/data:/app/apps/server/data
     healthcheck:
       test:
         [

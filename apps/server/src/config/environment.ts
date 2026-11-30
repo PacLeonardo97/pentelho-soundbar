@@ -1,7 +1,9 @@
+import { storagePath } from "./storage-paths.js";
+
 export const env = {
-  db: process.env.DATABASE_PATH || "./data/database/soundbot.sqlite",
-  sounds: process.env.SOUNDS_PATH || "./data/sounds",
-  identity: process.env.IDENTITY_PATH || "./data/identity",
+  db: storagePath(process.env.DATABASE_PATH, "data/database/soundbot.sqlite"),
+  sounds: storagePath(process.env.SOUNDS_PATH, "data/sounds"),
+  identity: storagePath(process.env.IDENTITY_PATH, "data/identity"),
   host: process.env.TS_HOST || "",
   port: Number(process.env.TS_PORT || 9987),
   password: process.env.TS_PASSWORD || "",

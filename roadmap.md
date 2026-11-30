@@ -16,7 +16,7 @@
 - [x] Iniciar a API localmente e confirmar `/api/health` com resposta 200.
 - [x] Corrigir o login por HTTP e sincronizar a senha do administrador com `ADMIN_PASSWORD` em reinicializações, sem registrar a senha em logs.
 - [x] Testar login, cookie de sessão e troca de senha com banco persistente; teste de integração passou.
-- [x] Corrigir o comando de desenvolvimento local para carregar `.env` e usar `data/` no projeto; login e sessão validados com o `.env` local.
+- [x] Corrigir o comando de desenvolvimento local para carregar `.env` e usar `apps/server/data/` no projeto; login e sessão validados com o `.env` local.
 - [x] Documentar no README como configurar host, porta de voz, senhas e canal do servidor TS6, iniciar localmente e verificar a conexão.
 - [x] Corrigir a conexão UDP com domínios IPv6, validar o handshake e a conexão ao servidor TS6 configurado localmente.
 - [x] Corrigir o upload local de MP3 instalando FFmpeg/FFprobe, exibir erros e sucesso no React e validar envio e exclusão pelo proxy do Vite.

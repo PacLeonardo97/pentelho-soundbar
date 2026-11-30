@@ -3,3 +3,5 @@ dist
 .git
 .env
 data
+apps/server/data
+apps/server/dist

@@ -85,12 +85,12 @@ COPY --from=build /app /app
 
 # Diretórios persistentes
 RUN mkdir -p \
-        /app/data/database \
-        /app/data/sounds \
-        /app/data/identity \
-        /app/data/videos \
-        /app/data/video-thumbnails \
-    && chown -R node:node /app/data
+        /app/apps/server/data/database \
+        /app/apps/server/data/sounds \
+        /app/apps/server/data/identity \
+        /app/apps/server/data/videos \
+        /app/apps/server/data/video-thumbnails \
+    && chown -R node:node /app/apps/server/data
 
 USER node
 

@@ -59,19 +59,19 @@ use the editor.
 - Não inclua arquivos temporários, credenciais, segredos, dados locais ou artefatos desnecessários nos commits.
 - Utilize os seguintes tipos de commit:
 
-| Tipo | Finalidade |
-|---|---|
-| `feat` | Introdução de novas funcionalidades |
-| `fix` | Correção de bugs |
-| `docs` | Alterações na documentação |
-| `style` | Formatação sem alteração de comportamento |
-| `refactor` | Reestruturação de código sem alteração funcional |
-| `perf` | Melhorias de desempenho |
-| `test` | Criação ou atualização de testes |
-| `build` | Alterações no build ou nas dependências |
-| `ci` | Alterações em pipelines de integração e entrega contínua |
-| `chore` | Manutenção geral do projeto |
-| `revert` | Reversão de alterações anteriores |
+| Tipo       | Finalidade                                               |
+| ---------- | -------------------------------------------------------- |
+| `feat`     | Introdução de novas funcionalidades                      |
+| `fix`      | Correção de bugs                                         |
+| `docs`     | Alterações na documentação                               |
+| `style`    | Formatação sem alteração de comportamento                |
+| `refactor` | Reestruturação de código sem alteração funcional         |
+| `perf`     | Melhorias de desempenho                                  |
+| `test`     | Criação ou atualização de testes                         |
+| `build`    | Alterações no build ou nas dependências                  |
+| `ci`       | Alterações em pipelines de integração e entrega contínua |
+| `chore`    | Manutenção geral do projeto                              |
+| `revert`   | Reversão de alterações anteriores                        |
 
 - Para breaking changes, utilize `!` após o tipo ou escopo e documente a alteração no rodapé `BREAKING CHANGE:`.
 - Não reescreva históricos compartilhados nem execute force push sem autorização explícita.

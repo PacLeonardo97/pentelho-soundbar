@@ -63,7 +63,7 @@ Erros: `{ "error": "mensagem" }`. 400 validação/conteúdo inválido; 401 não 
 
 `video:library:updated` com `{ id }` é publicado após upload, edição e exclusão pelo WebSocket autenticado existente. Não são emitidos eventos started/progress/ended para uma transmissão inexistente.
 
-Migration aditiva `004_video_library.sql`: tabela `videos`, metadados e referências aos arquivos; sem binários no SQLite. Volumes `/app/data/videos` e `/app/data/video-thumbnails`. Índice por título. A rede e portas existentes são preservadas. Nginx só amplia o limite em `/api/videos/upload` e desliga buffering dessa requisição, não dos uploads de áudio.
+Migration aditiva `004_video_library.sql`: tabela `videos`, metadados e referências aos arquivos; sem binários no SQLite. Armazenamento local em `apps/server/data/videos` e `apps/server/data/video-thumbnails`, montado no container em `/app/apps/server/data`. Índice por título. A rede e portas existentes são preservadas. Nginx só amplia o limite em `/api/videos/upload` e desliga buffering dessa requisição, não dos uploads de áudio.
 
 ## Funcionalidades ainda não implementadas
 

@@ -39,12 +39,3 @@ dist/
 /apps/server/data/**
 !/apps/server/data/**/
 !/apps/server/data/**/.gitkeep
-
-/data/database/*
-!/data/database/.gitkeep
-
-/data/identity/*
-!/data/identity/.gitkeep
-
-/data/sounds/*
-!/data/sounds/.gitkeep
