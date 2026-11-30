@@ -2,12 +2,19 @@ services:
   teamspeak-soundbot-server:
     build: { context: ., dockerfile: apps/server/Dockerfile }
     env_file: .env
+    environment:
+      # Always write inside the persistent mount, independent of host .env paths.
+      DATA_PATH: /app/apps/server/data
     restart: unless-stopped
     networks:
       - internal
       - teamspeak6_default
     volumes:
-      - ./apps/server/data:/app/apps/server/data
+      - type: bind
+        source: ./apps/server/data
+        target: /app/apps/server/data
+        bind:
+          create_host_path: false
     healthcheck:
       test:
         [

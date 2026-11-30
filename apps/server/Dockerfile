@@ -78,6 +78,7 @@ RUN --mount=type=cache,id=pip-cache,target=/root/.cache/pip,sharing=locked \
 
 ENV PATH="/opt/ytdlp/bin:${PATH}"
 ENV NODE_ENV=production
+ENV DATA_PATH=/app/apps/server/data
 
 WORKDIR /app
 
@@ -86,53 +87,20 @@ COPY --from=build /app /app
 
 # Diretórios persistentes
 RUN mkdir -p \
-        /app/data/database \
-        /app/data/sounds \
-        /app/data/identity \
-        /app/data/videos \
-        /app/data/video-thumbnails \
-    && chown -R node:node /app/data
+        /app/apps/server/data/database \
+        /app/apps/server/data/sounds \
+        /app/apps/server/data/identity \
+        /app/apps/server/data/videos \
+        /app/apps/server/data/video-thumbnails \
+    && chown -R node:node /app/apps/server/data
 
 
 # ============================================================
 # ENTRYPOINT
 # ============================================================
 
-# Inicialização dos volumes e correção de permissões
-RUN <<'EOF'
-cat > /usr/local/bin/soundbot-entrypoint.sh <<'SCRIPT'
-#!/bin/sh
-
-set -eu
-
-echo "[SoundBot] Initializing persistent directories..."
-
-mkdir -p \
-    /app/data/database \
-    /app/data/sounds \
-    /app/data/identity \
-    /app/data/videos \
-    /app/data/video-thumbnails
-
-echo "[SoundBot] Checking persistent directory permissions..."
-
-if [ "$(id -u)" = "0" ]; then
-    find /app/data \
-        \( ! -user node -o ! -group node \) \
-        -exec chown -h node:node {} +
-
-    echo "[SoundBot] Starting application as node user..."
-
-    exec gosu node "$@"
-fi
-
-echo "[SoundBot] Starting application..."
-
-exec "$@"
-SCRIPT
-
-chmod +x /usr/local/bin/soundbot-entrypoint.sh
-EOF
+# Inicialização do mesmo diretório montado pelo Docker Compose.
+COPY --chmod=755 apps/server/docker-entrypoint.sh /usr/local/bin/soundbot-entrypoint.sh
 
 EXPOSE 3030
 

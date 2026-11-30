@@ -168,3 +168,44 @@ docs/video-api.md
 ```
 
 Alterações concorrentes no `AGENTS.md` e na skill de frontend foram preservadas; não são mudanças de arquitetura de configuração feitas por esta tarefa.
+
+## Persistência no Docker e recriação dos containers
+
+O Compose usa um **bind mount**, não um volume anônimo:
+
+| Local                               | Caminho                                           |
+| ----------------------------------- | ------------------------------------------------- |
+| Host (Raspberry ou desenvolvimento) | `apps/server/data/` junto ao `docker-compose.yml` |
+| Container                           | `/app/apps/server/data/`                          |
+| SQLite no host                      | `apps/server/data/database/soundbot.sqlite`       |
+| SQLite no container                 | `/app/apps/server/data/database/soundbot.sqlite`  |
+
+O Compose fixa `DATA_PATH=/app/apps/server/data`, com precedência sobre o `.env` do host. O Dockerfile usa o mesmo padrão e o entrypoint prepara esse diretório e corrige sua propriedade antes de executar como `node`. Fora do Docker, `.env` continua com `DATA_PATH=./data`, relativo a `apps/server`.
+
+O comando habitual pode continuar sendo usado:
+
+```sh
+docker compose build --no-cache --pull && docker compose up -d --force-recreate
+```
+
+Build sem cache, atualização da imagem e recriação do container não apagam os arquivos do bind mount. O banco, WAL/SHM, sons, vídeos e identidade ficam no host, fora da imagem. É necessário executar o Compose a partir da mesma instalação: copiar o repositório para outra pasta não copia os dados ignorados pelo Git. `create_host_path: false` impede que uma pasta inexistente seja criada silenciosamente e apresentada como armazenamento vazio; em um clone normal, os `.gitkeep` mantêm a estrutura inicial.
+
+Confira o caminho efetivamente usado pelo backend e a origem do mount, sem listar credenciais:
+
+```sh
+docker compose exec teamspeak-soundbot-server node --input-type=module -e 'const { env } = await import("./apps/server/dist/config/environment.js"); console.log(env.db)'
+docker inspect "$(docker compose ps -q teamspeak-soundbot-server)" --format '{{json .Mounts}}'
+```
+
+Se uma versão anterior gravava em `/app/data` **fora do mount**, preserve o container antigo antes de recriá-lo. Pare somente o backend e copie a pasta inteira do banco para backup; isso também preserva os arquivos WAL/SHM quando presentes:
+
+```sh
+docker compose stop teamspeak-soundbot-server
+soundbot_backup_dir="./soundbot-database-backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$soundbot_backup_dir"
+docker compose cp teamspeak-soundbot-server:/app/data/database "$soundbot_backup_dir/"
+```
+
+Use esse caminho de origem somente se a inspeção confirmou a localização legada. Restaure o banco para `apps/server/data/database/` com o backend parado, após conferir o conteúdo do backup e sem sobrepor um banco existente sem revisão. O entrypoint recusa criar outro SQLite quando encontra um banco legado acessível em `/app/data` e nenhum banco no destino; não move nem substitui dados automaticamente. Dados que estavam apenas em um container já removido não são recuperados por esta correção.
+
+Um teste automatizado executa o entrypoint em dois processos distintos, grava e reabre um SQLite real em modo WAL, verifica a mesma identidade do arquivo (inode) e preservação de som/identidade. Outro verifica que a correção de propriedade aponta para o diretório configurado e que a aplicação é iniciada através de `gosu node` quando necessário. A recriação completa via Docker deve ser validada com um daemon disponível.
