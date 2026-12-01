@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { lookup as Lookup } from "node:dns/promises";
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -10,6 +11,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import type { ClientRequest, IncomingMessage } from "node:http";
+import type { request as HttpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -21,7 +24,9 @@ import { BoundedChunkStore } from "../src/modules/video/torrent/chunk-store.js";
 import { TorrentVideoProvider } from "../src/modules/video/torrent/provider.js";
 import { TorrentRegistry } from "../src/modules/video/torrent/registry.js";
 import {
+  fetchSafeMetadata,
   publicAddress,
+  resolveMagnetSources,
   safeVideoFile,
   trackerMagnet,
   validateMagnet,
@@ -32,20 +37,43 @@ import { PaginationHandler } from "../src/shared/pagination-handler.js";
 
 const hash = "a".repeat(40);
 const magnet = `magnet:?xt=urn:btih:${hash}&tr=${encodeURIComponent("udp://tracker.example.org:6969/announce")}`;
-void test("magnet validation rejects metadata URLs, credentials, private trackers and invalid hashes", () => {
-  assert.equal(validateMagnet(magnet).infoHash, hash);
+const bigBuckBunnyMagnet =
+  "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fbig-buck-bunny.torrent";
+
+void test("magnet validation parses official parameters, ignores unknown params and rejects invalid hashes", async () => {
+  const parsed = await validateMagnet(bigBuckBunnyMagnet);
+  assert.equal(parsed.infoHash, "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c");
+  assert.equal(parsed.name, "Big Buck Bunny");
+  assert.deepEqual(parsed.trackers, ["udp://tracker.opentrackr.org:1337"]);
+  assert.deepEqual(parsed.webSeeds, ["https://webtorrent.io/torrents/"]);
+  assert.deepEqual(parsed.metadataSources, [
+    "https://webtorrent.io/torrents/big-buck-bunny.torrent",
+  ]);
+  assert.equal(parsed.discarded.length, 0);
+
+  // Recognized optional parameters + multiple trackers + unknown params + base32 info hash.
+  const full = await validateMagnet(
+    `magnet:?xt=urn:btih:3WBFL3G4PSRV7MF3QEJSHW6QMW5B63I4&dn=Demo+Video&xl=123456&kt=open+source&so=0,2-3&tr=${encodeURIComponent("udp://tracker1.example.org:6969/announce")}&tr=${encodeURIComponent("udp://tracker2.example.org:1337")}&as=${encodeURIComponent("https://cdn.example.org/file.mp4")}&x.pe=8.8.8.8:6881&foo=bar&utm_source=ignored`,
+  );
+  assert.equal(full.infoHash, "dd8255ecdc7ca35fb0bb811323dbd065ba1f6d1c");
+  assert.equal(full.name, "Demo Video");
+  assert.equal(full.exactLength, 123456);
+  assert.deepEqual(full.keywords, ["open", "source"]);
+  assert.deepEqual(full.selectOnly, [0, 2, 3]);
+  assert.equal(full.trackers.length, 2);
+  assert.deepEqual(full.webSeeds, ["https://cdn.example.org/file.mp4"]);
+  assert.deepEqual(full.peerAddresses, ["8.8.8.8:6881"]);
+  assert.equal(full.magnet.includes("foo="), false);
+  assert.equal(full.magnet.includes("utm_source="), false);
 
   for (const invalid of [
+    "",
     "https://example.org/video",
+    "stream-magnet:?xt=urn:btih:" + hash,
     "magnet:?xt=urn:btih:no",
-    magnet + "&xs=https://example.org/meta",
-    magnet + "&ws=http://169.254.169.254/",
-    magnet + "&x.pe=127.0.0.1:80",
-    `magnet:?xt=urn:btih:${hash}&xt=urn:btih:${hash}`,
-    `magnet:?xt=urn:btih:${hash}&tr=udp://127.0.0.1:80`,
-    `magnet:?xt=urn:btih:${hash}&tr=https://user:secret@example.org/announce`,
+    `magnet:?xt=urn:btih:${hash}&xt=urn:btih:${"b".repeat(40)}`,
   ])
-    assert.throws(() => validateMagnet(invalid));
+    await assert.rejects(validateMagnet(invalid));
 
   for (const ip of [
     "127.0.0.1",
@@ -64,7 +92,51 @@ void test("magnet validation rejects metadata URLs, credentials, private tracker
   assert.equal(publicAddress("8.8.8.8"), true);
   assert.equal(publicAddress("2606:4700:4700::1111"), true);
 });
-void test("public UDP tracker DNS is pinned; private/rebinding answers are rejected", async () => {
+
+void test("unsafe external sources are discarded individually while valid sources succeed", async () => {
+  const resolver = (async (hostname: string) => {
+    if (hostname === "rebind.example.org")
+      return [
+        { address: "8.8.8.8", family: 4 },
+        { address: "127.0.0.1", family: 4 },
+      ];
+    if (hostname === "internal.example.org") return [{ address: "10.0.0.5", family: 4 }];
+
+    return [{ address: "93.184.216.34", family: 4 }];
+  }) as unknown as typeof Lookup;
+
+  const mixed =
+    `magnet:?xt=urn:btih:${hash}&dn=Safe+Fallback` +
+    `&tr=${encodeURIComponent("udp://127.0.0.1:80/announce")}` +
+    `&tr=${encodeURIComponent("https://user:secret@example.org/announce")}` +
+    `&tr=${encodeURIComponent("udp://rebind.example.org:6969/announce")}` +
+    `&tr=${encodeURIComponent("udp://tracker.example.org:6969/announce")}` +
+    `&ws=${encodeURIComponent("http://169.254.169.254/latest/meta-data/")}` +
+    `&ws=${encodeURIComponent("https://webtorrent.io/torrents/")}` +
+    `&xs=${encodeURIComponent("https://127.0.0.1/private.torrent")}` +
+    `&xs=${encodeURIComponent("https://internal.example.org/rebind.torrent")}` +
+    `&xs=${encodeURIComponent("https://webtorrent.io/torrents/big-buck-bunny.torrent")}` +
+    `&x.pe=127.0.0.1:6881&x.pe=localhost:6881&x.pe=8.8.8.8:6881` +
+    `&unknown_param=should_not_forward`;
+
+  const resolved = await resolveMagnetSources(mixed, resolver);
+  assert.deepEqual(resolved.trackers, ["udp://93.184.216.34:6969/announce"]);
+  assert.deepEqual(resolved.peers, ["8.8.8.8:6881"]);
+  assert.deepEqual(resolved.webSeeds, ["https://webtorrent.io/torrents/"]);
+  assert.equal(resolved.metadataSources.length, 1);
+  assert.equal(resolved.metadataSources[0]?.address, "93.184.216.34");
+  assert.ok(resolved.discarded.some((item) => item.param === "tr" && item.reason === "blocked"));
+  assert.ok(resolved.discarded.some((item) => item.param === "ws" && item.reason === "blocked"));
+  assert.ok(resolved.discarded.some((item) => item.param === "xs" && item.reason === "blocked"));
+  assert.ok(resolved.discarded.some((item) => item.param === "x.pe" && item.reason === "blocked"));
+  assert.equal(resolved.magnet.includes("127.0.0.1"), false);
+  assert.equal(resolved.magnet.includes("169.254.169.254"), false);
+  assert.equal(resolved.magnet.includes("unknown_param"), false);
+  assert.equal(resolved.magnet.includes("ws="), false);
+  assert.equal(resolved.magnet.includes("xs="), false);
+});
+
+void test("public UDP tracker DNS is pinned; blocked-only or source-less magnets return specific errors", async () => {
   const resolver: typeof Lookup = Object.assign(
     async () => [{ address: "8.8.8.8", family: 4 }],
     {},
@@ -74,12 +146,123 @@ void test("public UDP tracker DNS is pinned; private/rebinding answers are rejec
       encodeURIComponent("udp://8.8.8.8:6969/announce"),
     ),
   );
+  assert.ok(
+    (await trackerMagnet(bigBuckBunnyMagnet, resolver)).includes(
+      encodeURIComponent("udp://8.8.8.8:1337"),
+    ),
+  );
 
   const privateResolver = (async () => [
     { address: "127.0.0.1", family: 4 },
   ]) as unknown as typeof resolver;
-  await assert.rejects(trackerMagnet(magnet, privateResolver), /privado/);
+  await assert.rejects(trackerMagnet(magnet, privateResolver), /segura|privados/);
+  await assert.rejects(
+    trackerMagnet(`magnet:?xt=urn:btih:${hash}&tr=${encodeURIComponent("udp://127.0.0.1:80")}`),
+    /privados|inseguros/,
+  );
+  await assert.rejects(
+    trackerMagnet(
+      `magnet:?xt=urn:btih:${hash}&tr=${encodeURIComponent("https://tracker.example.org/announce")}`,
+      resolver,
+    ),
+    /UDP/,
+  );
   await assert.rejects(trackerMagnet(`magnet:?xt=urn:btih:${hash}`), /UDP/);
+});
+
+void test("fetchSafeMetadata blocks SSRF redirects, non-HTTPS, oversized bodies and pins DNS", async () => {
+  const resolver = (async (hostname: string) => {
+    if (hostname === "evil-internal.example.org")
+      return [{ address: "169.254.169.254", family: 4 }];
+
+    return [{ address: "93.184.216.34", family: 4 }];
+  }) as unknown as typeof Lookup;
+
+  const pinnedLookups: string[] = [];
+  const makeRequester = (
+    respond: (url: string) => {
+      statusCode: number;
+      headers?: Record<string, string>;
+      body?: Buffer;
+    },
+  ) =>
+    ((options: Record<string, unknown>, callback: (res: IncomingMessage) => void) => {
+      const req = Object.assign(new EventEmitter(), {
+        destroy: (error?: Error) => {
+          if (error) queueMicrotask(() => req.emit("error", error));
+        },
+        end: () => {
+          const lookupFn = options.lookup as (
+            host: string,
+            opts: { all?: boolean },
+            cb: (err: null, records: Array<{ address: string; family: number }>) => void,
+          ) => void;
+          lookupFn(String(options.hostname), { all: true }, (_err, records) => {
+            pinnedLookups.push(records[0]!.address);
+          });
+
+          const reply = respond(`https://${String(options.hostname)}${String(options.path)}`);
+          const res = Object.assign(new EventEmitter(), {
+            statusCode: reply.statusCode,
+            headers: reply.headers ?? {},
+            resume: () => {},
+          }) as unknown as IncomingMessage;
+          queueMicrotask(() => {
+            callback(res);
+            if (reply.body) {
+              res.emit("data", reply.body);
+              res.emit("end");
+            }
+          });
+        },
+      }) as unknown as ClientRequest;
+
+      return req;
+    }) as unknown as typeof HttpsRequest;
+
+  const validBody = await fetchSafeMetadata("https://webtorrent.io/torrents/bbb.torrent", {
+    resolver,
+    requester: makeRequester((url) =>
+      url.endsWith("bbb.torrent")
+        ? { statusCode: 302, headers: { location: "https://cdn.webtorrent.io/bbb-final.torrent" } }
+        : { statusCode: 200, body: Buffer.from("d4:infod1:ai1eee") },
+    ),
+  });
+  assert.equal(validBody.toString("utf8"), "d4:infod1:ai1eee");
+  assert.deepEqual(pinnedLookups, ["93.184.216.34", "93.184.216.34"]);
+
+  await assert.rejects(
+    fetchSafeMetadata("http://webtorrent.io/torrents/bbb.torrent", { resolver }),
+    /bloqueada|inválida/,
+  );
+  await assert.rejects(
+    fetchSafeMetadata("https://webtorrent.io/torrents/bbb.torrent", {
+      resolver,
+      requester: makeRequester(() => ({
+        statusCode: 302,
+        headers: { location: "https://127.0.0.1/secret.torrent" },
+      })),
+    }),
+    /bloqueada|inválida/,
+  );
+  await assert.rejects(
+    fetchSafeMetadata("https://webtorrent.io/torrents/bbb.torrent", {
+      resolver,
+      requester: makeRequester(() => ({
+        statusCode: 302,
+        headers: { location: "https://evil-internal.example.org/meta.torrent" },
+      })),
+    }),
+    /SSRF/,
+  );
+  await assert.rejects(
+    fetchSafeMetadata("https://webtorrent.io/torrents/bbb.torrent", {
+      resolver,
+      maxBytes: 8,
+      requester: makeRequester(() => ({ statusCode: 200, body: Buffer.alloc(16, 1) })),
+    }),
+    /limite/,
+  );
 });
 void test("file selection and HTTP ranges reject traversal, executables and invalid offsets", () => {
   for (const name of [
@@ -182,7 +365,7 @@ void test("torrent references contain only selected metadata and preserve indepe
     assert.equal(provider.get(first.id).title, "First");
     assert.equal(first.provider, "torrent");
     assert.equal(JSON.stringify(first).includes("magnet:"), false);
-    assert.equal(repository.get(first.id)?.magnet, validateMagnet(magnet).magnet);
+    assert.equal(repository.get(first.id)?.magnet, (await validateMagnet(magnet)).magnet);
     assert.equal(
       provider.files(resolved.resolutionId, new PaginationHandler({ page: "99" })).meta.total,
       1,

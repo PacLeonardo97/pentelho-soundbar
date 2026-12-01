@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import OpusScript from "opusscript";
 
+import { TORRENT_LIMITS } from "../../../config/constants/torrent.constants.js";
 import { videoConfig as config } from "../../../config/video.js";
 import { AudioFrameClock } from "../../audio/audio-clock.js";
 import { applyPcmVolume } from "../../audio/pcm-volume.js";
@@ -47,7 +48,14 @@ export class VideoRtpSource {
       "-protocol_whitelist",
       media?.internal ? "http,tcp" : media?.remote ? "https,tls,tcp" : "file,pipe",
       ...(media?.remote
-        ? ["-rw_timeout", String(config.VIDEO_STREAM_TIMEOUT_SECONDS * 1000000)]
+        ? [
+            "-rw_timeout",
+            String(
+              (media.internal
+                ? Math.ceil(TORRENT_LIMITS.stalledTimeoutMs / 1000)
+                : config.VIDEO_STREAM_TIMEOUT_SECONDS) * 1000000,
+            ),
+          ]
         : []),
       ...(media?.internal ? ["-format_whitelist", "mov,matroska,webm,avi"] : []),
       "-ss",

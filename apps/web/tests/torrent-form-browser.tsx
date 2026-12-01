@@ -113,12 +113,14 @@ async function run() {
     torrentEnabled = true;
     await client.invalidateQueries({ queryKey: ["/settings"] });
     await delay();
+
     const magnetTab = document.getElementById("video-torrent-tab")!;
     check(
       magnetTab.getAttribute("role") === "tab",
       "Magnet Link must appear as a tab when torrentEnabled is true",
     );
     input("upload-title", "Upload mantido");
+
     const fileTab = document.getElementById("video-upload-tab")!;
     fileTab.focus();
     fileTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
@@ -127,7 +129,10 @@ async function run() {
       magnetTab.getAttribute("aria-selected") === "true",
       "ArrowRight must activate the next tab",
     );
-    input("torrent-magnet", `magnet:?xt=urn:btih:${"a".repeat(40)}`);
+    input(
+      "torrent-magnet",
+      "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fbig-buck-bunny.torrent",
+    );
     input("torrent-title", "Meu título");
     input("torrent-description", "Rascunho preservado");
     await delay();

@@ -17,12 +17,13 @@ export function TorrentStats({ videoId }: { videoId: string }) {
 
   return (
     <div
-      className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400"
+      className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400 tabular-nums"
       aria-label="Conexão torrent"
     >
       <span>{value.peers} peers</span>
       <span>{videoSize(value.downloadBytesPerSecond)}/s</span>
       <span>Recebido: {videoSize(value.receivedBytes)}</span>
+      <span>Buffer: {videoSize(value.bufferBytes)}</span>
       <span>Cache: {videoSize(value.cacheBytes)}</span>
       <span>Temporário: {videoSize(value.temporaryBytes)}</span>
       <span>

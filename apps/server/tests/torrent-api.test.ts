@@ -22,18 +22,23 @@ void test("torrent REST resolution, paginated selection and persistent existing 
   settings.torrentEnabled = true;
 
   let opened = 0;
-  const hash = "b".repeat(40);
+  const receivedMagnets: string[] = [];
+  const hash = "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c";
   const engine = {
-    metadata: async () => ({
-      infoHash: hash,
-      name: "Authorized files",
-      totalBytes: 500,
-      peers: 1,
-      files: [
-        { index: 2, name: "one.mp4", path: "one.mp4", sizeBytes: 200 },
-        { index: 4, name: "two.mkv", path: "two.mkv", sizeBytes: 300 },
-      ],
-    }),
+    metadata: async (inputMagnet: string) => {
+      receivedMagnets.push(inputMagnet);
+
+      return {
+        infoHash: hash,
+        name: "Big Buck Bunny",
+        totalBytes: 500,
+        peers: 1,
+        files: [
+          { index: 2, name: "one.mp4", path: "one.mp4", sizeBytes: 200 },
+          { index: 4, name: "two.mkv", path: "two.mkv", sizeBytes: 300 },
+        ],
+      };
+    },
     open: async () => {
       opened++;
       throw new Error("Queue must not download content");
@@ -47,12 +52,22 @@ void test("torrent REST resolution, paginated selection and persistent existing 
   }));
   await registerVideoModule(app, db, () => {}, youtube, torrent);
   try {
+    const bigBuckBunny =
+      "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny" +
+      "&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337" +
+      "&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F" +
+      "&ws=http%3A%2F%2F169.254.169.254%2Fblocked" +
+      "&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fbig-buck-bunny.torrent" +
+      "&custom_ignored=1";
     const resolved = await app.inject({
       method: "POST",
       url: "/api/videos/torrent/resolve?limit=1",
-      payload: { magnet: `magnet:?xt=urn:btih:${hash}` },
+      payload: { magnet: bigBuckBunny },
     });
     assert.equal(resolved.statusCode, 200, resolved.body);
+    assert.equal(receivedMagnets[0]?.includes("custom_ignored"), false);
+    assert.equal(receivedMagnets[0]?.includes("169.254.169.254"), false);
+    assert.equal(receivedMagnets[0]?.includes("tracker.opentrackr.org"), true);
 
     const metadata = resolved.json<{
       resolutionId: string;

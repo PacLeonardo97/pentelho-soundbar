@@ -86,14 +86,16 @@ WORKDIR /app
 # Artefatos compilados
 COPY --from=build /app /app
 
-# Diretórios persistentes
+# Diretórios persistentes e temporário de torrent
 RUN mkdir -p \
         /app/apps/server/data/database \
         /app/apps/server/data/sounds \
         /app/apps/server/data/identity \
         /app/apps/server/data/videos \
         /app/apps/server/data/video-thumbnails \
-    && chown -R node:node /app/apps/server/data
+        /tmp/soundbot/torrents \
+    && chown -R node:node /app/apps/server/data /tmp/soundbot \
+    && chmod 700 /tmp/soundbot /tmp/soundbot/torrents
 
 
 # ============================================================

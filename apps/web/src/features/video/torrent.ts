@@ -12,8 +12,14 @@ import { z } from "zod";
 
 import { useAppForm } from "../../forms/form";
 import { api } from "../../lib/api";
+import { isValidMagnetLink } from "../../lib/video-validation";
 
-const magnetSchema = z.string().trim().min(1).max(8192).startsWith("magnet:");
+const magnetSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(8192)
+  .refine(isValidMagnetLink, "Informe um Magnet Link BitTorrent válido (magnet:?xt=urn:btih:…).");
 export function useTorrentForm(onQueued: () => void) {
   const client = useQueryClient();
   const controller = useRef<AbortController | null>(null);
@@ -22,15 +28,16 @@ export function useTorrentForm(onQueued: () => void) {
   const [page, setPage] = useState(1);
   const resolve = useMutation({
     mutationFn: async (magnet: string) => {
-      if (!magnetSchema.safeParse(magnet).success)
-        throw new Error("Informe um Magnet Link válido.");
+      const normalized = magnet.trim();
+      if (!magnetSchema.safeParse(normalized).success)
+        throw new Error("Informe um Magnet Link BitTorrent válido (magnet:?xt=urn:btih:…).");
       controller.current?.abort();
       controller.current = new AbortController();
 
       return api<TorrentMetadata>(
         "/videos/torrent/resolve",
         "POST",
-        { magnet },
+        { magnet: normalized },
         { signal: controller.current.signal },
       );
     },

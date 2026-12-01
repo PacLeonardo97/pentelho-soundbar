@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -192,6 +192,10 @@ void test(
         (await fetch(session.url, { headers: { Range: "bytes=999999999-" } })).status,
         416,
       );
+      await session.close();
+      session = undefined;
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- Backend-owned temp root checked for clean teardown.
+      assert.equal(readdirSync(TORRENT_LIMITS.root).length, 0);
     } finally {
       await session?.close();
       await destroyClient(seed);

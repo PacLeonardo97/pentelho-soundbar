@@ -1,10 +1,10 @@
 import { X } from "lucide-react";
 import {
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   useEffect,
   useId,
   useRef,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -59,6 +59,7 @@ export function Modal({
         if (closeDisabled) return;
         event.stopPropagation();
         close.current();
+
         return;
       }
 
@@ -74,6 +75,7 @@ export function Modal({
       if (!panel.current.contains(active)) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
+
         return;
       }
 

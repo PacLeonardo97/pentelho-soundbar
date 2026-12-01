@@ -8,7 +8,10 @@ import { mayMockRequest } from "../src/lib/api-policy.ts";
 import { applyPlaybackMessage } from "../src/lib/playback-events.ts";
 import { affectedResources, queryKeys } from "../src/lib/query-keys.ts";
 import { connectRealtime } from "../src/lib/realtime.ts";
+import { isValidMagnetLink, parseMagnetLink } from "../src/lib/video-validation.ts";
+import { createVideoMock } from "../src/mocks/videoMock.ts";
 import { usePlaybackTimeline } from "../src/state/playback-timeline.ts";
+import { useTorrentMetrics } from "../src/state/torrent-metrics.ts";
 
 const createClient = () =>
   new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
@@ -324,4 +327,94 @@ test("video lifecycle refreshes every unified history page, but progress does no
   for (const key of keys) assert.equal(client.getQueryState(key).isInvalidated, true);
   assert.equal(client.getQueryState(["/sounds"]).isInvalidated, false);
   client.clear();
+});
+
+test("torrent metric bursts stay isolated in Zustand and clear on stop", () => {
+  const client = createClient();
+  const status = { state: "playing", currentVideo: { id: "tor-1", provider: "torrent" } };
+  client.setQueryData(["/videos/player"], status);
+  client.setQueryData(["/videos/queue"], { data: [], meta: { total: 0 } });
+
+  const observer = new QueryObserver(client, { queryKey: ["/videos/player"], enabled: false });
+  let notifications = 0;
+  const dispose = observer.subscribe(() => notifications++);
+  const before = notifications;
+
+  for (let i = 1; i <= 200; i++)
+    applyPlaybackMessage(
+      client,
+      JSON.stringify({
+        type: "video:torrent",
+        payload: {
+          videoId: "tor-1",
+          peers: 5,
+          downloadBytesPerSecond: i * 1024,
+          receivedBytes: i * 4096,
+          bufferBytes: 65536,
+          bufferSeconds: null,
+          temporaryBytes: 64,
+          cacheBytes: 131072,
+          swarm: "connected",
+        },
+      }),
+    );
+
+  assert.equal(notifications, before);
+  assert.equal(client.getQueryData(["/videos/player"]), status);
+  assert.equal(client.getQueryState(["/videos/queue"]).isInvalidated, false);
+  assert.equal(useTorrentMetrics.getState().videoId, "tor-1");
+  assert.equal(useTorrentMetrics.getState().metrics?.peers, 5);
+
+  applyPlaybackMessage(client, JSON.stringify({ type: "video:stopped", payload: {} }));
+  assert.equal(useTorrentMetrics.getState().videoId, null);
+  assert.equal(useTorrentMetrics.getState().metrics, null);
+  dispose();
+  client.clear();
+});
+
+test("video mock supports paginated torrent resolution and queueing without touching local library", () => {
+  const mock = createVideoMock();
+  const beforeLibrary = mock.handle("/videos", "GET").meta.total;
+  const resolved = mock.handle("/videos/torrent/resolve?page=1&limit=1", "POST", {
+    magnet: `magnet:?xt=urn:btih:${"c".repeat(40)}`,
+  });
+  assert.equal(resolved.files.data.length, 1);
+  assert.equal(resolved.files.meta.total, 2);
+  assert.equal(resolved.files.meta.hasNextPage, true);
+
+  const page2 = mock.handle(
+    `/videos/torrent/resolutions/${resolved.resolutionId}/files?page=2&limit=1`,
+    "GET",
+  );
+  assert.equal(page2.data.length, 1);
+  assert.equal(page2.data[0].index, 1);
+
+  const queued = mock.handle("/videos/queue", "POST", {
+    provider: "torrent",
+    resolutionId: resolved.resolutionId,
+    fileIndex: 1,
+    title: "Mock Torrent",
+  });
+  assert.equal(queued.video.provider, "torrent");
+  assert.equal(queued.video.title, "Mock Torrent");
+  assert.equal(mock.handle("/videos", "GET").meta.total, beforeLibrary);
+});
+
+test("frontend magnet validation accepts conventional magnet links with optional/unknown params and rejects invalid ones", () => {
+  const bbb =
+    "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fbig-buck-bunny.torrent";
+  const parsed = parseMagnetLink(bbb);
+  assert.equal(parsed?.infoHash, "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c");
+  assert.equal(parsed?.name, "Big Buck Bunny");
+  assert.equal(isValidMagnetLink(`${bbb}&unknown_param=1&x.pe=8.8.8.8:6881`), true);
+  assert.equal(isValidMagnetLink("magnet:?xt=urn:btih:3WBFL3G4PSRV7MF3QEJSHW6QMW5B63I4"), true);
+
+  for (const invalid of [
+    "",
+    "https://example.org/video.mp4",
+    "magnet:?dn=NoHash",
+    "magnet:?xt=urn:btih:short",
+    `magnet:?xt=urn:btih:${"a".repeat(40)}&xt=urn:btih:${"b".repeat(40)}`,
+  ])
+    assert.equal(isValidMagnetLink(invalid), false, invalid);
 });

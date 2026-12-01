@@ -2,7 +2,7 @@ import { GripVertical, Trash2 } from "lucide-react";
 import { useRef } from "react";
 
 import { useVideoQueue } from "../../features/video/hooks";
-import { videoProvider, videoTime } from "../../types/video";
+import { videoProvider, videoSize, videoTime } from "../../types/video";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoThumbnail } from "./VideoThumbnail";
 
@@ -60,6 +60,9 @@ export function VideoQueue() {
                     {item.video.provider === "torrent" && !item.video.duration
                       ? "Duração indisponível"
                       : videoTime(item.video.duration)}
+                    {item.video.provider === "torrent" && item.video.sizeBytes
+                      ? ` · ${videoSize(item.video.sizeBytes)}`
+                      : ""}
                   </small>
                 </div>
                 <Button

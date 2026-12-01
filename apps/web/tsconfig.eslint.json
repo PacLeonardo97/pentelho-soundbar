@@ -4,9 +4,5 @@
     "rootDir": ".",
     "noEmit": true
   },
-  "include": [
-    "src",
-    "vite.config.ts",
-    "tests/**/*.tsx"
-  ]
+  "include": ["src", "vite.config.ts", "tests/**/*.tsx"]
 }

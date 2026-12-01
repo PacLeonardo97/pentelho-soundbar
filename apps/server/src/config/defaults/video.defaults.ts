@@ -21,7 +21,7 @@ export const streamingQuality: StreamingQuality = {
 };
 export const videoDefaults = {
   maxUploadMb: 2048,
-  bufferSeconds: 2,
+  bufferSeconds: 5,
   searchTimeoutSeconds: 10,
   streamTimeoutSeconds: 30,
 };

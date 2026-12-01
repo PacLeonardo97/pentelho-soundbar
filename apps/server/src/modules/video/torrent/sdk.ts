@@ -2,10 +2,11 @@ import type WebTorrent from "webtorrent";
 import type { Torrent as SdkTorrent } from "webtorrent";
 
 import { TORRENT_LIMITS } from "../../../config/constants/torrent.constants.js";
-import { publicAddress, trackerMagnet } from "./security.js";
+import { publicAddress, resolveMagnetSources, type VerifiedMetadataSource } from "./security.js";
 
 export type Torrent = SdkTorrent & {
   destroyed: boolean;
+  peerAddresses?: string[];
   bitfield: { get(index: number): boolean };
   store: {
     get(
@@ -19,9 +20,13 @@ export type Client = WebTorrent;
 export type ClientFactory = (
   magnet: string,
   signal?: AbortSignal,
-) => Promise<{ client: Client; magnet: string }>;
+) => Promise<{
+  client: Client;
+  magnet: string;
+  metadataSources?: VerifiedMetadataSource[];
+}>;
 export const secureClient: ClientFactory = async (input, signal) => {
-  const magnet = await trackerMagnet(input);
+  const resolved = await resolveMagnetSources(input);
   signal?.throwIfAborted();
 
   const { default: WebTorrent } = await import("webtorrent");
@@ -41,7 +46,7 @@ export const secureClient: ClientFactory = async (input, signal) => {
   });
   client.blocked = { contains: (address: string) => !publicAddress(address) };
 
-  return { client, magnet };
+  return { client, magnet: resolved.magnet, metadataSources: resolved.metadataSources };
 };
 
 /** Pinned WebTorrent 3.0.21 adapter: its bitfield must forget LRU-evicted pieces. */

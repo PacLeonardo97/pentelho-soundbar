@@ -64,12 +64,15 @@ export function Tabs<T extends string>({
     for (let count = 0; count < items.length; count++) {
       if (event.key !== "Home" && event.key !== "End")
         next = (next + direction + items.length) % items.length;
+
       const item = items[next];
       if (item && !item.disabled) {
         onChange(item.value);
         refs.current[next]?.focus();
+
         return;
       }
+
       if (event.key === "Home") next++;
       if (event.key === "End") next--;
     }

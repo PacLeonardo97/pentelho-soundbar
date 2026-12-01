@@ -18,6 +18,7 @@ type Config = { open: boolean; clickOutside: boolean; closeDisabled: boolean };
 async function run() {
   const root = createRoot(document.getElementById("root")!);
   let closes = 0;
+  const closeCount = () => closes;
   let config: Config = { open: false, clickOutside: true, closeDisabled: false };
 
   function render() {
@@ -73,10 +74,7 @@ async function run() {
   const current = dialog();
   check(current, "the dialog must be mounted");
   check(current.getAttribute("aria-modal") === "true", "the dialog must be modal");
-  check(
-    current.classList.contains("max-w-md"),
-    "the className prop must size the dialog box",
-  );
+  check(current.classList.contains("max-w-md"), "the className prop must size the dialog box");
   check(
     document.getElementById(current.getAttribute("aria-labelledby") ?? "")?.textContent ===
       "Diálogo de teste",
@@ -86,7 +84,7 @@ async function run() {
 
   press("Escape");
   await delay();
-  check(closes === 1, "Escape must close the modal");
+  check(closeCount() === 1, "Escape must close the modal");
   check(!dialog(), "the dialog must unmount after Escape");
   check(document.activeElement === trigger, "closing must return focus to the trigger");
 
@@ -95,7 +93,7 @@ async function run() {
   await delay();
   outside();
   await delay();
-  check(closes === 2, "a click outside must close the modal when clickOutside is true");
+  check(closeCount() === 2, "a click outside must close the modal when clickOutside is true");
   check(!dialog(), "the dialog must unmount after a click outside");
 
   config = { ...config, open: true };
@@ -105,11 +103,11 @@ async function run() {
     .getElementById("modal-inside")!
     .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   await delay();
-  check(closes === 2 && Boolean(dialog()), "a click inside the dialog must not close it");
+  check(closeCount() === 2 && Boolean(dialog()), "a click inside the dialog must not close it");
 
   header().click();
   await delay();
-  check(closes === 3 && !dialog(), "the header button must close the modal");
+  check(closeCount() === 3 && !dialog(), "the header button must close the modal");
 
   config = { ...config, open: true, clickOutside: false };
   render();
@@ -117,12 +115,12 @@ async function run() {
   outside();
   await delay();
   check(
-    closes === 3 && Boolean(dialog()),
+    closeCount() === 3 && Boolean(dialog()),
     "a click outside must keep the modal open when clickOutside is false",
   );
   press("Escape");
   await delay();
-  check(closes === 4 && !dialog(), "Escape must close even when clickOutside is false");
+  check(closeCount() === 4 && !dialog(), "Escape must close even when clickOutside is false");
 
   config = { ...config, open: true, closeDisabled: true };
   render();
@@ -131,13 +129,16 @@ async function run() {
   press("Escape");
   await delay();
   check(
-    closes === 4 && Boolean(dialog()),
+    closeCount() === 4 && Boolean(dialog()),
     "a blocked dialog must ignore Escape and clicks outside",
   );
   check(header().disabled, "the header button must be disabled while closing is blocked");
   header().click();
   await delay();
-  check(closes === 4 && Boolean(dialog()), "a disabled header button must not close the modal");
+  check(
+    closeCount() === 4 && Boolean(dialog()),
+    "a disabled header button must not close the modal",
+  );
 
   config = { ...config, closeDisabled: false };
   render();

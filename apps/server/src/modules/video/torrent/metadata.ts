@@ -53,9 +53,11 @@ export function guardMetadata(torrent: Torrent, cacheBytes: number, invalid: () 
       Object.assign(parsed, {
         announce: [...torrent.announce],
         urlList: [],
-        xs: undefined,
-        peerAddresses: [],
+        peerAddresses: [...(torrent.peerAddresses ?? [])],
       });
+      delete parsed.xs;
+      delete (parsed as Record<string, unknown>).as;
+      delete (parsed as Record<string, unknown>).ws;
       await original.call(torrent, parsed);
     } catch {
       invalid();

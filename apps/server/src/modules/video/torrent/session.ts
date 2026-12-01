@@ -123,6 +123,10 @@ export class TorrentSession {
       this.torrent.critical(index, index);
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(done, 100);
+        const onDownload = () => {
+          if (this.cache.has(index)) done();
+        };
+
         const abort = () => {
           cleanup();
           reject(new DOMException("Reprodução cancelada", "AbortError"));
@@ -131,6 +135,7 @@ export class TorrentSession {
         function cleanup() {
           clearTimeout(timer);
           signal.removeEventListener("abort", abort);
+          torrent.removeListener("download", onDownload);
         }
 
         function done() {
@@ -138,6 +143,8 @@ export class TorrentSession {
           resolve();
         }
 
+        const torrent = this.torrent;
+        torrent.on("download", onDownload);
         signal.addEventListener("abort", abort, { once: true });
       });
     }
@@ -246,12 +253,26 @@ export class TorrentSession {
       this.abort.signal.removeEventListener("abort", stop);
     }
   }
+  private bufferedBytes() {
+    if (!this.windows.size) return this.cache.bytes;
+
+    let bytes = 0;
+
+    for (const window of this.windows.values()) {
+      for (let index = window.start; index <= window.end; index++) {
+        if (!this.cache.has(index)) break;
+        bytes += this.torrent.pieceLength;
+      }
+    }
+
+    return Math.min(this.cache.bytes, bytes);
+  }
   metrics() {
     return {
       peers: this.torrent.numPeers,
       downloadBytesPerSecond: this.torrent.downloadSpeed,
       receivedBytes: this.torrent.received,
-      bufferBytes: this.cache.bytes,
+      bufferBytes: this.bufferedBytes(),
       bufferSeconds: null,
       temporaryBytes: this.registration?.bytes ?? 0,
       cacheBytes: this.cache.bytes,

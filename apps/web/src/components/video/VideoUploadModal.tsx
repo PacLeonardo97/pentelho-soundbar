@@ -49,7 +49,11 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal
       title="Enviar vídeo"
-      description="O arquivo será enviado integralmente ao servidor, sem conversão no navegador."
+      description={
+        activeTab === "torrent"
+          ? "Adicione um vídeo por Magnet Link para transmissão sob demanda na fila."
+          : "O arquivo será enviado integralmente ao servidor, sem conversão no navegador."
+      }
       onClose={onClose}
       closeDisabled={model.uploading}
       className="max-w-2xl"

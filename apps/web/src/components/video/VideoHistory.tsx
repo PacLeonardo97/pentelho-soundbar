@@ -33,8 +33,11 @@ export function VideoHistory() {
                   {item.video.title}
                 </strong>
                 <p className="mt-1 text-xs text-slate-400">
-                  {videoProvider(item.video.provider)} · {videoTime(item.video.duration)} ·{" "}
-                  {new Date(item.playedAt).toLocaleString("pt-BR")}
+                  {videoProvider(item.video.provider)} ·{" "}
+                  {item.video.provider === "torrent" && !item.video.duration
+                    ? "Duração indisponível"
+                    : videoTime(item.video.duration)}{" "}
+                  · {new Date(item.playedAt).toLocaleString("pt-BR")}
                 </p>
               </div>
               <div className="col-start-2 sm:col-start-auto">

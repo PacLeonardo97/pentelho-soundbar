@@ -37,7 +37,7 @@ export class TorrentVideoProvider {
     if (this.resolving) throw torrentError("Já existe uma resolução de torrent em andamento", 409);
     this.resolving = true;
     try {
-      const { magnet } = validateMagnet(input);
+      const { magnet } = await validateMagnet(input);
       const data = await this.engine.metadata(magnet, signal);
       if (!data.files.length) throw torrentError("Torrent sem arquivos de vídeo compatíveis", 422);
 

@@ -427,7 +427,8 @@ export class VideoStreamService {
       this.status.position = position;
 
       const paused = this.status.state === "PAUSED";
-      if (this.status.currentVideo.provider === "torrent" && !paused) this.state("BUFFERING");
+      if (this.status.currentVideo.provider === "torrent" && !paused && this.launched)
+        this.state("BUFFERING");
       if (this.launched) await this.launchSource(true);
       this.state(this.status.state);
       this.emit("video:progress", {
