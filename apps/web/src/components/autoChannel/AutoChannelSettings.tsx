@@ -6,61 +6,13 @@ import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { api } from "../../lib/api";
 import type { AutoChannelSettings as S } from "../../types/autoChannel";
-import { Alert, Button, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
+import { Alert, Button, Panel, SectionHeading, Switch } from "../ui";
 
 const list = (s: string) =>
   s
     .split(/[\n,]/)
     .map((x) => x.trim())
     .filter(Boolean);
-
-function Toggle({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <label className="flex items-center justify-between gap-4 py-2 text-sm text-slate-200">
-      {label}
-      <input
-        type="checkbox"
-        className="size-5 accent-blue-500"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-    </label>
-  );
-}
-
-function NumberField({
-  label,
-  value,
-  min,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <label className="grid gap-1.5">
-      <span className={labelText}>{label}</span>
-      <input
-        type="number"
-        min={min}
-        className={field}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-      />
-    </label>
-  );
-}
 
 export function AutoChannelSettings() {
   const { data } = useApi<S>("/auto-channel/settings");
@@ -127,92 +79,85 @@ function AutoChannelForm({ initial }: { initial: S }) {
         description="Move o bot para canais ocupados e desconecta quando o servidor fica vazio. As mudanças valem na hora."
       />
       <div className="divide-y divide-[#2c3749]">
-        <form.Field name="enabled">
+        <form.AppField name="enabled">
           {(input) => (
-            <Toggle
+            <input.SwitchInput
+              id="auto-enabled"
               label="Ativar gerenciamento automático"
-              checked={input.state.value}
-              onChange={input.handleChange}
+              containerClassName="py-2"
             />
           )}
-        </form.Field>
-        <form.Field name="disconnectWhenEmpty">
+        </form.AppField>
+        <form.AppField name="disconnectWhenEmpty">
           {(input) => (
-            <Toggle
+            <input.SwitchInput
+              id="auto-disconnect"
               label="Desconectar quando o servidor estiver vazio"
-              checked={input.state.value}
-              onChange={input.handleChange}
+              containerClassName="py-2"
             />
           )}
-        </form.Field>
+        </form.AppField>
         <form.Field name="selectionStrategy">
           {(input) => (
-            <Toggle
+            <Switch
+              id="auto-strategy"
               label="Priorizar canais com mais usuários"
               checked={input.state.value === "most_users"}
               onChange={(value) => input.handleChange(value ? "most_users" : "first_available")}
+              containerClassName="py-2"
             />
           )}
         </form.Field>
-        <form.Field name="resumePlaybackOnReconnect">
+        <form.AppField name="resumePlaybackOnReconnect">
           {(input) => (
-            <Toggle
+            <input.SwitchInput
+              id="auto-resume"
               label="Retomar reprodução ao reconectar"
-              checked={input.state.value}
-              onChange={input.handleChange}
+              containerClassName="py-2"
             />
           )}
-        </form.Field>
+        </form.AppField>
       </div>
       <div className="mt-5 grid gap-4 sm:grid-cols-3">
-        <form.Field name="idleTimeoutSeconds">
+        <form.AppField name="idleTimeoutSeconds">
           {(input) => (
-            <NumberField
+            <input.NumberInput
+              id="auto-idle-timeout"
               label="Tempo máximo em canal vazio (s)"
               min={10}
-              value={input.state.value}
-              onChange={input.handleChange}
             />
           )}
-        </form.Field>
-        <form.Field name="joinDelaySeconds">
+        </form.AppField>
+        <form.AppField name="joinDelaySeconds">
           {(input) => (
-            <NumberField
-              label="Espera para reconexão (s)"
-              min={0}
-              value={input.state.value}
-              onChange={input.handleChange}
-            />
+            <input.NumberInput id="auto-join-delay" label="Espera para reconexão (s)" min={0} />
           )}
-        </form.Field>
-        <form.Field name="pollIntervalSeconds">
+        </form.AppField>
+        <form.AppField name="pollIntervalSeconds">
           {(input) => (
-            <NumberField
+            <input.NumberInput
+              id="auto-poll-interval"
               label="Intervalo de monitoramento (s)"
               min={1}
-              value={input.state.value}
-              onChange={input.handleChange}
             />
           )}
-        </form.Field>
+        </form.AppField>
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <label htmlFor="auto-channels" className="grid gap-1.5">
-          <span className={labelText}>Canais ignorados (um por linha)</span>
-          <form.AppField name="channels">
-            {(input) => (
-              <input.TextArea id="auto-channels" rows={3} className={`${field} h-auto py-2`} />
-            )}
-          </form.AppField>
-        </label>
-        <label htmlFor="auto-uids" className="grid gap-1.5">
-          <span className={labelText}>Bots e usuários ignorados (UID, um por linha)</span>
-          <form.AppField name="uids">
-            {(input) => (
-              <input.TextArea id="auto-uids" rows={3} className={`${field} h-auto py-2`} />
-            )}
-          </form.AppField>
-        </label>
+        <form.AppField name="channels">
+          {(input) => (
+            <input.TextArea id="auto-channels" label="Canais ignorados (um por linha)" rows={3} />
+          )}
+        </form.AppField>
+        <form.AppField name="uids">
+          {(input) => (
+            <input.TextArea
+              id="auto-uids"
+              label="Bots e usuários ignorados (UID, um por linha)"
+              rows={3}
+            />
+          )}
+        </form.AppField>
       </div>
       <div className="mt-5 flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={save.isPending}>

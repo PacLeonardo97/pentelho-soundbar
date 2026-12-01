@@ -8,6 +8,9 @@ import {
   legacyValue,
 } from "../../../config/legacy.js";
 import {
+  type ConnectionOverrides,
+  connectionOverrides,
+  connectionOverrideSchema,
   operational,
   operationalDefaults,
   operationalSchema,
@@ -94,11 +97,19 @@ export class SettingsService {
       this.repository.insert("configuration.operational", defaults);
       this.repository.insert("configuration.version", 1);
 
-      return { application, channel, defaults };
+      const savedConnection = this.repository.get("configuration.connection");
+      const connection = savedConnection
+        ? validate(connectionOverrideSchema, readJson(savedConnection, "connection"), "connection")
+        : {};
+
+      return { application, channel, defaults, connection };
     });
     Object.assign(settings, loaded.application);
     Object.assign(autoSettings, loaded.channel);
     Object.assign(operational, loaded.defaults);
+    delete connectionOverrides.host;
+    delete connectionOverrides.port;
+    Object.assign(connectionOverrides, loaded.connection);
 
     return { ...loaded.application };
   }
@@ -121,6 +132,30 @@ export class SettingsService {
     Object.assign(settings, next);
 
     return { ...settings };
+  }
+  updateOperational(input: Partial<typeof operational>) {
+    const stored = this.repository.get("configuration.operational");
+    const base = stored
+      ? validate(operationalSchema, readJson(stored, "operational"), "operational")
+      : { ...operational };
+    const next = validate(operationalSchema, { ...base, ...input }, "operational");
+    this.repository.set("configuration.operational", next);
+    Object.assign(operational, next);
+
+    return { ...operational };
+  }
+  updateConnection(input: ConnectionOverrides) {
+    const stored = this.repository.get("configuration.connection");
+    const base = stored
+      ? validate(connectionOverrideSchema, readJson(stored, "connection"), "connection")
+      : {};
+    const next = validate(connectionOverrideSchema, { ...base, ...input }, "connection");
+    this.repository.set("configuration.connection", next);
+    delete connectionOverrides.host;
+    delete connectionOverrides.port;
+    Object.assign(connectionOverrides, next);
+
+    return { ...connectionOverrides };
   }
   auto(input: unknown) {
     const next = validate(autoChannelSchema, input, "auto_channel");

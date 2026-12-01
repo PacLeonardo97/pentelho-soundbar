@@ -144,21 +144,28 @@ export async function createApp() {
         error: filesystemError ? "Falha no armazenamento de vídeos" : failure.message,
       });
     });
-    videoStream = await registerVideoModule(videoApp, db, (type, payload) => {
-      if (!["video:progress", "video:torrent"].includes(type))
-        app.log.info({ type, payload }, "video");
-      broadcast(type, payload);
-      if (
-        [
-          "video:published",
-          "video:ended",
-          "video:stopped",
-          "video:error",
-          "video:started",
-        ].includes(type)
-      )
-        broadcast("history.updated", {});
-    });
+    videoStream = await registerVideoModule(
+      videoApp,
+      db,
+      (type, payload) => {
+        if (!["video:progress", "video:torrent"].includes(type))
+          app.log.info({ type, payload }, "video");
+        broadcast(type, payload);
+        if (
+          [
+            "video:published",
+            "video:ended",
+            "video:stopped",
+            "video:error",
+            "video:started",
+          ].includes(type)
+        )
+          broadcast("history.updated", {});
+      },
+      undefined,
+      undefined,
+      playback.prefetch,
+    );
     videoStream.onAudioNext = () => {
       playback.advanceFromQueue();
     };

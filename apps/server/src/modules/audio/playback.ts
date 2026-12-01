@@ -15,6 +15,7 @@ import {
   markSoundPlaying,
   recordSoundQueued,
 } from "../history/sound-history-adapter.js";
+import { MediaPrefetchService } from "../queue/media-prefetch-service.js";
 import { type MediaQueueRecord, MediaQueueRepository } from "../queue/media-queue-repository.js";
 import { ts } from "../teamspeak/teamspeak.js";
 import { AudioPipeline } from "./audio-pipeline.js";
@@ -98,6 +99,7 @@ for (const row of db
 
 export class Playback {
   readonly mediaQueue: MediaQueueRepository;
+  readonly prefetch: MediaPrefetchService;
   mediaLock = false;
   current: QueueItem | null = null;
   queueSuspended: boolean;
@@ -109,8 +111,6 @@ export class Playback {
   previousItem: QueueItem | null = null;
   private restartItem: QueueItem | null = null;
   private active?: AudioPipeline;
-  private prepared?: { itemId: string; pipeline: AudioPipeline };
-  private attemptedPrefetch?: string;
   private stopped = false;
   private resumeWaiters: Array<() => void> = [];
   onChange?: (type: string, payload: unknown) => void;
@@ -119,6 +119,13 @@ export class Playback {
   constructor(mediaQueue: MediaQueueRepository = sharedMediaQueue) {
     this.mediaQueue = mediaQueue;
     this.queueSuspended = this.mediaQueue.count() > 0;
+    this.prefetch = new MediaPrefetchService(
+      this.mediaQueue,
+      () => Boolean(this.current && !this.stopped),
+      () => this.queueSuspended,
+      (record) => this.createPipeline(toQueueItem(record)),
+      (type, payload) => this.onChange?.(type, payload),
+    );
   }
 
   get queue(): QueueItem[] {
@@ -147,7 +154,7 @@ export class Playback {
     this.queueSuspended = !ts.status.connected;
     this.mediaQueue.add(toQueueRecord(item));
     this.emitQueueUpdated();
-    if (this.current) this.prefetchNext();
+    this.syncPrefetch();
     void this.next();
 
     return item;
@@ -188,12 +195,6 @@ export class Playback {
     this.emitQueueUpdated();
   }
 
-  private clearPrefetch() {
-    this.prepared?.pipeline.close();
-    this.prepared = undefined;
-    this.attemptedPrefetch = undefined;
-  }
-
   private createPipeline(item: QueueItem) {
     if (item.musicId) {
       const track = db
@@ -217,50 +218,7 @@ export class Playback {
   }
 
   syncPrefetch() {
-    const head = this.mediaQueue.peek();
-    const item = head?.kind === "music" ? toQueueItem(head) : undefined;
-    if (this.prepared && this.prepared.itemId !== item?.id) this.clearPrefetch();
-    if (
-      !this.current ||
-      this.stopped ||
-      this.queueSuspended ||
-      !item?.musicId ||
-      this.prepared ||
-      this.attemptedPrefetch === item.id
-    )
-      return;
-    this.attemptedPrefetch = item.id;
-    try {
-      this.prepared = { itemId: item.id, pipeline: this.createPipeline(item) };
-      this.onChange?.("playback.prebuffer.started", { id: item.id });
-    } catch (error) {
-      this.onChange?.("playback.prebuffer.error", {
-        id: item.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  private prefetchNext() {
-    this.syncPrefetch();
-  }
-
-  private takePipeline(item: QueueItem) {
-    const prepared = this.prepared;
-    if (prepared?.itemId === item.id && !prepared.pipeline.error) {
-      this.prepared = undefined;
-      this.attemptedPrefetch = undefined;
-      this.onChange?.("playback.prebuffer.used", {
-        id: item.id,
-        bufferedBytes: prepared.pipeline.bufferedBytes,
-      });
-
-      return prepared.pipeline;
-    }
-
-    this.clearPrefetch();
-
-    return this.createPipeline(item);
+    this.prefetch.sync();
   }
 
   private async next() {
@@ -270,7 +228,6 @@ export class Playback {
     if (!head) return;
 
     if (head.kind === "video") {
-      this.clearPrefetch();
       void Promise.resolve(this.onVideoNext?.()).catch(() => {});
 
       return;
@@ -300,7 +257,7 @@ export class Playback {
     this.onChange?.("playback.started", item);
     try {
       if (!ts.status.connected) throw new Error("Bot desconectado");
-      this.active = this.takePipeline(item);
+      this.active = this.prefetch.takeAudio(item.id) ?? this.createPipeline(item);
 
       const frames = await this.transmit(item, this.active);
       if (this.stopped) throw new Error("Interrompido");
@@ -413,13 +370,13 @@ export class Playback {
       this.mediaQueue.add(toQueueRecord(again), this.repeat === "one");
     }
 
-    if (!this.mediaQueue.count()) this.clearPrefetch();
+    if (!this.mediaQueue.count()) this.prefetch.clear();
     this.emitQueueUpdated();
     void this.next();
   }
 
   stop() {
-    this.clearPrefetch();
+    this.prefetch.clear();
     this.stopped = true;
     this.resume();
     this.active?.close();

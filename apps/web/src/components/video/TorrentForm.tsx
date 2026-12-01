@@ -15,20 +15,17 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
         void form.handleSubmit();
       }}
     >
-      <label htmlFor="torrent-magnet" className="grid gap-2">
-        <span className={labelText}>Magnet Link</span>
-        <form.AppField name="magnet">
-          {(input) => (
-            <input.TextArea
-              id="torrent-magnet"
-              className={`${field} min-h-24 py-3`}
-              required
-              maxLength={8192}
-              placeholder="magnet:?xt=urn:btih:…"
-            />
-          )}
-        </form.AppField>
-      </label>
+      <form.AppField name="magnet">
+        {(input) => (
+          <input.TextArea
+            id="torrent-magnet"
+            label="Magnet Link"
+            required
+            maxLength={8192}
+            placeholder="magnet:?xt=urn:btih:…"
+          />
+        )}
+      </form.AppField>
       <Button
         type="button"
         variant="secondary"
@@ -101,24 +98,20 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
           )}
         </div>
       )}
-      <label htmlFor="torrent-title" className="grid gap-2">
-        <span className={labelText}>Título personalizado (opcional)</span>
-        <form.AppField name="title">
-          {(input) => <input.TextInput id="torrent-title" className={field} maxLength={200} />}
-        </form.AppField>
-      </label>
-      <label htmlFor="torrent-description" className="grid gap-2">
-        <span className={labelText}>Descrição (opcional)</span>
-        <form.AppField name="description">
-          {(input) => (
-            <input.TextArea
-              id="torrent-description"
-              className={`${field} min-h-24 py-3`}
-              maxLength={5000}
-            />
-          )}
-        </form.AppField>
-      </label>
+      <form.AppField name="title">
+        {(input) => (
+          <input.TextInput
+            id="torrent-title"
+            label="Título personalizado (opcional)"
+            maxLength={200}
+          />
+        )}
+      </form.AppField>
+      <form.AppField name="description">
+        {(input) => (
+          <input.TextArea id="torrent-description" label="Descrição (opcional)" maxLength={5000} />
+        )}
+      </form.AppField>
       <p className="text-sm text-slate-400">
         O vídeo será transmitido sob demanda e não será armazenado permanentemente na biblioteca.
       </p>

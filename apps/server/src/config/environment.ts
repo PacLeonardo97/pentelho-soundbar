@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { STORAGE_LAYOUT } from "./constants/storage.constants.js";
 import { environment } from "./env.js";
-import { operational } from "./operational.js";
+import { connectionOverrides, operational } from "./operational.js";
 import { settings } from "./settings.js";
 import { storagePath } from "./storage-paths.js";
 
@@ -11,8 +11,12 @@ export const env = {
   db: join(dataPath, STORAGE_LAYOUT.database, STORAGE_LAYOUT.databaseFile),
   sounds: join(dataPath, STORAGE_LAYOUT.sounds),
   identity: join(dataPath, STORAGE_LAYOUT.identity),
-  host: environment.TS_HOST,
-  port: environment.TS_PORT,
+  get host() {
+    return connectionOverrides.host ?? environment.TS_HOST;
+  },
+  get port() {
+    return connectionOverrides.port ?? environment.TS_PORT;
+  },
   password: environment.TS_PASSWORD,
   channelPassword: environment.TS_CHANNEL_PASSWORD,
   get name() {

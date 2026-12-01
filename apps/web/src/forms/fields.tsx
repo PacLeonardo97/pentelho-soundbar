@@ -1,13 +1,21 @@
 import { useStore } from "@tanstack/react-form";
-import type { InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { SelectHTMLAttributes } from "react";
 
+import { Switch, type SwitchProps } from "../components/Switch";
+import { TextField, type TextFieldProps } from "../components/TextField";
 import { useFieldContext } from "./contexts";
-export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
+
+type TextInputProps = Omit<
+  Extract<TextFieldProps, { multiline?: false }>,
+  "name" | "value" | "onBlur" | "onChange"
+>;
+
+export function TextInput(props: TextInputProps) {
   const field = useFieldContext<string>();
   const value = useStore(field.store, (state) => state.value);
 
   return (
-    <input
+    <TextField
       {...props}
       name={field.name}
       value={value}
@@ -17,15 +25,16 @@ export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
   );
 }
 
-export function NumberInput(props: InputHTMLAttributes<HTMLInputElement>) {
+export function NumberInput(props: TextInputProps) {
   const field = useFieldContext<number>();
   const value = useStore(field.store, (state) => state.value);
 
   return (
-    <input
+    <TextField
+      type="number"
       {...props}
       name={field.name}
-      value={value}
+      value={Number.isNaN(value) ? "" : value}
       onBlur={field.handleBlur}
       onChange={(event) => field.handleChange(Number(event.target.value))}
     />
@@ -47,17 +56,40 @@ export function SelectInput(props: SelectHTMLAttributes<HTMLSelectElement>) {
   );
 }
 
-export function TextArea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+type TextAreaProps = Omit<
+  Extract<TextFieldProps, { multiline: true }>,
+  "multiline" | "name" | "value" | "onBlur" | "onChange"
+>;
+
+export function TextArea(props: TextAreaProps) {
   const field = useFieldContext<string>();
   const value = useStore(field.store, (state) => state.value);
 
   return (
-    <textarea
+    <TextField
       {...props}
+      multiline
       name={field.name}
       value={value}
       onBlur={field.handleBlur}
       onChange={(event) => field.handleChange(event.target.value)}
+    />
+  );
+}
+
+type SwitchInputProps = Omit<SwitchProps, "name" | "checked" | "onBlur" | "onChange">;
+
+export function SwitchInput(props: SwitchInputProps) {
+  const field = useFieldContext<boolean>();
+  const checked = useStore(field.store, (state) => state.value);
+
+  return (
+    <Switch
+      {...props}
+      name={field.name}
+      checked={checked}
+      onBlur={field.handleBlur}
+      onChange={(next) => field.handleChange(next)}
     />
   );
 }

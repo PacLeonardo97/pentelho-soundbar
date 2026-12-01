@@ -8,13 +8,11 @@ import { z } from "zod";
 import { Action } from "../../components/Action";
 import { MusicPlayer } from "../../components/music/MusicPlayer";
 import { MediaQueue } from "../../components/queue/MediaQueue";
-import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
-import { field } from "../../components/ui-styles";
+import { Alert, Button, Empty, PageHeader, Panel, TextField } from "../../components/ui";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
 import { api } from "../../lib/api";
-import { cx } from "../../lib/class-names";
 export function Sounds() {
   const qc = useQueryClient();
   const change = useResourceMutation();
@@ -74,10 +72,11 @@ export function Sounds() {
     <>
       <PageHeader title="Soundboard" />
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
-        <input
-          className={cx(field, "sm:flex-1")}
-          placeholder="Pesquisar sons"
-          aria-label="Pesquisar sons"
+        <TextField
+          id="sounds-search"
+          className="sm:flex-1"
+          label="Pesquisar sons"
+          placeholder="Digite o nome do som"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />

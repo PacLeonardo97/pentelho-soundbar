@@ -448,6 +448,13 @@ function handle(path: string, method: string, body: MockBody): unknown {
     "GET /settings": () => {
       return { ...db.settings, musicVolume: db.status.musicVolume };
     },
+    "PATCH /settings": () => {
+      const patch = body as unknown as Partial<typeof db.settings>;
+      Object.assign(db.settings, patch);
+      if (typeof patch.musicVolume === "number") db.status.musicVolume = patch.musicVolume;
+
+      return { ...db.settings, musicVolume: db.status.musicVolume };
+    },
     "GET /auto-channel/settings": () => {
       return db.auto;
     },

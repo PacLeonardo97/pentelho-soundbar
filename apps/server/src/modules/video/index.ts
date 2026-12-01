@@ -5,6 +5,7 @@ import { z } from "zod";
 import { videoConfig as config } from "../../config/video.js";
 import { validate } from "../../shared/application.js";
 import { PaginationHandler } from "../../shared/pagination-handler.js";
+import type { MediaPrefetchService } from "../queue/media-prefetch-service.js";
 import { SettingsRepository } from "../settings/repositories/settings-repository.js";
 import { LocalVideoProvider } from "./providers/local-video-provider.js";
 import { YouTubeVideoProvider } from "./providers/youtube-video-provider.js";
@@ -39,6 +40,7 @@ export async function registerVideoModule(
   notify: (type: string, payload: unknown) => void,
   youtube = new YouTubeVideoProvider(),
   torrentProvider?: TorrentVideoProvider,
+  prefetch?: MediaPrefetchService,
 ) {
   const repository = new VideoRepository(db),
     service = new VideoLibraryService(repository, new LocalVideoProvider(), notify);
@@ -67,6 +69,7 @@ export async function registerVideoModule(
     },
     youtube,
     torrent,
+    prefetch,
   );
   const playback = new VideoPlaybackService(
     stream,
@@ -76,11 +79,20 @@ export async function registerVideoModule(
     new SettingsRepository(db),
     notify,
     torrent,
+    prefetch,
   );
+
+  prefetch?.attachVideo({
+    isActive: () => stream.isActive,
+    prefetch: (video, signal) => stream.prefetchMedia(video, signal),
+  });
 
   stream.onEnded = () => playback.ended();
   app.addHook("onClose", async () => {
+    prefetch?.clear();
+    prefetch?.attachVideo(undefined);
     await stream.stop();
+    await torrent.closeAll();
   });
 
   app.get("/api/videos/queue", async (req) => collections.queue(new PaginationHandler(req.query)));

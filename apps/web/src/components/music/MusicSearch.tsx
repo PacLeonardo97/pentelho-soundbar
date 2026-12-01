@@ -23,19 +23,16 @@ export function MusicSearch() {
         className="grid items-end gap-4 md:grid-cols-[minmax(0,1fr)_minmax(160px,200px)] xl:grid-cols-[minmax(0,1fr)_minmax(170px,200px)_auto]"
         onSubmit={submit}
       >
-        <label htmlFor="music-query" className="grid min-w-0 gap-2">
-          <span className={labelText}>Nome da música ou URL</span>
-          <model.form.AppField name="query">
-            {(fieldApi) => (
-              <fieldApi.TextInput
-                id="music-query"
-                className={field}
-                placeholder="Ex.: Love Is Gone"
-                required
-              />
-            )}
-          </model.form.AppField>
-        </label>
+        <model.form.AppField name="query">
+          {(fieldApi) => (
+            <fieldApi.TextInput
+              id="music-query"
+              label="Nome da música ou URL"
+              placeholder="Ex.: Love Is Gone"
+              required
+            />
+          )}
+        </model.form.AppField>
         <label htmlFor="music-provider" className="grid min-w-0 gap-2">
           <span className={labelText}>Provedor</span>
           <model.form.AppField name="provider">

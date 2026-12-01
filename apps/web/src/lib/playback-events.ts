@@ -74,6 +74,12 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
 
   const { type, payload } = message;
   const refresh = (key: string) => void queryClient.invalidateQueries({ queryKey: [key] });
+  if (type === "settings.updated") {
+    refresh("/settings");
+
+    return;
+  }
+
   if (type === "history.updated") {
     refresh("/history");
 

@@ -42,3 +42,20 @@ export const operationalSchema = z
   .strict();
 /** A non-default legacy installation is preserved by an internal migration snapshot. */
 export const operational = operationalSchema.parse(operationalDefaults);
+
+export const connectionOverrideSchema = z
+  .object({
+    host: z
+      .string()
+      .trim()
+      .max(255)
+      .refine((value) => !value || (!value.includes("://") && !/[\s/]/.test(value)), {
+        message: "Host deve conter apenas domínio ou IP",
+      })
+      .optional(),
+    port: integer(1, 65535).optional(),
+  })
+  .strict();
+
+export type ConnectionOverrides = z.infer<typeof connectionOverrideSchema>;
+export const connectionOverrides: ConnectionOverrides = {};

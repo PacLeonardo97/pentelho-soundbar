@@ -450,3 +450,18 @@ test("unified queue events refresh /queue without progress bursts invalidating i
   assert.equal(client.getQueryState(["/sounds"]).isInvalidated, false);
   assert.equal(client.getQueryState(["/videos", 1]).isInvalidated, false);
 });
+
+test("settings.updated invalidates only /settings without touching unrelated queries", () => {
+  const client = new QueryClient();
+  client.setQueryData(["/settings"], { botName: "Old", torrentEnabled: false });
+  client.setQueryData(["/sounds"], [{ id: 1 }]);
+  client.setQueryData(["/queue"], []);
+
+  applyPlaybackMessage(
+    client,
+    JSON.stringify({ type: "settings.updated", payload: { botName: "New", torrentEnabled: true } }),
+  );
+  assert.equal(client.getQueryState(["/settings"]).isInvalidated, true);
+  assert.equal(client.getQueryState(["/sounds"]).isInvalidated, false);
+  assert.equal(client.getQueryState(["/queue"]).isInvalidated, false);
+});

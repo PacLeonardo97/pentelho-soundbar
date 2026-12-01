@@ -2,6 +2,10 @@ import type { VideoItem, VideoPlaybackStatus } from "@soundbot/shared";
 
 import { videoConfig } from "../../../config/video.js";
 import { PaginationHandler } from "../../../shared/pagination-handler.js";
+import type {
+  ClaimedVideoPrefetch,
+  MediaPrefetchService,
+} from "../../queue/media-prefetch-service.js";
 import type { SettingsRepository } from "../../settings/repositories/settings-repository.js";
 import type { YouTubeVideoProvider } from "../providers/youtube-video-provider.js";
 import {
@@ -51,6 +55,7 @@ export class VideoPlaybackService {
     private readonly settings: SettingsRepository,
     private readonly notify: (type: string, payload: unknown) => void,
     private readonly torrent?: TorrentVideoProvider,
+    private readonly prefetch?: MediaPrefetchService,
   ) {
     const saved = settings.get("video_repeat");
     if (saved) {
@@ -154,7 +159,7 @@ export class VideoPlaybackService {
       this.busy = false;
     }
   }
-  private async start(item: QueuedVideo) {
+  private async start(item: QueuedVideo, claimed?: ClaimedVideoPrefetch) {
     this.autoAdvanceCancelled = false;
     this.active = item;
     this.historyId = this.collections.start(item.video, item.request);
@@ -162,8 +167,10 @@ export class VideoPlaybackService {
       return await this.stream.play(
         item.video.provider === "youtube" ? item.video.sourceUrl! : item.video.id,
         item.video.provider,
+        claimed,
       );
     } catch (error) {
+      claimed?.dispose();
       this.collections.finish(
         this.historyId,
         "error",
@@ -197,10 +204,11 @@ export class VideoPlaybackService {
       }
 
       const next = this.collections.take();
+      const claimed = next ? this.prefetch?.claimVideo(next.id) : undefined;
       this.changed();
       if (next) {
         try {
-          return await this.start(next);
+          return await this.start(next, claimed);
         } catch (error) {
           // A bounded queue is consumed at most once; failed items cannot stall later entries.
           if (this.collections.mediaQueue.count() > 0) {
@@ -298,6 +306,7 @@ export class VideoPlaybackService {
     this.generation++;
     this.resolving?.abort();
     this.autoAdvanceCancelled = true;
+    this.prefetch?.clear();
 
     const result = await this.stream.stop();
     if (this.active) this.previousVideo = this.active;

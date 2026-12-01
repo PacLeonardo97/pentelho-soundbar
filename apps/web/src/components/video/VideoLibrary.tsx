@@ -8,7 +8,6 @@ import type { VideoItem } from "../../types/video";
 import { videoResolution, videoSize, videoTime } from "../../types/video";
 import { Modal } from "../Modal";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
 import { VideoActions } from "./VideoActions";
 import { VideoPagination } from "./VideoPagination";
 import { VideoThumbnail } from "./VideoThumbnail";
@@ -127,20 +126,14 @@ export function VideoLibrary() {
           className="max-w-lg"
         >
           <div className="grid gap-4">
-            <label htmlFor="edit-title" className="grid gap-2">
-              <span className={labelText}>Nome</span>
-              <form.AppField name="title">
-                {(input) => <input.TextInput id="edit-title" className={field} />}
-              </form.AppField>
-            </label>
-            <label htmlFor="edit-description" className="grid gap-2">
-              <span className={labelText}>Descrição</span>
-              <form.AppField name="description">
-                {(input) => (
-                  <input.TextArea id="edit-description" className={`${field} min-h-28 py-3`} />
-                )}
-              </form.AppField>
-            </label>
+            <form.AppField name="title">
+              {(input) => <input.TextInput id="edit-title" label="Nome" />}
+            </form.AppField>
+            <form.AppField name="description">
+              {(input) => (
+                <input.TextArea id="edit-description" label="Descrição" inputClassName="min-h-28" />
+              )}
+            </form.AppField>
             <div className="flex justify-end gap-2">
               <Button variant="subtle" onClick={() => setEditing(null)}>
                 Cancelar

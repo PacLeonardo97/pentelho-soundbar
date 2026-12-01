@@ -3,7 +3,15 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { Action } from "../../components/Action";
-import { Alert, Button, Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
+import {
+  Alert,
+  Button,
+  Empty,
+  PageHeader,
+  Panel,
+  SectionHeading,
+  Switch,
+} from "../../components/ui";
 import { field, labelText, muted } from "../../components/ui-styles";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
@@ -71,16 +79,15 @@ export function Commands() {
           }}
         >
           <SectionHeading title="Novo comando" />
-          <label htmlFor="command-name" className="grid gap-2">
-            <span className={labelText}>Nome</span>
+          <div className="grid gap-2">
             <form.AppField name="name">
               {(input) => (
                 <input.TextInput
                   id="command-name"
-                  className={field}
+                  label="Nome"
                   required
                   minLength={2}
-                  placeholder="Nome do comando, ex.: Risada"
+                  placeholder="Ex.: Risada"
                 />
               )}
             </form.AppField>
@@ -93,7 +100,7 @@ export function Commands() {
                 </form.Subscribe>
               </strong>
             </span>
-          </label>
+          </div>
           <label htmlFor="command-sound" className="grid gap-2">
             <span className={labelText}>Som</span>
             <form.AppField name="sound">
@@ -109,14 +116,11 @@ export function Commands() {
               )}
             </form.AppField>
           </label>
-          <label htmlFor="command-cooldown" className="grid gap-2">
-            <span className={labelText}>Cooldown (segundos)</span>
-            <form.AppField name="cooldown">
-              {(input) => (
-                <input.NumberInput id="command-cooldown" className={field} type="number" min="0" />
-              )}
-            </form.AppField>
-          </label>
+          <form.AppField name="cooldown">
+            {(input) => (
+              <input.NumberInput id="command-cooldown" label="Cooldown (segundos)" min={0} />
+            )}
+          </form.AppField>
           {error && <Alert>{error}</Alert>}
           <Button className="mt-1">Criar</Button>
         </Panel>
@@ -137,23 +141,22 @@ export function Commands() {
                     {x.name} · {x.cooldown_seconds}s{!x.enabled && " · desativado"}
                   </span>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <Action label="Testar" path={`/commands/${x.id}/execute`} />
-                  <Button
-                    variant="secondary"
-                    onClick={async () => {
+                <div className="flex flex-wrap items-center gap-2">
+                  <Switch
+                    checked={Boolean(x.enabled)}
+                    aria-label={`${x.enabled ? "Desativar" : "Ativar"} comando ${x.name}`}
+                    onChange={(enabled) => {
                       change.mutate(
                         {
                           path: `/commands/${x.id}`,
                           method: "PATCH",
-                          body: { enabled: !x.enabled },
+                          body: { enabled },
                         },
                         { onError: (error) => alert(error.message) },
                       );
                     }}
-                  >
-                    {x.enabled ? "Desativar" : "Ativar"}
-                  </Button>
+                  />
+                  <Action label="Testar" path={`/commands/${x.id}/execute`} />
                   <Button
                     variant="danger"
                     onClick={async () => {

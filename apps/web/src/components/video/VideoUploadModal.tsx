@@ -10,7 +10,6 @@ import { useApi } from "../../hooks/useApi";
 import { videoSize } from "../../types/video";
 import { Modal } from "../Modal";
 import { Button, Tabs } from "../ui";
-import { field, labelText } from "../ui-styles";
 import { TorrentForm } from "./TorrentForm";
 
 const acceptedVideoTypes = ".mp4,.mkv,.webm,.mov,.avi";
@@ -135,30 +134,24 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
           </div>
         )}
         <div className="mt-5 grid gap-4">
-          <label htmlFor="upload-title" className="grid gap-2">
-            <span className={labelText}>Nome do vídeo</span>
-            <form.AppField name="title">
-              {(input) => (
-                <input.TextInput
-                  id="upload-title"
-                  className={field}
-                  placeholder="Nome exibido na biblioteca"
-                />
-              )}
-            </form.AppField>
-          </label>
-          <label htmlFor="upload-description" className="grid gap-2">
-            <span className={labelText}>Descrição opcional</span>
-            <form.AppField name="description">
-              {(input) => (
-                <input.TextArea
-                  id="upload-description"
-                  className={`${field} min-h-24 py-3`}
-                  placeholder="Contexto ou observações sobre o vídeo"
-                />
-              )}
-            </form.AppField>
-          </label>
+          <form.AppField name="title">
+            {(input) => (
+              <input.TextInput
+                id="upload-title"
+                label="Nome do vídeo"
+                placeholder="Nome exibido na biblioteca"
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="description">
+            {(input) => (
+              <input.TextArea
+                id="upload-description"
+                label="Descrição opcional"
+                placeholder="Contexto ou observações sobre o vídeo"
+              />
+            )}
+          </form.AppField>
         </div>
         {model.uploading && <UploadProgress />}
         <div className="mt-6 flex flex-wrap justify-end gap-2">

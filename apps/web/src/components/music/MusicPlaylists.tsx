@@ -1,7 +1,6 @@
 import type { FormEvent } from "react";
 
 import { useMusicPlaylists } from "../../features/music/hooks";
-import { cx } from "../../lib/class-names";
 import { Button, Panel, SectionHeading } from "../ui";
 import { field, labelText, muted } from "../ui-styles";
 import { MiniRow } from "./MiniRow";
@@ -20,13 +19,13 @@ export function MusicPlaylists() {
         title="Playlists"
         description="Crie uma lista e salve faixas dos resultados."
       />
-      <form className="mb-5 flex gap-2.5" onSubmit={create}>
+      <form className="mb-5 flex items-center gap-2.5" onSubmit={create}>
         <model.form.AppField name="name">
           {(fieldApi) => (
             <fieldApi.TextInput
-              className={cx(field, "flex-1")}
-              aria-label="Nome da playlist"
-              placeholder="Nome da playlist"
+              id="music-playlist-name"
+              className="flex-1"
+              label="Nome da playlist"
               required
             />
           )}

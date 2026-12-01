@@ -1,7 +1,12 @@
 import { join } from "node:path";
 
 import { type JoinRequest, type PublishedStream, Streams } from "@honeybbq/teamspeak/stream";
-import type { VideoItem, VideoPlaybackStatus, VideoProvider } from "@soundbot/shared";
+import type {
+  TorrentMetrics,
+  VideoItem,
+  VideoPlaybackStatus,
+  VideoProvider,
+} from "@soundbot/shared";
 import { MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
 import { z } from "zod";
 
@@ -9,6 +14,11 @@ import { videoConfig as config } from "../../../config/video.js";
 import { playback, ts } from "../../../core.js";
 import { assertScopedPath } from "../../../infrastructure/scoped-files.js";
 import { PaginationHandler } from "../../../shared/pagination-handler.js";
+import type {
+  ClaimedVideoPrefetch,
+  MediaPrefetchService,
+  PrefetchedVideoResult,
+} from "../../queue/media-prefetch-service.js";
 import { runMediaTool } from "../providers/local-video-provider.js";
 import {
   type VideoMediaSource,
@@ -36,6 +46,13 @@ export class VideoStreamService {
   get canPlay() {
     return Boolean(
       config.VIDEO_ENABLED && ts.streamClient && ts.status.connected && !playback.current,
+    );
+  }
+  get isActive() {
+    return Boolean(
+      this.publication ||
+      (this.status.currentVideo &&
+        ["CONNECTING", "BUFFERING", "PLAYING", "PAUSED"].includes(this.status.state)),
     );
   }
   onEnded?: () => Promise<void>;
@@ -75,6 +92,7 @@ export class VideoStreamService {
     private readonly emit: (type: string, payload: unknown) => void,
     private readonly youtube = new YouTubeVideoProvider(),
     private readonly torrent?: TorrentVideoProvider,
+    private readonly prefetch?: MediaPrefetchService,
   ) {}
   private state(state: VideoPlaybackStatus["state"]) {
     this.status.state = state;
@@ -91,23 +109,36 @@ export class VideoStreamService {
 
     return this.play(title, "youtube");
   }
-  async play(id: string, provider: VideoProvider = "local") {
-    if (!config.VIDEO_ENABLED) requireVideoStreaming();
-    if (this.busy || this.publication)
-      throw Object.assign(new Error("Já existe uma operação ou transmissão de vídeo"), {
-        statusCode: 409,
-      });
-    if (playback.current)
-      throw Object.assign(new Error("Pare a música ou efeito sonoro antes de iniciar vídeo"), {
-        statusCode: 409,
-      });
+  async play(id: string, provider: VideoProvider = "local", claimed?: ClaimedVideoPrefetch) {
+    try {
+      if (!config.VIDEO_ENABLED) requireVideoStreaming();
+      if (this.busy || this.publication)
+        throw Object.assign(new Error("Já existe uma operação ou transmissão de vídeo"), {
+          statusCode: 409,
+        });
+      if (playback.current)
+        throw Object.assign(new Error("Pare a música ou efeito sonoro antes de iniciar vídeo"), {
+          statusCode: 409,
+        });
 
-    const client = ts.streamClient;
-    if (!client)
-      throw Object.assign(new Error("Conecte o bot após habilitar VIDEO_ENABLED=true"), {
-        statusCode: 409,
-      });
+      const client = ts.streamClient;
+      if (!client)
+        throw Object.assign(new Error("Conecte o bot após habilitar VIDEO_ENABLED=true"), {
+          statusCode: 409,
+        });
 
+      return await this.startStream(client, id, provider, claimed);
+    } catch (error) {
+      claimed?.dispose();
+      throw error;
+    }
+  }
+  private async startStream(
+    client: NonNullable<typeof ts.streamClient>,
+    id: string,
+    provider: VideoProvider,
+    claimed?: ClaimedVideoPrefetch,
+  ) {
     this.status.volume = playback.musicVolume;
     this.busy = true;
 
@@ -117,7 +148,12 @@ export class VideoStreamService {
     delete this.status.error;
     this.state("RESOLVING");
     try {
-      const resolved = await this.resolveMedia(id, provider, this.abort.signal);
+      const resolved = await this.resolveOrConsumePrefetch(
+        id,
+        provider,
+        this.abort.signal,
+        claimed,
+      );
       if (generation !== this.generation) throw new Error("Transmissão cancelada");
       this.status.currentVideo = resolved.video;
       this.media = resolved.source;
@@ -136,6 +172,7 @@ export class VideoStreamService {
         signal: this.abort.signal,
       });
       this.emit("video:published", { videoId: this.status.currentVideo.id });
+      this.prefetch?.sync();
       this.unsubscribe = client.on("disconnected", () => {
         void this.stop();
       });
@@ -157,6 +194,52 @@ export class VideoStreamService {
       this.busy = false;
     }
   }
+  private torrentMetricsHandler(id: string, signal: AbortSignal) {
+    return (metrics: TorrentMetrics) => {
+      if (signal.aborted) return;
+      this.status.torrent = metrics;
+      this.emit("video:torrent", { videoId: id, ...metrics });
+      if (this.status.state === "PLAYING" && metrics.swarm !== "connected") this.state("BUFFERING");
+    };
+  }
+  private async resolveOrConsumePrefetch(
+    id: string,
+    provider: VideoProvider,
+    signal: AbortSignal,
+    claimed?: ClaimedVideoPrefetch,
+  ): Promise<{ video: VideoItem; source: VideoMediaSource }> {
+    const candidate = claimed ?? this.prefetch?.takeVideo(id, provider);
+    if (candidate) {
+      if (provider === "torrent") this.state("BUFFERING");
+
+      const prefetched = await candidate.consume(
+        signal,
+        provider === "torrent" ? this.torrentMetricsHandler(id, signal) : undefined,
+      );
+      if (prefetched) return prefetched;
+      signal.throwIfAborted();
+    }
+
+    return this.resolveMedia(id, provider, signal);
+  }
+  async prefetchMedia(video: VideoItem, signal: AbortSignal): Promise<PrefetchedVideoResult> {
+    if (video.provider === "local") return this.resolveLocal(video.id, signal);
+    if (video.provider === "youtube")
+      return this.resolveYoutube(video.sourceUrl ?? video.id, signal);
+
+    if (!this.torrent)
+      throw Object.assign(new Error("Provider torrent indisponível"), { statusCode: 503 });
+
+    const torrent = this.torrent;
+    const opened = await torrent.prefetch(video.id, signal);
+
+    return {
+      video: opened.video,
+      source: opened.source,
+      promote: (playSignal, metrics) => torrent.promotePrefetched(video.id, playSignal, metrics),
+      dispose: () => torrent.cancelPrefetch(),
+    };
+  }
   private resolveMedia(
     id: string,
     provider: VideoProvider,
@@ -173,13 +256,7 @@ export class VideoStreamService {
           throw Object.assign(new Error("Provider torrent indisponível"), { statusCode: 503 });
         this.state("BUFFERING");
 
-        return this.torrent.open(id, signal, (metrics) => {
-          if (signal.aborted) return;
-          this.status.torrent = metrics;
-          this.emit("video:torrent", { videoId: id, ...metrics });
-          if (this.status.state === "PLAYING" && metrics.swarm !== "connected")
-            this.state("BUFFERING");
-        });
+        return this.torrent.open(id, signal, this.torrentMetricsHandler(id, signal));
       },
     };
 

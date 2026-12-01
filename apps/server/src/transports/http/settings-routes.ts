@@ -1,9 +1,61 @@
-import { autoChannelSchema, settings, settingsSchema } from "../../config/settings.js";
+import type { z } from "zod";
+
+import { connectionOverrideSchema, operationalSchema } from "../../config/operational.js";
+import {
+  type ApplicationSettings,
+  autoChannelSchema,
+  settings,
+  settingsDefaults,
+  settingsSchema,
+} from "../../config/settings.js";
 import { settingsService } from "../../infrastructure/database/connection.js";
 import { validate } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
-export function registerSettingsRoutes({ app, env, playback, autoChannel }: ApplicationContext) {
-  app.get("/api/settings", async () => ({
+
+const settingsUpdateSchema = settingsSchema
+  .extend({
+    host: connectionOverrideSchema.shape.host.unwrap(),
+    port: connectionOverrideSchema.shape.port.unwrap(),
+    maxUploadMb: operationalSchema.shape.MAX_UPLOAD_SIZE_MB,
+    maxDurationSeconds: operationalSchema.shape.MAX_AUDIO_DURATION_SECONDS,
+  })
+  .partial()
+  .strict();
+
+type SettingsUpdateInput = z.infer<typeof settingsUpdateSchema>;
+
+const applicationKeys = new Set<string>(Object.keys(settingsDefaults));
+
+function splitSettingsUpdate(input: SettingsUpdateInput) {
+  const application: Partial<ApplicationSettings> = {};
+
+  for (const [key, value] of Object.entries(input))
+    if (applicationKeys.has(key) && value !== undefined)
+      (application as Record<string, unknown>)[key] = value;
+
+  const operationalPatch: {
+    MAX_UPLOAD_SIZE_MB?: number;
+    MAX_AUDIO_DURATION_SECONDS?: number;
+  } = {};
+  if (input.maxUploadMb !== undefined) operationalPatch.MAX_UPLOAD_SIZE_MB = input.maxUploadMb;
+  if (input.maxDurationSeconds !== undefined)
+    operationalPatch.MAX_AUDIO_DURATION_SECONDS = input.maxDurationSeconds;
+
+  const connectionPatch: { host?: string; port?: number } = {};
+  if (input.host !== undefined) connectionPatch.host = input.host;
+  if (input.port !== undefined) connectionPatch.port = input.port;
+
+  return { application, operationalPatch, connectionPatch };
+}
+
+export function registerSettingsRoutes({
+  app,
+  env,
+  playback,
+  autoChannel,
+  broadcast,
+}: ApplicationContext) {
+  const snapshot = () => ({
     ...settings,
     botName: env.name,
     host: env.host,
@@ -14,13 +66,22 @@ export function registerSettingsRoutes({ app, env, playback, autoChannel }: Appl
     prefix: env.prefix,
     maxUploadMb: env.maxUpload / 1048576,
     maxDurationSeconds: env.maxDuration,
-  }));
+  });
+
+  app.get("/api/settings", async () => snapshot());
 
   app.patch("/api/settings", async (req) => {
-    const input = validate(settingsSchema.partial(), req.body);
-    const next = settingsService.update(input);
+    const input = validate(settingsUpdateSchema, req.body);
+    const { application, operationalPatch, connectionPatch } = splitSettingsUpdate(input);
+    if (Object.keys(application).length > 0) settingsService.update(application);
+    if (Object.keys(operationalPatch).length > 0)
+      settingsService.updateOperational(operationalPatch);
+    if (Object.keys(connectionPatch).length > 0) settingsService.updateConnection(connectionPatch);
     if (input.volume !== undefined) playback.setVolume(input.volume);
     if (input.musicVolume !== undefined) playback.setMusicVolume(input.musicVolume);
+
+    const next = snapshot();
+    broadcast("settings.updated", next);
 
     return next;
   });

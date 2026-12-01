@@ -11,7 +11,6 @@ import type { PlaybackStatus, QueueItem } from "../../types/music";
 import type { VideoItem } from "../../types/video";
 import { videoProvider, videoTime } from "../../types/video";
 import { Button } from "../ui";
-import { field, labelText } from "../ui-styles";
 
 export function MusicElapsed({ current }: { current: QueueItem }) {
   const snapshot = useApi<PlaybackStatus, { progressMs: number; receivedAt?: number }>(
@@ -107,25 +106,26 @@ export function MusicSeek({
 
   return (
     <form
-      className="grid gap-2"
+      className="flex items-center gap-2"
       onSubmit={(event) => {
         event.preventDefault();
         void form.handleSubmit();
       }}
     >
-      <label htmlFor={inputId} className={labelText}>
-        Ir para segundo
-      </label>
-      <div className="flex gap-2">
-        <form.AppField name="seconds">
-          {(fieldApi) => (
-            <fieldApi.TextInput id={inputId} className={field} type="number" min="0" />
-          )}
-        </form.AppField>
-        <Button type="submit" disabled={!enabled}>
-          Ir
-        </Button>
-      </div>
+      <form.AppField name="seconds">
+        {(fieldApi) => (
+          <fieldApi.TextInput
+            id={inputId}
+            className="flex-1"
+            label="Ir para segundo"
+            type="number"
+            min="0"
+          />
+        )}
+      </form.AppField>
+      <Button type="submit" disabled={!enabled}>
+        Ir
+      </Button>
     </form>
   );
 }

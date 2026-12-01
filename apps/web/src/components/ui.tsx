@@ -4,6 +4,9 @@ import { useRef } from "react";
 import { cx } from "../lib/class-names";
 import { muted } from "./ui-styles";
 
+export { Switch, type SwitchProps } from "./Switch";
+export { TextField, type TextFieldProps } from "./TextField";
+
 const variants = {
   primary: "border-blue-500 bg-blue-600 text-white hover:enabled:bg-blue-500",
   secondary: "border-slate-600 bg-[#22314c] text-slate-100 hover:enabled:bg-[#2b3c5d]",

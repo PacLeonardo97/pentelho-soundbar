@@ -2,7 +2,6 @@ import { useMutation } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { Alert, Button, Panel } from "../../components/ui";
-import { field } from "../../components/ui-styles";
 import { useAppForm } from "../../forms/form";
 import { api } from "../../lib/api";
 
@@ -39,7 +38,7 @@ export function Login({ done }: { done: () => void }) {
         </h1>
         <p className="mt-4 text-slate-400">Entrar no painel</p>
         <form
-          className="mt-6 grid gap-3"
+          className="mt-6 grid gap-4"
           onSubmit={(event) => {
             event.preventDefault();
             void form.handleSubmit();
@@ -47,16 +46,16 @@ export function Login({ done }: { done: () => void }) {
         >
           <form.AppField name="username">
             {(input) => (
-              <input.TextInput className={field} placeholder="Usuário" aria-label="Usuário" />
+              <input.TextInput id="login-username" label="Usuário" autoComplete="username" />
             )}
           </form.AppField>
           <form.AppField name="password">
             {(input) => (
               <input.TextInput
-                className={field}
+                id="login-password"
+                label="Senha"
                 type="password"
-                placeholder="Senha"
-                aria-label="Senha"
+                autoComplete="current-password"
               />
             )}
           </form.AppField>
