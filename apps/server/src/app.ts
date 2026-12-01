@@ -26,6 +26,8 @@ import { registerTeamspeakRoutes } from "./transports/http/teamspeak-routes.js";
 import { NotificationHub } from "./transports/websocket/hub.js";
 import { registerWebSocket } from "./transports/websocket/routes.js";
 export async function createApp() {
+  console.log("ajuste");
+
   const app = Fastify({
     logger: {
       level: environment.LOG_LEVEL,
