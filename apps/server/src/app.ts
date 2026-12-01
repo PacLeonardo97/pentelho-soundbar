@@ -18,6 +18,7 @@ import { registerAuthRoutes } from "./transports/http/auth-routes.js";
 import { registerEventsRoutes } from "./transports/http/events-routes.js";
 import { registerHistoryRoutes } from "./transports/http/history-routes.js";
 import { registerMusicRoutes } from "./transports/http/music-routes.js";
+import { swaggerOptions, swaggerUiOptions } from "./transports/http/openapi/index.js";
 import { registerQueueRoutes } from "./transports/http/queue-routes.js";
 import { registerSettingsRoutes } from "./transports/http/settings-routes.js";
 import { registerSoundboardRoutes } from "./transports/http/soundboard-routes.js";
@@ -38,10 +39,8 @@ export async function createApp() {
     limits: { fileSize: env.maxUpload, files: 10 },
   });
   await app.register(websocket);
-  await app.register(swagger, {
-    openapi: { info: { title: "TeamSpeak Soundbot API", version: "0.1.0" } },
-  });
-  await app.register(swaggerUi, { routePrefix: "/docs" });
+  await app.register(swagger, swaggerOptions);
+  await app.register(swaggerUi, swaggerUiOptions);
 
   const { auth, sessions } = createAuth(db);
   let videoStream: VideoPlaybackService | undefined;
