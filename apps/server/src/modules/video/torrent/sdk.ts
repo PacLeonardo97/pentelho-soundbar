@@ -36,7 +36,7 @@ export const secureClient: ClientFactory = async (input, signal) => {
     maxConns: TORRENT_LIMITS.maxPeers,
     dht: false,
     lsd: false,
-    utPex: false,
+    utPex: true,
     natUpnp: false,
     natPmp: false,
     webSeeds: false,

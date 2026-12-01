@@ -3,14 +3,15 @@ import { join } from "node:path";
 
 export const TORRENT_LIMITS = {
   root: join(tmpdir(), "soundbot", "torrents"),
-  cacheBytes: 256 * 1024 ** 2,
+  cacheBytes: 512 * 1024 ** 2,
   diskBytes: 0,
-  windowBytes: 64 * 1024 ** 2,
+  windowBytes: 128 * 1024 ** 2,
   initialSeconds: 20,
-  aheadSeconds: 90,
-  maxPeers: 50,
-  downloadBytesPerSecond: 16 * 1024 ** 2,
-  uploadBytesPerSecond: 512 * 1024,
+  aheadSeconds: 120,
+  maxPeers: 200,
+  /** -1 disables WebTorrent ThrottleGroup for full-speed download & tit-for-tat reciprocation. */
+  downloadBytesPerSecond: -1,
+  uploadBytesPerSecond: -1,
   metadataTimeoutMs: 60_000,
   stalledTimeoutMs: 120_000,
   metadataBytes: 8 * 1024 ** 2,
