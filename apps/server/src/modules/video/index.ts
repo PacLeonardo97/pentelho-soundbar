@@ -70,6 +70,7 @@ export async function registerVideoModule(
     youtube,
     torrent,
     prefetch,
+    app.log,
   );
   const playback = new VideoPlaybackService(
     stream,

@@ -28,6 +28,8 @@ export function parseRange(header: string | undefined, length: number): Range | 
     : null;
 }
 
+const HTTP_WRITE_SLICE_BYTES = 64 * 1024;
+
 export class TorrentSession {
   readonly abort = new AbortController();
   private readonly windows = new Map<string, { start: number; end: number }>();
@@ -88,6 +90,8 @@ export class TorrentSession {
       last,
       start + Math.max(0, Math.ceil(bytes / this.torrent.pieceLength) - 1),
     );
+    const previous = this.windows.get(id);
+    if (previous?.start === start && previous.end === end) return start;
     this.windows.set(id, { start, end });
     this.reselect();
 
@@ -100,11 +104,12 @@ export class TorrentSession {
     for (const window of this.windows.values()) this.torrent.select(window.start, window.end, 10);
   }
   private release(id: string) {
-    this.windows.delete(id);
+    if (!this.windows.delete(id)) return;
     this.reselect();
   }
   private async piece(index: number, signal: AbortSignal) {
     const end = Date.now() + this.limits.stalledTimeoutMs;
+    let prioritized = false;
 
     while (!this.cache.has(index)) {
       signal.throwIfAborted();
@@ -118,9 +123,12 @@ export class TorrentSession {
           504,
         );
       this.waiting = true;
-      // Bound selection to our active windows; never select a whole file.
-      this.reselect();
-      this.torrent.critical(index, index);
+      // Mark the missing piece critical once per wait instead of churning all peer selections every 100 ms.
+      if (!prioritized) {
+        this.torrent.critical(index, index);
+        prioritized = true;
+      }
+
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(done, 100);
         const onDownload = () => {
@@ -246,8 +254,15 @@ export class TorrentSession {
         const offset = (this.file.offset + position) % this.torrent.pieceLength;
         const length = Math.min(data.length - offset, range.end - position + 1);
         if (length <= 0) throw new Error("Chunk inválido");
-        if (!res.write(data.subarray(offset, offset + length)))
-          await once(res, "drain", { signal: controller.signal });
+
+        for (let written = 0; written < length; written += HTTP_WRITE_SLICE_BYTES) {
+          controller.signal.throwIfAborted();
+
+          const sliceEnd = Math.min(length, written + HTTP_WRITE_SLICE_BYTES);
+          if (!res.write(data.subarray(offset + written, offset + sliceEnd)))
+            await once(res, "drain", { signal: controller.signal });
+        }
+
         position += length;
       }
 

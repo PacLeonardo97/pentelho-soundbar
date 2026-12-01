@@ -27,6 +27,7 @@ import {
 } from "../providers/youtube-video-provider.js";
 import { publicVideo, type VideoRepository } from "../repositories/video-repository.js";
 import type { TorrentVideoProvider } from "../torrent/provider.js";
+import type { PipelineLogger } from "./video-pipeline-metrics.js";
 import { VideoRtpContinuity } from "./video-rtp-continuity.js";
 import { VideoRtpSource } from "./video-rtp-source.js";
 
@@ -93,6 +94,7 @@ export class VideoStreamService {
     private readonly youtube = new YouTubeVideoProvider(),
     private readonly torrent?: TorrentVideoProvider,
     private readonly prefetch?: MediaPrefetchService,
+    private readonly logger?: PipelineLogger,
   ) {}
   private state(state: VideoPlaybackStatus["state"]) {
     this.status.state = state;
@@ -468,6 +470,7 @@ export class VideoStreamService {
             .catch((error) => this.failure(error));
         }
       },
+      this.logger,
     );
     this.source = source;
     source.hasAudio = this.media.hasAudio;

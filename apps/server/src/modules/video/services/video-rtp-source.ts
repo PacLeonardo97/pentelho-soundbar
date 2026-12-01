@@ -10,6 +10,11 @@ import { videoConfig as config } from "../../../config/video.js";
 import { AudioFrameClock } from "../../audio/audio-clock.js";
 import { applyPcmVolume } from "../../audio/pcm-volume.js";
 import type { VideoMediaSource } from "../providers/youtube-video-provider.js";
+import { type PipelineLogger, VideoPipelineMetrics } from "./video-pipeline-metrics.js";
+
+const PCM_FRAME_BYTES = 3840; // 20 ms @ 48 kHz stereo s16le
+const AUDIO_CATCHUP_WATERMARK_BYTES = PCM_FRAME_BYTES * 10; // 200 ms
+const UDP_RECV_BUFFER_BYTES = 4 * 1024 * 1024;
 
 export class VideoRtpSource {
   private child?: ChildProcess;
@@ -17,20 +22,35 @@ export class VideoRtpSource {
   private cancelled = false;
   private volume = 100;
   private readonly clock = new AudioFrameClock();
+  readonly metrics: VideoPipelineMetrics;
   constructor(
     private readonly send: (kind: "audio" | "video", packet: Buffer) => void,
     private readonly ended: (error?: Error) => void,
-  ) {}
+    logger?: PipelineLogger,
+  ) {
+    this.metrics = new VideoPipelineMetrics(logger);
+  }
   private async listen(kind: "audio" | "video") {
     const socket = createSocket("udp4");
     this.sockets.push(socket);
     socket.on("message", (packet) => {
-      if (!this.cancelled && !this.paused) this.send(kind, packet);
+      if (!this.cancelled && !this.paused) {
+        this.metrics.recordPacket(kind, packet);
+        this.send(kind, packet);
+      }
     });
     await new Promise<void>((resolve, reject) => {
       socket.once("error", reject);
       socket.once("close", () => reject(new Error("Transmissão cancelada")));
-      socket.bind(0, "127.0.0.1", resolve);
+      socket.bind(0, "127.0.0.1", () => {
+        try {
+          socket.setRecvBufferSize(UDP_RECV_BUFFER_BYTES);
+        } catch {
+          // OS may cap SO_RCVBUF below 4 MB; keep kernel maximum.
+        }
+
+        resolve();
+      });
     });
 
     return socket.address().port;
@@ -43,6 +63,7 @@ export class VideoRtpSource {
     const position = options.position ?? 0;
     const quality = config.quality;
     const media = options.media;
+    const useSilentAudio = !media?.audioPath && !this.hasAudio;
     const input = (target: string) => [
       "-re",
       "-protocol_whitelist",
@@ -68,6 +89,8 @@ export class VideoRtpSource {
     const video = await this.listen("video");
     if (this.cancelled) return;
 
+    const audioMap = media?.audioPath ? "1:a:0" : useSilentAudio ? "1:a:0" : "0:a:0";
+    const maxrateKbps = Math.round(quality.bitrateKbps * 1.25);
     const args = [
       "-hide_banner",
       "-loglevel",
@@ -75,11 +98,9 @@ export class VideoRtpSource {
       "-nostdin",
       ...input(path),
       ...(media?.audioPath ? input(media.audioPath) : []),
-      "-re",
-      "-f",
-      "lavfi",
-      "-i",
-      "anullsrc=channel_layout=stereo:sample_rate=48000",
+      ...(useSilentAudio
+        ? ["-re", "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+        : []),
       "-map",
       "0:v:0",
       "-an",
@@ -95,7 +116,17 @@ export class VideoRtpSource {
       "8",
       "-threads",
       "2",
+      "-lag-in-frames",
+      "0",
+      "-auto-alt-ref",
+      "0",
+      "-error-resilient",
+      "1",
       "-b:v",
+      `${quality.bitrateKbps}k`,
+      "-maxrate",
+      `${maxrateKbps}k`,
+      "-bufsize",
       `${quality.bitrateKbps}k`,
       "-g",
       String(quality.fps),
@@ -105,7 +136,7 @@ export class VideoRtpSource {
       "rtp",
       `rtp://127.0.0.1:${video}?pkt_size=1200`,
       "-map",
-      "1:a:0",
+      audioMap,
       "-vn",
       "-t",
       String(duration - position),
@@ -119,8 +150,7 @@ export class VideoRtpSource {
       "s16le",
       "pipe:1",
     ];
-    // Pick the original soundtrack when present; the caller probes it before starting.
-    args[args.indexOf("1:a:0")] = media?.audioPath ? "1:a:0" : this.hasAudio ? "0:a:0" : "1:a:0";
+    this.metrics.start();
     this.child = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
 
     if (this.paused) this.child.kill("SIGSTOP");
@@ -137,9 +167,11 @@ export class VideoRtpSource {
       stderr = (stderr + chunk.toString()).slice(-2000);
     });
     this.child.once("error", (error) => {
+      this.metrics.stop();
       if (!this.cancelled) this.ended(error);
     });
     this.child.once("close", (code) => {
+      this.metrics.stop();
       void audioResult.then((audioError) => {
         if (this.cancelled) return;
         this.ended(
@@ -156,38 +188,116 @@ export class VideoRtpSource {
     const encoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
     encoder.encoderCTL(4002, config.quality.audioBitrateKbps * 1000);
 
-    let buffer = Buffer.alloc(0);
+    const chunks: Buffer[] = [];
+    let headOffset = 0;
+    let queuedBytes = 0;
+    let streamEnded = false;
+    let streamError: Error | undefined;
+    let wake: (() => void) | undefined;
+
+    const notify = () => {
+      const fn = wake;
+      wake = undefined;
+      fn?.();
+    };
+
+    const readFrame = (dest: Buffer) => {
+      let written = 0;
+
+      while (written < PCM_FRAME_BYTES) {
+        const head = chunks[0]!;
+        const available = head.length - headOffset;
+        const take = Math.min(PCM_FRAME_BYTES - written, available);
+        head.copy(dest, written, headOffset, headOffset + take);
+        written += take;
+        headOffset += take;
+        queuedBytes -= take;
+        if (headOffset >= head.length) {
+          chunks.shift();
+          headOffset = 0;
+        }
+      }
+    };
+
+    const pcmFrame = Buffer.allocUnsafe(PCM_FRAME_BYTES);
     let sequence = randomInt(65536);
     let timestamp = randomInt(0x100000000);
     const ssrc = randomInt(0x100000000);
+
+    const stdout = child.stdout;
+    if (!stdout) {
+      encoder.delete();
+      throw new Error("Saída PCM indisponível");
+    }
+
+    // Drain stdout continuously so OS pipe:1 backpressure can never stall FFmpeg's video muxer.
+    const onData = (chunk: Buffer) => {
+      if (this.cancelled) return;
+      chunks.push(chunk);
+      queuedBytes += chunk.length;
+      this.metrics.recordAudioQueue(queuedBytes);
+      if (queuedBytes >= PCM_FRAME_BYTES) notify();
+    };
+
+    const onEnd = () => {
+      streamEnded = true;
+      notify();
+    };
+
+    const onError = (error: Error) => {
+      streamError = error;
+      streamEnded = true;
+      notify();
+    };
+
+    stdout.on("data", onData);
+    stdout.once("end", onEnd);
+    stdout.once("close", onEnd);
+    stdout.once("error", onError);
+
     try {
-      if (!child.stdout) throw new Error("Saída PCM indisponível");
+      while (!this.cancelled) {
+        if (queuedBytes < PCM_FRAME_BYTES) {
+          if (streamEnded) {
+            if (streamError) throw streamError;
 
-      for await (const chunk of child.stdout) {
-        buffer = Buffer.concat([buffer, chunk as Buffer]);
+            return;
+          }
 
-        while (buffer.length >= 3840 && !this.cancelled) {
-          while (this.paused && !this.cancelled) await delay(20);
-          if (this.cancelled) return;
-          await this.clock.wait();
-          if (this.cancelled) return;
-          if (this.paused) continue;
-
-          const pcm = buffer.subarray(0, 3840);
-          buffer = buffer.subarray(3840);
-
-          const payload = encoder.encode(applyPcmVolume(pcm, this.volume), 960);
-          const header = Buffer.alloc(12);
-          header[0] = 0x80;
-          header[1] = 111;
-          header.writeUInt16BE(sequence++ & 0xffff, 2);
-          header.writeUInt32BE(timestamp, 4);
-          header.writeUInt32BE(ssrc, 8);
-          timestamp = (timestamp + 960) >>> 0;
-          this.send("audio", Buffer.concat([header, payload]));
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          continue;
         }
+
+        while (this.paused && !this.cancelled) await delay(20);
+        if (this.cancelled) return;
+
+        // If FFmpeg produced a burst ahead of the audio clock, catch up without stalling pipe:1.
+        if (queuedBytes <= AUDIO_CATCHUP_WATERMARK_BYTES) await this.clock.wait();
+        else this.clock.reset();
+        if (this.cancelled) return;
+        if (this.paused) continue;
+
+        readFrame(pcmFrame);
+
+        const payload = encoder.encode(applyPcmVolume(pcmFrame, this.volume), 960);
+        const packet = Buffer.allocUnsafe(12 + payload.length);
+        packet[0] = 0x80;
+        packet[1] = 111;
+        packet.writeUInt16BE(sequence++ & 0xffff, 2);
+        packet.writeUInt32BE(timestamp, 4);
+        packet.writeUInt32BE(ssrc, 8);
+        payload.copy(packet, 12);
+        timestamp = (timestamp + 960) >>> 0;
+        this.metrics.recordPacket("audio", packet);
+        this.send("audio", packet);
       }
     } finally {
+      stdout.removeListener("data", onData);
+      stdout.removeListener("end", onEnd);
+      stdout.removeListener("close", onEnd);
+      stdout.removeListener("error", onError);
       encoder.delete();
     }
   }
@@ -209,6 +319,7 @@ export class VideoRtpSource {
   close() {
     if (this.cancelled) return;
     this.cancelled = true;
+    this.metrics.stop();
     this.resume();
     this.child?.kill("SIGKILL");
     this.child?.stdout?.destroy();

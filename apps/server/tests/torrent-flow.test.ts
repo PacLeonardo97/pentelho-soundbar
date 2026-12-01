@@ -213,3 +213,47 @@ void test("probe phase keeps piece selection tight before duration is known", as
     await session.close();
   }
 });
+
+void test("waiting for a missing piece does not churn peer selections every 100 ms", async () => {
+  const cache = new BoundedChunkStore(4, { length: 16, limitBytes: 16 });
+  let deselectCalls = 0;
+  let criticalCalls = 0;
+  const torrent = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    pieceLength: 4,
+    pieces: Array(4).fill(null),
+    store: cache,
+    numPeers: 2,
+    downloadSpeed: 0,
+    received: 0,
+    deselect: () => {
+      deselectCalls++;
+    },
+    select: () => {},
+    critical: () => {
+      criticalCalls++;
+    },
+  }) as unknown as Torrent;
+  const client = { destroy: (callback: () => void) => callback() } as unknown as Client;
+  const file = { offset: 0, length: 16 } as TorrentFile;
+  const session = await new TorrentSession(client, torrent, cache, file, {
+    windowBytes: 8,
+    initialSeconds: 1,
+    aheadSeconds: 2,
+    stalledTimeoutMs: 1000,
+  }).listen();
+  try {
+    const req = fetch(session.url, { headers: { Range: "bytes=0-3" } });
+    await delay(260);
+    // Piece 0 was selected once on request start and marked critical once (not re-selected every 100 ms).
+    assert.equal(deselectCalls, 1);
+    assert.equal(criticalCalls, 1);
+    cache.put(0, Buffer.alloc(4, 7), () => torrent.emit("download", 4));
+
+    const res = await req;
+    assert.equal(res.status, 206);
+    assert.equal((await res.arrayBuffer()).byteLength, 4);
+  } finally {
+    await session.close();
+  }
+});

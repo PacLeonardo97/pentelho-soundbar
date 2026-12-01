@@ -43,3 +43,19 @@ void test("retoma o ritmo normal após atraso na fonte ou pausa", async () => {
   await clock.wait();
   assert.deepEqual(waits, [20, 20]);
 });
+
+void test("não acumula drift quando o timer do SO atrasa em cada quadro de 20 ms", async () => {
+  let now = 1_000;
+  const clock = new AudioFrameClock(
+    () => now,
+    async (ms) => {
+      // Simula timer coalescing / atraso típico de +1.2 ms por wake-up
+      now += ms + 1.2;
+    },
+  );
+  await clock.wait();
+
+  for (let i = 0; i < 500; i++) await clock.wait();
+  // 500 quadros * 20 ms = 10_000 ms; sem ancoragem na grade, o drift acumulado seria +600 ms.
+  assert.ok(Math.abs(now - 11_000) < 5, `Drift acumulado excessivo: ${now - 11_000} ms`);
+});
