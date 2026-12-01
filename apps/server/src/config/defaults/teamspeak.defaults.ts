@@ -1,6 +1,9 @@
 import { AUTO_CHANNEL_POLL_INTERVAL_SECONDS } from "../constants/teamspeak.constants.js";
 
-export const teamspeakDefaults = { botName: "Soundboard Bot", channel: "" };
+export const teamspeakDefaults = {
+  botName: "Soundboard Bot Leonardo",
+  channel: "",
+};
 export const autoChannelDefaults = {
   enabled: true,
   idleTimeoutSeconds: 300,

@@ -157,3 +157,59 @@ void test("missing pieces time out with clear peer diagnostics", async () => {
     await session.close();
   }
 });
+
+void test("probe phase keeps piece selection tight before duration is known", async () => {
+  const pieceLength = 1024 * 1024; // 1 MB pieces
+  const cache = new BoundedChunkStore(pieceLength, {
+    length: 64 * pieceLength,
+    limitBytes: 64 * pieceLength,
+  });
+  await new Promise<void>((resolve) => cache.put(0, Buffer.alloc(pieceLength, 1), () => resolve()));
+
+  const selections: number[][] = [];
+  const torrent = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    pieceLength,
+    pieces: Array(64).fill(null),
+    store: cache,
+    numPeers: 4,
+    downloadSpeed: 0,
+    received: pieceLength,
+    deselect: () => {},
+    select: (start: number, end: number) => selections.push([start, end]),
+    critical: () => {},
+  }) as unknown as Torrent;
+  const client = { destroy: (callback: () => void) => callback() } as unknown as Client;
+  const file = { offset: 0, length: 64 * pieceLength } as TorrentFile;
+  const session = await new TorrentSession(client, torrent, cache, file, {
+    windowBytes: 64 * pieceLength,
+    initialSeconds: 20,
+    aheadSeconds: 90,
+    stalledTimeoutMs: 500,
+  }).listen();
+  try {
+    // Before duration is set (probe phase), reading bytes 0..1023 must NOT select all 64 pieces.
+    const probeRes = await fetch(session.url, { headers: { Range: "bytes=0-1023" } });
+    assert.equal(probeRes.status, 206);
+    await probeRes.arrayBuffer();
+    assert.ok(selections.length > 0);
+    assert.ok(
+      selections.every(([start, end]) => end! - start! + 1 <= 2),
+      "Probe phase must focus peers on <= 2 pieces instead of the full 64 MB window",
+    );
+
+    // After duration is set, playback window expands for smooth streaming.
+    selections.length = 0;
+    session.setDuration(120);
+
+    const playRes = await fetch(session.url, { headers: { Range: "bytes=0-1023" } });
+    assert.equal(playRes.status, 206);
+    await playRes.arrayBuffer();
+    assert.ok(
+      selections.some(([start, end]) => end! - start! + 1 > 2),
+      "Playback phase must use the wider read-ahead window",
+    );
+  } finally {
+    await session.close();
+  }
+});

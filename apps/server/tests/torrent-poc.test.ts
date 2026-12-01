@@ -383,7 +383,51 @@ void test(
       assert.ok(sought.audioPackets >= 3, "Seek playback must produce Opus RTP audio packets");
       assert.ok(opened.session.cache.peakBytes <= 256 * 1024);
 
-      // 6. Teardown cleans up temporary session directory completely.
+      // 6. Record in history, close first session, then replay from history entry.
+      const historyId = collections.start(opened.video, { requestedBy: "admin", source: "web" });
+      collections.finish(historyId, "stopped");
+      await provider.close();
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- Backend-owned temp root checked for clean teardown.
+      assert.equal(readdirSync(TORRENT_LIMITS.root).length, 0);
+
+      const historyEntry = collections.history(new PaginationHandler({})).data[0];
+      assert.equal(historyEntry?.video.provider, "torrent");
+      assert.equal(historyEntry?.video.id, item.id);
+
+      const resolvedFromHistory = provider.get(historyEntry!.video.id);
+      assert.equal(resolvedFromHistory.id, item.id);
+
+      const replayed = await provider.open(resolvedFromHistory.id, abort.signal);
+      assert.ok(replayed.video.duration > 3);
+
+      const replayPackets = await (async () => {
+        let videoPackets = 0;
+        const rtp = new VideoRtpSource(
+          (kind) => {
+            if (kind === "video") videoPackets++;
+          },
+          () => {},
+        );
+        try {
+          await rtp.start(replayed.source.path, replayed.video.duration, {
+            media: replayed.source,
+            position: 0,
+            volume: 50,
+          });
+
+          const deadline = Date.now() + 8000;
+
+          while (videoPackets < 3 && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 50));
+
+          return videoPackets;
+        } finally {
+          rtp.close();
+        }
+      })();
+      assert.ok(replayPackets >= 3, "Replaying torrent from history must stream VP8 RTP packets");
+
+      // 7. Final teardown cleans up temporary session directory completely.
       await provider.close();
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- Backend-owned temp root checked for clean teardown.
       assert.equal(readdirSync(TORRENT_LIMITS.root).length, 0);

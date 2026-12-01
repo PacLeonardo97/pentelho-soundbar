@@ -229,12 +229,18 @@ export class TorrentSession {
       while (position <= range.end) {
         controller.signal.throwIfAborted();
 
+        // During initial probing (before duration is known), keep the selection tightly focused
+        // on the exact pieces ffprobe is reading so peers do not scatter across the full 64 MB window.
+        const probeWindow = Math.min(
+          this.limits.windowBytes,
+          Math.max(this.torrent.pieceLength * 2, 2 * 1024 ** 2),
+        );
         const bytes = this.duration
           ? Math.min(
               this.limits.windowBytes,
               Math.ceil((this.file.length / this.duration) * this.limits.aheadSeconds),
             )
-          : this.limits.windowBytes;
+          : probeWindow;
         const index = this.updateWindow(id, position, bytes);
         const data = await this.piece(index, controller.signal);
         const offset = (this.file.offset + position) % this.torrent.pieceLength;

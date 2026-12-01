@@ -50,6 +50,7 @@ export class VideoStreamService {
   private firstAudio = false;
   private generation = 0;
   private abort?: AbortController;
+  private stopping?: Promise<VideoPlaybackStatus>;
   private firstTimestamp?: number;
   private progressAt = 0;
   private media?: VideoMediaSource;
@@ -508,7 +509,14 @@ export class VideoStreamService {
     return this.status;
   }
   async stop() {
-    if (this.status.state === "STOPPING") return;
+    if (this.stopping) return this.stopping;
+    this.stopping = this.performStop().finally(() => {
+      this.stopping = undefined;
+    });
+
+    return this.stopping;
+  }
+  private async performStop() {
     this.generation++;
     this.sourceGeneration++;
     this.abort?.abort();

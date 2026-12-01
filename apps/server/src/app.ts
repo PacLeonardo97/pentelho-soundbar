@@ -118,7 +118,20 @@ export async function createApp() {
       req.log.error(error);
 
       const failure = error as Error & { code?: string; statusCode?: number };
-      const filesystemError = failure.code?.startsWith("E") ?? false;
+      const fsCodes = new Set([
+        "ENOENT",
+        "EACCES",
+        "EPERM",
+        "ENOSPC",
+        "EISDIR",
+        "ENOTDIR",
+        "EIO",
+        "EROFS",
+        "EXDEV",
+        "EMFILE",
+        "ENFILE",
+      ]);
+      const filesystemError = Boolean(failure.code && fsCodes.has(failure.code));
       const status = failure.code === "ENOSPC" ? 507 : failure.statusCode || 500;
       reply.code(status).send({
         error: filesystemError ? "Falha no armazenamento de vídeos" : failure.message,

@@ -17,6 +17,7 @@ export async function runMediaTool(
   binary: "ffmpeg" | "ffprobe",
   args: string[],
   signal?: AbortSignal,
+  timeoutMs = 30_000,
 ) {
   return new Promise<string>((resolve, reject) => {
     const child = spawn(binary, args, {
@@ -29,7 +30,7 @@ export async function runMediaTool(
     const timer = setTimeout(() => {
       expired = true;
       child.kill("SIGKILL");
-    }, 30000);
+    }, timeoutMs);
     child.stdout.on("data", (data: Buffer) => {
       output += data.toString();
       if (output.length > 262144) child.kill("SIGKILL");
@@ -45,7 +46,7 @@ export async function runMediaTool(
         reject(
           Object.assign(
             new Error(expired ? "Timeout ao analisar vídeo" : `Mídia inválida (${binary})`),
-            { statusCode: 400 },
+            { statusCode: expired ? 504 : 400 },
           ),
         );
       else resolve(output);

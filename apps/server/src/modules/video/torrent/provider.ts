@@ -21,6 +21,7 @@ export class TorrentVideoProvider {
   private readonly resolutions = new Map<string, Resolved>();
   private resolving = false;
   private opening = false;
+  private openingPromise?: Promise<void>;
   private active?: Awaited<ReturnType<TorrentEngine["open"]>>;
   constructor(
     private readonly repository: TorrentSourceRepository,
@@ -127,6 +128,11 @@ export class TorrentVideoProvider {
 
     this.opening = true;
 
+    let finishOpening!: () => void;
+    this.openingPromise = new Promise<void>((resolve) => {
+      finishOpening = resolve;
+    });
+
     let session: Awaited<ReturnType<TorrentEngine["open"]>>;
     try {
       session = await this.engine.open(
@@ -135,8 +141,14 @@ export class TorrentVideoProvider {
         { path: row.file_path, sizeBytes: row.file_size },
         signal,
       );
+      if (signal.aborted) {
+        await session.close();
+        signal.throwIfAborted();
+      }
     } finally {
       this.opening = false;
+      finishOpening();
+      this.openingPromise = undefined;
     }
 
     this.active = session;
@@ -171,12 +183,14 @@ export class TorrentVideoProvider {
                 "error",
                 "-protocol_whitelist",
                 "http,tcp",
+                "-rw_timeout",
+                String(TORRENT_LIMITS.stalledTimeoutMs * 1000),
                 "-format_whitelist",
                 "mov,matroska,webm,avi",
                 "-probesize",
-                "5242880",
+                "2097152",
                 "-analyzeduration",
-                "3000000",
+                "2000000",
                 "-show_entries",
                 "format=duration:stream=codec_type,width,height,avg_frame_rate",
                 "-of",
@@ -184,6 +198,7 @@ export class TorrentVideoProvider {
                 session.url,
               ],
               signal,
+              TORRENT_LIMITS.stalledTimeoutMs,
             ),
           ),
         );
@@ -213,16 +228,19 @@ export class TorrentVideoProvider {
         session,
       };
     } catch (error) {
+      signal.removeEventListener("abort", abort);
       this.logger.error(
         { err: error, torrentId: id, infoHash: row.info_hash },
         "torrent open failed",
       );
       await session.close();
-      this.active = undefined;
+      if (this.active === session) this.active = undefined;
       throw error;
     }
   }
   async close() {
+    await this.openingPromise;
+
     const active = this.active;
     this.active = undefined;
     await active?.close();
