@@ -116,14 +116,22 @@ export class TeamSpeak {
       this.status = { connected: true, channelId: String(this.channelId()), error: null };
       this.onChange?.("bot.connected", this.status);
       void setBotAvatar(c, env.host)
-        .then(() => {
-          if (this.client === c) this.onChange?.("bot.avatar.updated", {});
+        .then((result) => {
+          if (this.client === c) this.onChange?.("bot.avatar.updated", result);
         })
         .catch((error: unknown) => {
-          if (this.client === c)
+          if (this.client === c) {
+            const cause =
+              error instanceof Error && error.cause
+                ? error.cause instanceof Error
+                  ? error.cause.message
+                  : String(error.cause)
+                : undefined;
             this.onChange?.("bot.avatar.warning", {
               error: error instanceof Error ? error.message : String(error),
+              ...(cause ? { cause } : {}),
             });
+          }
         });
     } catch (e) {
       await c.disconnect().catch(() => {});
