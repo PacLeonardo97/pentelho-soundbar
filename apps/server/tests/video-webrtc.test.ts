@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { generateIdentity } from "@echosixhiya/teamspeak-client";
 import { parseIdentity } from "@honeybbq/teamspeak/client";
-import { MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
+import { MediaStream, MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
 
 import { VideoRtpSource } from "../src/modules/video/services/video-rtp-source.js";
 
@@ -249,5 +249,151 @@ void test("volume dinâmico muda samples Opus sem reiniciar vídeo nem reabrir a
   } finally {
     source?.close();
     decoder.delete();
+  }
+});
+
+void test("sincronização A/V mantém áudio e vídeo dentro de 40 ms em WebRTC real", async () => {
+  const { default: OpusScript } = await import("opusscript");
+  const { performance } = await import("node:perf_hooks");
+  const dir = mkdtempSync(join(tmpdir(), "soundbot-av-sync-"));
+  const path = join(dir, "sync-ref.mp4");
+  execFileSync("ffmpeg", [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "color=c=black:s=320x180:r=24:d=4,drawbox=x=0:y=0:w=320:h=180:color=white:t=fill:enable='lt(mod(t\\,1)\\,0.05)'",
+    "-f",
+    "lavfi",
+    "-i",
+    "aevalsrc='if(lt(mod(t,1),0.05),0.8*sin(2*PI*1000*t),0)':s=48000:c=stereo:d=4",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-movflags",
+    "+faststart",
+    path,
+  ]);
+
+  const codecs = {
+    audio: [
+      new RTCRtpCodecParameters({
+        mimeType: "audio/opus",
+        clockRate: 48000,
+        channels: 2,
+        payloadType: 111,
+      }),
+    ],
+    video: [
+      new RTCRtpCodecParameters({ mimeType: "video/VP8", clockRate: 90000, payloadType: 96 }),
+    ],
+  };
+  const publisher = new RTCPeerConnection({ iceServers: [], codecs });
+  const viewer = new RTCPeerConnection({ iceServers: [], codecs });
+  const audio = new MediaStreamTrack({ kind: "audio" });
+  const video = new MediaStreamTrack({ kind: "video" });
+  const mediaStream = new MediaStream([audio, video]);
+  publisher.addTransceiver(audio, { direction: "sendonly", streams: [mediaStream] });
+  publisher.addTransceiver(video, { direction: "sendonly", streams: [mediaStream] });
+
+  const decoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
+  const videoFlashes: { atMs: number; mediaMs: number }[] = [];
+  const audioBeeps: { atMs: number; mediaMs: number }[] = [];
+  let firstVTs: number | undefined;
+  let firstATs: number | undefined;
+  let curVTs: number | undefined;
+  let curVBytes = 0;
+  let curVAt = 0;
+  let inFlash = false;
+  let inBeep = false;
+  const start = performance.now();
+
+  viewer.onTrack.subscribe((track) => {
+    track.onReceiveRtp.subscribe((rtp) => {
+      const now = performance.now() - start;
+      if (track.kind === "video") {
+        const ts = rtp.header.timestamp;
+        firstVTs ??= ts;
+        if (curVTs !== ts) {
+          if (curVTs !== undefined) {
+            const mediaMs = (((curVTs - firstVTs) >>> 0) / 90000) * 1000;
+            const isBig = curVBytes > 600;
+            if (isBig && !inFlash) {
+              videoFlashes.push({ atMs: curVAt, mediaMs });
+              inFlash = true;
+            } else if (!isBig) {
+              inFlash = false;
+            }
+          }
+
+          curVTs = ts;
+          curVBytes = rtp.payload.length;
+          curVAt = now;
+        } else {
+          curVBytes += rtp.payload.length;
+        }
+      } else {
+        const ts = rtp.header.timestamp;
+        firstATs ??= ts;
+
+        const mediaMs = (((ts - firstATs) >>> 0) / 48000) * 1000;
+        const pcm = decoder.decode(rtp.payload);
+        let peak = 0;
+
+        for (let i = 0; i < pcm.length; i += 2) peak = Math.max(peak, Math.abs(pcm.readInt16LE(i)));
+
+        const isLoud = peak > 4000;
+        if (isLoud && !inBeep) {
+          audioBeeps.push({ atMs: now, mediaMs });
+          inBeep = true;
+        } else if (!isLoud) {
+          inBeep = false;
+        }
+      }
+    });
+  });
+
+  const source = new VideoRtpSource(
+    (kind, packet) => (kind === "audio" ? audio : video).writeRtp(packet),
+    () => {},
+  );
+  try {
+    await publisher.setLocalDescription(await publisher.createOffer());
+    assert.ok(publisher.localDescription!.sdp.includes("a=msid:"));
+    await viewer.setRemoteDescription(publisher.localDescription!);
+    await viewer.setLocalDescription(await viewer.createAnswer());
+    await publisher.setRemoteDescription(viewer.localDescription!);
+
+    const deadline = Date.now() + 15000;
+
+    while (publisher.connectionState !== "connected" && Date.now() < deadline) await delay(20);
+    await source.start(path, 4);
+    await delay(3500);
+
+    const offsets: number[] = [];
+
+    for (const beep of audioBeeps) {
+      const flash = videoFlashes.find((item) => Math.abs(item.mediaMs - beep.mediaMs) < 150);
+      if (flash) offsets.push(Math.abs(beep.atMs - flash.atMs));
+    }
+
+    assert.ok(
+      offsets.length >= 2,
+      `Esperados >= 2 pares A/V sincronizados, obtido ${offsets.length}`,
+    );
+
+    const maxOffset = Math.max(...offsets);
+    assert.ok(maxOffset < 40, `Desvio A/V acima de 40 ms: ${maxOffset.toFixed(1)} ms`);
+  } finally {
+    source.close();
+    decoder.delete();
+    await Promise.all([publisher.close(), viewer.close()]);
   }
 });

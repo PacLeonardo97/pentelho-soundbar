@@ -7,7 +7,7 @@ import type {
   VideoPlaybackStatus,
   VideoProvider,
 } from "@soundbot/shared";
-import { MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
+import { MediaStream, MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
 import { z } from "zod";
 
 import { videoConfig as config } from "../../../config/video.js";
@@ -386,9 +386,10 @@ export class VideoStreamService {
       video: new MediaStreamTrack({ kind: "video" }),
       connected: false,
     };
+    const mediaStream = new MediaStream([peer.audio, peer.video]);
     this.peers.add(peer);
-    pc.addTransceiver(peer.audio, { direction: "sendonly" });
-    pc.addTransceiver(peer.video, { direction: "sendonly" });
+    pc.addTransceiver(peer.audio, { direction: "sendonly", streams: [mediaStream] });
+    pc.addTransceiver(peer.video, { direction: "sendonly", streams: [mediaStream] });
     try {
       await pc.setLocalDescription(await pc.createOffer());
 

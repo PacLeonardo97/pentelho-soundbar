@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { createSocket, type Socket } from "node:dgram";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 
 import OpusScript from "opusscript";
@@ -13,7 +14,8 @@ import type { VideoMediaSource } from "../providers/youtube-video-provider.js";
 import { type PipelineLogger, VideoPipelineMetrics } from "./video-pipeline-metrics.js";
 
 const PCM_FRAME_BYTES = 3840; // 20 ms @ 48 kHz stereo s16le
-const AUDIO_CATCHUP_WATERMARK_BYTES = PCM_FRAME_BYTES * 10; // 200 ms
+const AUDIO_FRAME_MS = 20;
+const AUDIO_LEAD_LIMIT_MS = 20;
 const UDP_RECV_BUFFER_BYTES = 4 * 1024 * 1024;
 
 export class VideoRtpSource {
@@ -22,6 +24,11 @@ export class VideoRtpSource {
   private cancelled = false;
   private volume = 100;
   private readonly clock = new AudioFrameClock();
+  private firstVideoRtpTs?: number;
+  private lastVideoRtpTs?: number;
+  private latestVideoMediaMs = 0;
+  private latestVideoWallMs?: number;
+  private wakeAudio?: () => void;
   readonly metrics: VideoPipelineMetrics;
   constructor(
     private readonly send: (kind: "audio" | "video", packet: Buffer) => void,
@@ -30,11 +37,27 @@ export class VideoRtpSource {
   ) {
     this.metrics = new VideoPipelineMetrics(logger);
   }
+  private notifyAudio() {
+    const fn = this.wakeAudio;
+    this.wakeAudio = undefined;
+    fn?.();
+  }
   private async listen(kind: "audio" | "video") {
     const socket = createSocket("udp4");
     this.sockets.push(socket);
     socket.on("message", (packet) => {
       if (!this.cancelled && !this.paused) {
+        if (kind === "video" && packet.length >= 12) {
+          const ts = packet.readUInt32BE(4);
+          if (this.lastVideoRtpTs !== ts) {
+            this.firstVideoRtpTs ??= ts;
+            this.lastVideoRtpTs = ts;
+            this.latestVideoMediaMs = (((ts - this.firstVideoRtpTs) >>> 0) / 90000) * 1000;
+            this.latestVideoWallMs = performance.now();
+            this.notifyAudio();
+          }
+        }
+
         this.metrics.recordPacket(kind, packet);
         this.send(kind, packet);
       }
@@ -140,6 +163,7 @@ export class VideoRtpSource {
       "-vn",
       "-t",
       String(duration - position),
+      ...(useSilentAudio ? [] : ["-af", "aresample=async=1:first_pts=0"]),
       "-ac",
       "2",
       "-ar",
@@ -193,13 +217,19 @@ export class VideoRtpSource {
     let queuedBytes = 0;
     let streamEnded = false;
     let streamError: Error | undefined;
-    let wake: (() => void) | undefined;
 
-    const notify = () => {
-      const fn = wake;
-      wake = undefined;
-      fn?.();
-    };
+    const waitForSignal = (timeoutMs?: number) =>
+      new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = () => {
+          if (timer) clearTimeout(timer);
+          if (this.wakeAudio === done) this.wakeAudio = undefined;
+          resolve();
+        };
+
+        this.wakeAudio = done;
+        if (timeoutMs !== undefined) timer = setTimeout(done, timeoutMs);
+      });
 
     const readFrame = (dest: Buffer) => {
       let written = 0;
@@ -220,6 +250,7 @@ export class VideoRtpSource {
     };
 
     const pcmFrame = Buffer.allocUnsafe(PCM_FRAME_BYTES);
+    let audioFrameIndex = 0;
     let sequence = randomInt(65536);
     let timestamp = randomInt(0x100000000);
     const ssrc = randomInt(0x100000000);
@@ -236,18 +267,18 @@ export class VideoRtpSource {
       chunks.push(chunk);
       queuedBytes += chunk.length;
       this.metrics.recordAudioQueue(queuedBytes);
-      if (queuedBytes >= PCM_FRAME_BYTES) notify();
+      if (queuedBytes >= PCM_FRAME_BYTES) this.notifyAudio();
     };
 
     const onEnd = () => {
       streamEnded = true;
-      notify();
+      this.notifyAudio();
     };
 
     const onError = (error: Error) => {
       streamError = error;
       streamEnded = true;
-      notify();
+      this.notifyAudio();
     };
 
     stdout.on("data", onData);
@@ -264,22 +295,43 @@ export class VideoRtpSource {
             return;
           }
 
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
+          await waitForSignal();
           continue;
         }
 
         while (this.paused && !this.cancelled) await delay(20);
         if (this.cancelled) return;
 
-        // If FFmpeg produced a burst ahead of the audio clock, catch up without stalling pipe:1.
-        if (queuedBytes <= AUDIO_CATCHUP_WATERMARK_BYTES) await this.clock.wait();
-        else this.clock.reset();
+        const audioMediaMs = audioFrameIndex * AUDIO_FRAME_MS;
+
+        if (!streamEnded) {
+          // Wait for the first video frame so both RTP streams start on the same monotonic reference.
+          if (this.latestVideoWallMs === undefined) {
+            await waitForSignal(AUDIO_FRAME_MS);
+            continue;
+          }
+
+          // Never let audio run ahead of the live video RTP clock (startup pre-roll or torrent buffering).
+          if (audioMediaMs > this.latestVideoMediaMs + AUDIO_LEAD_LIMIT_MS) {
+            await waitForSignal(AUDIO_FRAME_MS);
+            continue;
+          }
+
+          const targetWallMs = this.latestVideoWallMs + (audioMediaMs - this.latestVideoMediaMs);
+          const remainingMs = targetWallMs - performance.now();
+          if (remainingMs > 1) {
+            await waitForSignal(Math.min(remainingMs, AUDIO_FRAME_MS));
+            continue;
+          }
+        } else {
+          await this.clock.wait();
+        }
+
         if (this.cancelled) return;
         if (this.paused) continue;
 
         readFrame(pcmFrame);
+        audioFrameIndex++;
 
         const payload = encoder.encode(applyPcmVolume(pcmFrame, this.volume), 960);
         const packet = Buffer.allocUnsafe(12 + payload.length);
@@ -294,6 +346,7 @@ export class VideoRtpSource {
         this.send("audio", packet);
       }
     } finally {
+      this.wakeAudio = undefined;
       stdout.removeListener("data", onData);
       stdout.removeListener("end", onEnd);
       stdout.removeListener("close", onEnd);
@@ -319,6 +372,7 @@ export class VideoRtpSource {
   close() {
     if (this.cancelled) return;
     this.cancelled = true;
+    this.notifyAudio();
     this.metrics.stop();
     this.resume();
     this.child?.kill("SIGKILL");
