@@ -91,7 +91,13 @@ export function useVideoQueue() {
   return { ...useVideoActions(), queue: queue.data ?? [] };
 }
 
-const metadata = (value: VideoStatus) => ({ ...value, position: 0, volume: 0, receivedAt: 0 });
+const metadata = (value: VideoStatus) => ({
+  ...value,
+  position: 0,
+  volume: 0,
+  receivedAt: 0,
+  torrent: undefined,
+});
 export function useVideoStatus() {
   const status = useQuery({
     queryKey: ["/videos/player"],

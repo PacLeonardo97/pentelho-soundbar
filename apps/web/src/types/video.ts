@@ -1,8 +1,11 @@
-export type VideoProvider = "local" | "youtube";
+import type { TorrentMetrics } from "@soundbot/shared";
+export type VideoProvider = "local" | "youtube" | "torrent";
+export type VideoSearchProvider = Exclude<VideoProvider, "torrent">;
 export type VideoState =
   "idle" | "resolving" | "buffering" | "connecting" | "playing" | "paused" | "stopping" | "error";
 
 export interface VideoItem {
+  torrent?: { infoHash: string; fileIndex: number; fileName: string };
   id: string;
   provider: VideoProvider;
   title: string;
@@ -22,6 +25,7 @@ export interface VideoItem {
 
 export interface VideoStatus {
   receivedAt?: number;
+  torrent?: TorrentMetrics;
   state: VideoState;
   currentVideo: VideoItem | null;
   position: number;
@@ -64,10 +68,11 @@ export interface VideoList<T> {
 }
 
 export type VideoRequest =
-  { provider: "local"; videoId: string } | { provider: "youtube"; sourceUrl: string };
+  { provider: "local" | "torrent"; videoId: string } | { provider: "youtube"; sourceUrl: string };
 
 export function videoRequest(video: VideoItem): VideoRequest {
-  if (video.provider === "local") return { provider: "local", videoId: video.id };
+  if (video.provider === "local" || video.provider === "torrent")
+    return { provider: video.provider, videoId: video.id };
   if (!video.sourceUrl) throw new Error("O vídeo não possui URL de origem.");
 
   return { provider: "youtube", sourceUrl: video.sourceUrl };
@@ -111,5 +116,5 @@ export function videoResolution(video: Pick<VideoItem, "width" | "height">) {
 }
 
 export function videoProvider(provider: VideoProvider) {
-  return provider === "local" ? "Local" : "YouTube";
+  return provider === "local" ? "Local" : provider === "torrent" ? "Torrent" : "YouTube";
 }

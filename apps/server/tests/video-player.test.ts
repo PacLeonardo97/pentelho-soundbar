@@ -257,3 +257,23 @@ void test("sound history starts when requested and preserves its timestamp and c
     db.close();
   }
 });
+
+void test("an unavailable queued provider records failure and advances to the next video", async () => {
+  const f = fixture();
+  try {
+    f.collections.add(
+      { ...publicVideo(f.videos[0]!), id: randomUUID(), provider: "torrent" },
+      { requestedBy: "admin", source: "web" },
+    );
+    f.collections.add(publicVideo(f.videos[1]!), { requestedBy: "admin", source: "web" });
+    await f.player.next();
+    assert.equal(f.player.status.currentVideo?.title, "Second");
+    assert.equal(f.collections.entries().length, 0);
+    assert.equal(
+      new HistoryRepository(f.db).list(20, 0).some((row) => row.status === "error"),
+      true,
+    );
+  } finally {
+    f.db.close();
+  }
+});

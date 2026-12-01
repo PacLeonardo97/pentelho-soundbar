@@ -6,7 +6,7 @@ import { z } from "zod";
 import { useAppForm } from "../../forms/form";
 import { isYouTubeUrl } from "../../lib/video-validation";
 import { useFeatureUI } from "../../state/feature-ui";
-import type { VideoProvider } from "../../types/video";
+import type { VideoSearchProvider } from "../../types/video";
 import { useVideoActions } from "./actions";
 import { useVideoResults } from "./queries";
 export function useVideoSearch() {
@@ -16,7 +16,7 @@ export function useVideoSearch() {
   const form = useAppForm({
     defaultValues: {
       query: params.get("q") ?? "",
-      provider: (params.get("provider") === "youtube" ? "youtube" : "local") as VideoProvider,
+      provider: (params.get("provider") === "youtube" ? "youtube" : "local") as VideoSearchProvider,
     },
     validators: {
       onSubmit: z.object({

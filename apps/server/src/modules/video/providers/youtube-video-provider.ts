@@ -7,6 +7,7 @@ export type VideoMediaSource = {
   path: string;
   audioPath?: string;
   remote: boolean;
+  internal?: boolean;
   hasAudio: boolean;
 };
 

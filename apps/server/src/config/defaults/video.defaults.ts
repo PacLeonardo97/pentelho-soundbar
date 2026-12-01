@@ -6,6 +6,7 @@ export interface StreamingQuality {
   audioBitrateKbps: number;
 }
 export const videoSettingsDefaults = {
+  torrentEnabled: true,
   videoEnabled: true,
   videoLocalEnabled: true,
   videoYoutubeEnabled: true,

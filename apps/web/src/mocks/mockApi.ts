@@ -63,6 +63,7 @@ const db = {
     youtubeMusicEnabled: true,
     spotifyEnabled: false,
     spotifyMarket: "BR",
+    torrentEnabled: false,
     videoEnabled: false,
     videoLocalEnabled: true,
     videoYoutubeEnabled: true,

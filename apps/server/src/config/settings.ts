@@ -30,6 +30,7 @@ export const settingsSchema = z
     youtubeMusicEnabled: z.boolean(),
     spotifyEnabled: z.boolean(),
     spotifyMarket: z.string().regex(/^[A-Z]{2}$/),
+    torrentEnabled: z.boolean(),
     videoEnabled: z.boolean(),
     videoLocalEnabled: z.boolean(),
     videoYoutubeEnabled: z.boolean(),

@@ -56,7 +56,10 @@ export function VideoQueue() {
                     {item.video.title}
                   </strong>
                   <small className="text-xs text-slate-400">
-                    {videoProvider(item.video.provider)} · {videoTime(item.video.duration)}
+                    {videoProvider(item.video.provider)} ·{" "}
+                    {item.video.provider === "torrent" && !item.video.duration
+                      ? "Duração indisponível"
+                      : videoTime(item.video.duration)}
                   </small>
                 </div>
                 <Button

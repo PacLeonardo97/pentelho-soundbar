@@ -12,7 +12,8 @@
     "lint:fix": "npm run lint -- --fix",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
-    "test": "node --import tsx --test tests/*.test.mjs"
+    "test": "node --import tsx --test tests/*.test.mjs",
+    "test:browser": "node tests/run-browser.mjs"
   },
   "dependencies": {
     "@soundbot/shared": "0.1.0",

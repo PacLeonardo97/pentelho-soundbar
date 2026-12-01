@@ -13,6 +13,7 @@ export const legacySettingsKeys = {
   youtubeMusicEnabled: "YOUTUBE_MUSIC_ENABLED",
   spotifyEnabled: "SPOTIFY_ENABLED",
   spotifyMarket: "SPOTIFY_MARKET",
+  torrentEnabled: "TORRENT_ENABLED",
   videoEnabled: "VIDEO_ENABLED",
   videoLocalEnabled: "VIDEO_LOCAL_ENABLED",
   videoYoutubeEnabled: "VIDEO_YOUTUBE_ENABLED",

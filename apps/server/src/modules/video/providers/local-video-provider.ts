@@ -13,9 +13,17 @@ const probeSchema = z.object({
     }),
   ),
 });
-export async function runMediaTool(binary: "ffmpeg" | "ffprobe", args: string[]) {
+export async function runMediaTool(
+  binary: "ffmpeg" | "ffprobe",
+  args: string[],
+  signal?: AbortSignal,
+) {
   return new Promise<string>((resolve, reject) => {
-    const child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(binary, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      signal,
+      killSignal: "SIGKILL",
+    });
     let output = "";
     let expired = false;
     const timer = setTimeout(() => {

@@ -45,10 +45,11 @@ export class VideoRtpSource {
     const input = (target: string) => [
       "-re",
       "-protocol_whitelist",
-      media?.remote ? "https,tls,tcp" : "file,pipe",
+      media?.internal ? "http,tcp" : media?.remote ? "https,tls,tcp" : "file,pipe",
       ...(media?.remote
         ? ["-rw_timeout", String(config.VIDEO_STREAM_TIMEOUT_SECONDS * 1000000)]
         : []),
+      ...(media?.internal ? ["-format_whitelist", "mov,matroska,webm,avi"] : []),
       "-ss",
       String(position),
       "-i",

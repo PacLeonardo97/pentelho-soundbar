@@ -35,10 +35,35 @@ export type PaginationMeta = {
 };
 export type PaginatedResponse<T> = { data: T[]; meta: PaginationMeta };
 
-export type VideoProvider = "local" | "youtube";
+export type VideoProvider = "local" | "youtube" | "torrent";
 export type VideoPlaybackState =
   "IDLE" | "RESOLVING" | "BUFFERING" | "CONNECTING" | "PLAYING" | "PAUSED" | "STOPPING" | "ERROR";
+export interface TorrentFileItem {
+  index: number;
+  name: string;
+  path: string;
+  sizeBytes: number;
+}
+export interface TorrentMetadata {
+  resolutionId: string;
+  infoHash: string;
+  name: string;
+  totalBytes: number;
+  peers: number;
+  files: PaginatedResponse<TorrentFileItem>;
+}
+export interface TorrentMetrics {
+  peers: number;
+  downloadBytesPerSecond: number;
+  receivedBytes: number;
+  bufferBytes: number;
+  bufferSeconds: number | null;
+  temporaryBytes: number;
+  cacheBytes: number;
+  swarm: string;
+}
 export interface VideoItem {
+  torrent?: { infoHash: string; fileIndex: number; fileName: string };
   id: string;
   provider: VideoProvider;
   sourceUrl?: string;
@@ -66,6 +91,7 @@ export interface VideoPlaybackStatus {
   error?: string;
   available: boolean;
   repeat?: "off" | "one" | "all";
+  torrent?: TorrentMetrics;
 }
 
 export type VideoQueueItem = { id: string; video: VideoItem };

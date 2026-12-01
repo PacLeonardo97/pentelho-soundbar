@@ -77,5 +77,16 @@ db.prepare(
   "UPDATE video_history SET status='stopped',error='Reprodução interrompida pela reinicialização' WHERE status='playing'",
 ).run();
 
+if (!db.prepare("SELECT 1 FROM migrations WHERE version=7").get())
+  db.transaction(() => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed repository migration, never derived from user input.
+    const migration = readFileSync(
+      new URL("../../../migrations/007_torrent_sources.sql", import.meta.url),
+      "utf8",
+    );
+    db.exec(migration);
+    db.prepare("INSERT INTO migrations(version) VALUES (7)").run();
+  })();
+
 export const settingsService = new SettingsService(new SettingsRepository(db));
 settingsService.initialize();

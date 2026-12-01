@@ -14,7 +14,8 @@ RUN --mount=type=cache,id=build-apt-cache,target=/var/cache/apt,sharing=locked \
     && apt-get install -y --no-install-recommends \
         python3 \
         make \
-        g++
+        g++ \
+        cmake
 
 WORKDIR /app
 
@@ -37,7 +38,7 @@ RUN --mount=type=cache,id=npm-cache,target=/root/.npm,sharing=locked \
         --no-audit \
         --no-fund \
         --prefer-offline \
-    && npm rebuild better-sqlite3
+    && npm rebuild better-sqlite3 node-datachannel
 
 # Código-fonte
 COPY apps/server apps/server

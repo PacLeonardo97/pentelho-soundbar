@@ -1,0 +1,24 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+export const TORRENT_LIMITS = {
+  root: join(tmpdir(), "soundbot", "torrents"),
+  cacheBytes: 128 * 1024 ** 2,
+  diskBytes: 0,
+  windowBytes: 32 * 1024 ** 2,
+  initialSeconds: 15,
+  aheadSeconds: 60,
+  maxPeers: 40,
+  downloadBytesPerSecond: 8 * 1024 ** 2,
+  uploadBytesPerSecond: 512 * 1024,
+  metadataTimeoutMs: 60_000,
+  stalledTimeoutMs: 120_000,
+  metadataBytes: 4 * 1024 ** 2,
+  maxFiles: 1000,
+  maxPieces: 65536,
+  maxPieceBytes: 4 * 1024 ** 2,
+  metricsIntervalMs: 1000,
+  maxHttpReaders: 3,
+  resolutionTtlMs: 10 * 60_000,
+  maxResolutions: 16,
+} as const;

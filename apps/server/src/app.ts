@@ -125,7 +125,8 @@ export async function createApp() {
       });
     });
     videoStream = await registerVideoModule(videoApp, db, (type, payload) => {
-      if (type !== "video:progress") app.log.info({ type, payload }, "video");
+      if (!["video:progress", "video:torrent"].includes(type))
+        app.log.info({ type, payload }, "video");
       broadcast(type, payload);
       if (
         [

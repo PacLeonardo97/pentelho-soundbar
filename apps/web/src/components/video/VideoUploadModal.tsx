@@ -9,11 +9,13 @@ import { useAppForm } from "../../forms/form";
 import { videoSize } from "../../types/video";
 import { Button, Panel, SectionHeading } from "../ui";
 import { field, labelText } from "../ui-styles";
+import { TorrentForm } from "./TorrentForm";
 
 const acceptedVideoTypes = ".mp4,.mkv,.webm,.mov,.avi";
 
 export function VideoUploadModal({ onClose }: { onClose: () => void }) {
   const model = useVideoUpload();
+  const [tab, setTab] = useState<"file" | "torrent">("file");
   const input = useRef<HTMLInputElement>(null);
   const form = useAppForm({
     defaultValues: { file: null as File | null, title: "", description: "" },
@@ -60,100 +62,141 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
             <X size={18} />
           </Button>
         </SectionHeading>
-        <button
-          type="button"
-          className={`grid w-full cursor-pointer place-items-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
-            dragging
-              ? "border-blue-400 bg-blue-950/30"
-              : "border-slate-600 bg-[#111a29] hover:border-slate-500"
-          }`}
-          onClick={() => input.current?.click()}
-          onDragEnter={(event) => {
-            event.preventDefault();
-            setDragging(true);
-          }}
-          onDragOver={(event) => event.preventDefault()}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDragging(false);
-            select(event.dataTransfer.files[0]);
-          }}
-        >
-          <span className="mb-3 grid size-12 place-items-center rounded-xl bg-blue-600 text-white">
-            <Upload size={23} />
-          </span>
-          <strong className="text-slate-100">Arraste um vídeo ou clique para selecionar</strong>
-          <span className="mt-2 text-sm text-slate-400">MP4, MKV, WebM, MOV ou AVI</span>
-        </button>
-        <input
-          ref={input}
-          className="sr-only"
-          type="file"
-          accept={acceptedVideoTypes}
-          onChange={(event) => select(event.target.files?.[0])}
-        />
-        {file && (
-          <div className="mt-4 flex items-center gap-3 rounded-xl border border-[#2a3547] bg-[#111a29] p-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#253657] text-indigo-300">
-              <FileVideo size={20} />
-            </span>
-            <div className="min-w-0">
-              <strong className="block truncate text-sm text-slate-100">{file.name}</strong>
-              <span className="text-xs text-slate-400">
-                {videoSize(file.size)} · {file.name.split(".").pop()?.toUpperCase()}
-              </span>
-            </div>
-          </div>
-        )}
-        <div className="mt-5 grid gap-4">
-          <label htmlFor="upload-title" className="grid gap-2">
-            <span className={labelText}>Nome do vídeo</span>
-            <form.AppField name="title">
-              {(input) => (
-                <input.TextInput
-                  id="upload-title"
-                  className={field}
-                  placeholder="Nome exibido na biblioteca"
-                />
-              )}
-            </form.AppField>
-          </label>
-          <label htmlFor="upload-description" className="grid gap-2">
-            <span className={labelText}>Descrição opcional</span>
-            <form.AppField name="description">
-              {(input) => (
-                <input.TextArea
-                  id="upload-description"
-                  className={`${field} min-h-24 py-3`}
-                  placeholder="Contexto ou observações sobre o vídeo"
-                />
-              )}
-            </form.AppField>
-          </label>
+        <div className="mb-5 flex gap-2" role="tablist" aria-label="Origem do vídeo">
+          <Button
+            id="video-upload-tab"
+            type="button"
+            role="tab"
+            aria-selected={tab === "file"}
+            aria-controls="video-upload-panel"
+            disabled={model.uploading}
+            variant={tab === "file" ? "primary" : "secondary"}
+            onClick={() => setTab("file")}
+          >
+            Enviar arquivo
+          </Button>
+          <Button
+            id="video-torrent-tab"
+            type="button"
+            role="tab"
+            aria-selected={tab === "torrent"}
+            aria-controls="video-torrent-panel"
+            disabled={model.uploading}
+            variant={tab === "torrent" ? "primary" : "secondary"}
+            onClick={() => setTab("torrent")}
+          >
+            Magnet Link
+          </Button>
         </div>
-        {model.uploading && <UploadProgress />}
-        <div className="mt-6 flex flex-wrap justify-end gap-2">
-          {model.uploading ? (
-            <Button variant="danger" onClick={model.cancelUpload}>
-              Cancelar upload
-            </Button>
-          ) : (
-            <>
-              <Button variant="subtle" onClick={onClose}>
-                Cancelar
-              </Button>
-              <form.Subscribe
-                selector={(state) => Boolean(state.values.file && state.values.title.trim())}
-              >
-                {(valid) => (
-                  <Button disabled={!valid} onClick={() => void form.handleSubmit()}>
-                    <Upload size={16} /> Enviar vídeo
-                  </Button>
-                )}
-              </form.Subscribe>
-            </>
+        <div
+          id="video-upload-panel"
+          role="tabpanel"
+          aria-labelledby="video-upload-tab"
+          hidden={tab !== "file"}
+        >
+          <button
+            type="button"
+            className={`grid w-full cursor-pointer place-items-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
+              dragging
+                ? "border-blue-400 bg-blue-950/30"
+                : "border-slate-600 bg-[#111a29] hover:border-slate-500"
+            }`}
+            onClick={() => input.current?.click()}
+            onDragEnter={(event) => {
+              event.preventDefault();
+              setDragging(true);
+            }}
+            onDragOver={(event) => event.preventDefault()}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragging(false);
+              select(event.dataTransfer.files[0]);
+            }}
+          >
+            <span className="mb-3 grid size-12 place-items-center rounded-xl bg-blue-600 text-white">
+              <Upload size={23} />
+            </span>
+            <strong className="text-slate-100">Arraste um vídeo ou clique para selecionar</strong>
+            <span className="mt-2 text-sm text-slate-400">MP4, MKV, WebM, MOV ou AVI</span>
+          </button>
+          <input
+            ref={input}
+            className="sr-only"
+            type="file"
+            accept={acceptedVideoTypes}
+            onChange={(event) => select(event.target.files?.[0])}
+          />
+          {file && (
+            <div className="mt-4 flex items-center gap-3 rounded-xl border border-[#2a3547] bg-[#111a29] p-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#253657] text-indigo-300">
+                <FileVideo size={20} />
+              </span>
+              <div className="min-w-0">
+                <strong className="block truncate text-sm text-slate-100">{file.name}</strong>
+                <span className="text-xs text-slate-400">
+                  {videoSize(file.size)} · {file.name.split(".").pop()?.toUpperCase()}
+                </span>
+              </div>
+            </div>
           )}
+          <div className="mt-5 grid gap-4">
+            <label htmlFor="upload-title" className="grid gap-2">
+              <span className={labelText}>Nome do vídeo</span>
+              <form.AppField name="title">
+                {(input) => (
+                  <input.TextInput
+                    id="upload-title"
+                    className={field}
+                    placeholder="Nome exibido na biblioteca"
+                  />
+                )}
+              </form.AppField>
+            </label>
+            <label htmlFor="upload-description" className="grid gap-2">
+              <span className={labelText}>Descrição opcional</span>
+              <form.AppField name="description">
+                {(input) => (
+                  <input.TextArea
+                    id="upload-description"
+                    className={`${field} min-h-24 py-3`}
+                    placeholder="Contexto ou observações sobre o vídeo"
+                  />
+                )}
+              </form.AppField>
+            </label>
+          </div>
+          {model.uploading && <UploadProgress />}
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            {model.uploading ? (
+              <Button variant="danger" onClick={model.cancelUpload}>
+                Cancelar upload
+              </Button>
+            ) : (
+              <>
+                <Button variant="subtle" onClick={onClose}>
+                  Cancelar
+                </Button>
+                <form.Subscribe
+                  selector={(state) => Boolean(state.values.file && state.values.title.trim())}
+                >
+                  {(valid) => (
+                    <Button disabled={!valid} onClick={() => void form.handleSubmit()}>
+                      <Upload size={16} /> Enviar vídeo
+                    </Button>
+                  )}
+                </form.Subscribe>
+              </>
+            )}
+          </div>
+        </div>
+        <div
+          id="video-torrent-panel"
+          role="tabpanel"
+          aria-labelledby="video-torrent-tab"
+          hidden={tab !== "torrent"}
+        >
+          <TorrentForm onQueued={onClose} />
         </div>
       </Panel>
     </div>

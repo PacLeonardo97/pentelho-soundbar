@@ -13,13 +13,30 @@ import { publicVideo, VideoRepository } from "./repositories/video-repository.js
 import { VideoLibraryService } from "./services/video-library-service.js";
 import { VideoPlaybackService } from "./services/video-playback-service.js";
 import { VideoStreamService } from "./services/video-stream-service.js";
+import { TorrentVideoProvider } from "./torrent/provider.js";
+import { TorrentSourceRepository } from "./torrent/source-repository.js";
 
+const videoInput = z.union([
+  z.object({ provider: z.literal("local").default("local"), videoId: z.string().uuid() }).strict(),
+  z.object({ provider: z.literal("youtube"), sourceUrl: z.string().url().max(2048) }).strict(),
+  z.object({ provider: z.literal("torrent"), videoId: z.string().uuid() }).strict(),
+  z
+    .object({
+      provider: z.literal("torrent"),
+      resolutionId: z.string().uuid(),
+      fileIndex: z.number().int().nonnegative(),
+      title: z.string().trim().min(1).max(200).optional(),
+      description: z.string().max(5000).optional(),
+    })
+    .strict(),
+]);
 const identifier = z.object({ id: z.string().uuid() });
 export async function registerVideoModule(
   app: FastifyInstance,
   db: Database.Database,
   notify: (type: string, payload: unknown) => void,
   youtube = new YouTubeVideoProvider(),
+  torrentProvider?: TorrentVideoProvider,
 ) {
   const repository = new VideoRepository(db),
     service = new VideoLibraryService(repository, new LocalVideoProvider(), notify);
@@ -30,6 +47,9 @@ export async function registerVideoModule(
       throw Object.assign(new Error("Biblioteca de vídeos desativada"), { statusCode: 503 });
   };
 
+  const torrent = torrentProvider ?? new TorrentVideoProvider(new TorrentSourceRepository(db));
+  await torrent.initialize();
+
   const collections = new VideoCollectionsRepository(db);
   const stream = new VideoStreamService(
     repository,
@@ -38,6 +58,7 @@ export async function registerVideoModule(
       notify(type, payload);
     },
     youtube,
+    torrent,
   );
   const playback = new VideoPlaybackService(
     stream,
@@ -46,6 +67,7 @@ export async function registerVideoModule(
     youtube,
     new SettingsRepository(db),
     notify,
+    torrent,
   );
 
   stream.onEnded = () => playback.ended();
@@ -130,13 +152,7 @@ export async function registerVideoModule(
   });
   app.get("/api/videos/player", async () => playback.status);
   app.post("/api/videos/player/play", async (req) => {
-    const input = validate(
-      z.union([
-        z.object({ provider: z.literal("local").default("local"), videoId: z.string().uuid() }),
-        z.object({ provider: z.literal("youtube"), sourceUrl: z.string().url().max(2048) }),
-      ]),
-      req.body,
-    );
+    const input = validate(videoInput, req.body);
 
     return playback.play(input);
   });
@@ -160,20 +176,34 @@ export async function registerVideoModule(
   app.post("/api/videos/player/pause", async () => playback.pause());
   app.post("/api/videos/player/resume", async () => playback.resume());
 
-  app.post("/api/videos/queue", async (req) =>
-    playback.enqueue(
-      validate(
-        z.union([
-          z
-            .object({ provider: z.literal("local").default("local"), videoId: z.string().uuid() })
-            .strict(),
-          z
-            .object({ provider: z.literal("youtube"), sourceUrl: z.string().url().max(2048) })
-            .strict(),
-        ]),
+  app.post("/api/videos/queue", async (req) => playback.enqueue(validate(videoInput, req.body)));
+  app.post(
+    "/api/videos/torrent/resolve",
+    { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const { magnet } = validate(
+        z.object({ magnet: z.string().min(1).max(8192) }).strict(),
         req.body,
-      ),
-    ),
+      );
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      req.raw.once("aborted", abort);
+
+      const close = () => {
+        if (!reply.raw.writableEnded) controller.abort();
+      };
+
+      reply.raw.once("close", close);
+      try {
+        return await torrent.metadata(magnet, new PaginationHandler(req.query), controller.signal);
+      } finally {
+        req.raw.removeListener("aborted", abort);
+        reply.raw.removeListener("close", close);
+      }
+    },
+  );
+  app.get("/api/videos/torrent/resolutions/:id/files", async (req) =>
+    torrent.files(validate(identifier, req.params).id, new PaginationHandler(req.query)),
   );
   app.patch("/api/videos/queue/reorder", async (req) =>
     playback.reorder(

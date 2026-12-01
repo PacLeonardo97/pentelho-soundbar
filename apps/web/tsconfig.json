@@ -8,11 +8,19 @@
     "skipLibCheck": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "typeRoots": ["./node_modules/@types", "./node_modules"],
+    "typeRoots": [
+      "./node_modules/@types",
+      "./node_modules"
+    ],
     "paths": {
-      "@soundbot/shared": ["../../packages/shared/src/index.ts"]
+      "@soundbot/shared": [
+        "../../packages/shared/src/index.ts"
+      ]
     }
   },
-  "include": ["src"],
+  "include": [
+    "src",
+    "tests/**/*.tsx"
+  ],
   "extends": "@soundbot/code-style/typescript/react"
 }

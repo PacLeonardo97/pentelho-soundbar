@@ -22,6 +22,7 @@ import type { VideoStatus } from "../../types/video";
 import { videoProvider, videoStates, videoTime } from "../../types/video";
 import { Button, Panel, SectionHeading } from "../ui";
 import { videoTone } from "../ui-styles";
+import { TorrentStats } from "./TorrentStats";
 import { VideoThumbnail } from "./VideoThumbnail";
 
 function usePosition() {
@@ -294,6 +295,9 @@ export function VideoPlayer() {
         <span className={cx("mt-2 size-2.5 shrink-0 rounded-full", statusColor(model.status))} />
       </SectionHeading>
       <PlayerSummary status={model.status} />
+      {model.status?.currentVideo?.provider === "torrent" && (
+        <TorrentStats videoId={model.status.currentVideo.id} />
+      )}
       <Progress status={model.status} />
       <TransportControls model={model} />
       <PlaybackOptions model={model} />

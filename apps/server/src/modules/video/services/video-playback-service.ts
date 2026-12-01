@@ -1,4 +1,4 @@
-import type { VideoItem } from "@soundbot/shared";
+import type { VideoItem, VideoPlaybackStatus } from "@soundbot/shared";
 
 import { videoConfig } from "../../../config/video.js";
 import { PaginationHandler } from "../../../shared/pagination-handler.js";
@@ -10,9 +10,21 @@ import {
   type VideoRequestContext,
 } from "../repositories/video-collections-repository.js";
 import { publicVideo, type VideoRepository } from "../repositories/video-repository.js";
+import type { TorrentVideoProvider } from "../torrent/provider.js";
 import type { VideoStreamService } from "./video-stream-service.js";
 
-type Input = { provider: "local"; videoId: string } | { provider: "youtube"; sourceUrl: string };
+export type VideoInput =
+  | { provider: "local"; videoId: string }
+  | { provider: "youtube"; sourceUrl: string }
+  | { provider: "torrent"; videoId: string }
+  | {
+      provider: "torrent";
+      resolutionId: string;
+      fileIndex: number;
+      title?: string;
+      description?: string;
+    };
+type Input = VideoInput;
 type Stream = Pick<
   VideoStreamService,
   "canPlay" | "status" | "play" | "stop" | "pause" | "resume" | "seek" | "volume" | "syncVolume"
@@ -35,6 +47,7 @@ export class VideoPlaybackService {
     private readonly youtube: Pick<YouTubeVideoProvider, "search">,
     private readonly settings: SettingsRepository,
     private readonly notify: (type: string, payload: unknown) => void,
+    private readonly torrent?: TorrentVideoProvider,
   ) {
     const saved = settings.get("video_repeat");
     if (saved) {
@@ -51,6 +64,13 @@ export class VideoPlaybackService {
     this.notify("video:queue", {});
   }
   async resolve(input: Input, signal?: AbortSignal) {
+    if (input.provider === "torrent") {
+      if (!this.torrent)
+        throw Object.assign(new Error("Provider torrent indisponível"), { statusCode: 503 });
+
+      return "videoId" in input ? this.torrent.get(input.videoId) : this.torrent.item(input);
+    }
+
     if (input.provider === "youtube") {
       const video = (await this.youtube.search(input.sourceUrl, signal))[0];
       if (!video) throw Object.assign(new Error("Vídeo não encontrado"), { statusCode: 404 });
@@ -115,7 +135,7 @@ export class VideoPlaybackService {
     this.historyId = this.collections.start(item.video, item.request);
     try {
       return await this.stream.play(
-        item.video.provider === "local" ? item.video.id : item.video.sourceUrl!,
+        item.video.provider === "youtube" ? item.video.sourceUrl! : item.video.id,
         item.video.provider,
       );
     } catch (error) {
@@ -127,7 +147,7 @@ export class VideoPlaybackService {
       throw error;
     }
   }
-  async next() {
+  async next(): Promise<VideoPlaybackStatus> {
     if (this.collections.entries().length && !this.stream.canPlay)
       throw Object.assign(
         new Error("Conecte o bot e pare o áudio antes de avançar a fila de vídeo"),
@@ -142,7 +162,21 @@ export class VideoPlaybackService {
 
       const next = this.collections.take();
       this.changed();
-      if (next) return await this.start(next);
+      if (next) {
+        try {
+          return await this.start(next);
+        } catch (error) {
+          // A bounded queue is consumed at most once; failed torrents cannot stall later videos.
+          if (this.collections.entries().length) {
+            this.busy = false;
+
+            return await this.next();
+          }
+
+          throw error;
+        }
+      }
+
       this.active = undefined;
 
       return this.status;
@@ -176,10 +210,20 @@ export class VideoPlaybackService {
   }
   handleEvent(type: string, payload: unknown) {
     if (!this.historyId) return;
+    if (type === "video:published" && this.stream.status.currentVideo) {
+      if (this.active) this.active.video = this.stream.status.currentVideo;
+      this.collections.snapshot(this.historyId, this.stream.status.currentVideo);
+    }
+
     if (type === "video:ended") this.collections.finish(this.historyId, "completed");
     if (type === "video:stopped") this.collections.finish(this.historyId, "stopped");
-    if (type === "video:error")
+    if (type === "video:error") {
       this.collections.finish(this.historyId, "error", (payload as { error?: string })?.error);
+      if (!this.busy && !this.autoAdvanceCancelled && this.collections.entries().length)
+        queueMicrotask(() => {
+          void this.next().catch(() => {});
+        });
+    }
   }
   repeat(value?: "off" | "one" | "all") {
     const modes = ["off", "one", "all"] as const;

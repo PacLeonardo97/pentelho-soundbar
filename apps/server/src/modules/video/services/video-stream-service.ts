@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 import { type JoinRequest, type PublishedStream, Streams } from "@honeybbq/teamspeak/stream";
-import type { VideoPlaybackStatus } from "@soundbot/shared";
+import type { VideoItem, VideoPlaybackStatus, VideoProvider } from "@soundbot/shared";
 import { MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
 import { z } from "zod";
 
@@ -16,6 +16,7 @@ import {
   youtubeVideoUrl,
 } from "../providers/youtube-video-provider.js";
 import { publicVideo, type VideoRepository } from "../repositories/video-repository.js";
+import type { TorrentVideoProvider } from "../torrent/provider.js";
 import { VideoRtpContinuity } from "./video-rtp-continuity.js";
 import { VideoRtpSource } from "./video-rtp-source.js";
 
@@ -72,6 +73,7 @@ export class VideoStreamService {
     private readonly repository: VideoRepository,
     private readonly emit: (type: string, payload: unknown) => void,
     private readonly youtube = new YouTubeVideoProvider(),
+    private readonly torrent?: TorrentVideoProvider,
   ) {}
   private state(state: VideoPlaybackStatus["state"]) {
     this.status.state = state;
@@ -88,7 +90,7 @@ export class VideoStreamService {
 
     return this.play(title, "youtube");
   }
-  async play(id: string, provider: "local" | "youtube" = "local") {
+  async play(id: string, provider: VideoProvider = "local") {
     if (!config.VIDEO_ENABLED) requireVideoStreaming();
     if (this.busy || this.publication)
       throw Object.assign(new Error("Já existe uma operação ou transmissão de vídeo"), {
@@ -114,58 +116,12 @@ export class VideoStreamService {
     delete this.status.error;
     this.state("RESOLVING");
     try {
-      if (provider === "youtube") {
-        let sourceUrl = id;
-        if (!/^https?:/i.test(id)) {
-          const match = (await this.youtube.search(id, this.abort.signal))[0];
-          if (generation !== this.generation) throw new Error("Transmissão cancelada");
-          if (!match?.sourceUrl)
-            throw Object.assign(new Error("Vídeo não encontrado"), { statusCode: 404 });
-          sourceUrl = match.sourceUrl;
-        }
-
-        const resolved = await this.youtube.resolve(sourceUrl, this.abort.signal);
-        if (generation !== this.generation) throw new Error("Transmissão cancelada");
-        this.status.currentVideo = resolved.video;
-        this.media = resolved.source;
-      } else {
-        if (!config.VIDEO_LOCAL_ENABLED)
-          throw Object.assign(new Error("Biblioteca local desativada"), { statusCode: 503 });
-
-        const row = this.repository.get(id);
-        if (!row) throw Object.assign(new Error("Vídeo não encontrado"), { statusCode: 404 });
-
-        const path = join(config.VIDEOS_PATH, row.stored_filename);
-        assertScopedPath(config.VIDEOS_PATH, path);
-        this.status.currentVideo = publicVideo(row);
-        this.media = { path, remote: false, hasAudio: false };
-      }
-
-      this.status.duration = this.status.currentVideo.duration;
+      const resolved = await this.resolveMedia(id, provider, this.abort.signal);
+      if (generation !== this.generation) throw new Error("Transmissão cancelada");
+      this.status.currentVideo = resolved.video;
+      this.media = resolved.source;
+      this.status.duration = resolved.video.duration;
       this.status.seekable = true;
-      if (!this.media.remote) {
-        const path = this.media.path;
-        const probe = z
-          .object({ streams: z.array(z.unknown()) })
-          .parse(
-            JSON.parse(
-              await runMediaTool("ffprobe", [
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file,pipe",
-                "-select_streams",
-                "a",
-                "-show_entries",
-                "stream=codec_type",
-                "-of",
-                "json",
-                path,
-              ]),
-            ),
-          );
-        this.media.hasAudio = probe.streams.length > 0;
-      }
 
       if (generation !== this.generation) throw new Error("Transmissão cancelada");
       this.streams = new Streams(client);
@@ -199,6 +155,81 @@ export class VideoStreamService {
     } finally {
       this.busy = false;
     }
+  }
+  private resolveMedia(
+    id: string,
+    provider: VideoProvider,
+    signal: AbortSignal,
+  ): Promise<{ video: VideoItem; source: VideoMediaSource }> {
+    const strategies: Record<
+      VideoProvider,
+      () => Promise<{ video: VideoItem; source: VideoMediaSource }>
+    > = {
+      local: () => this.resolveLocal(id, signal),
+      youtube: () => this.resolveYoutube(id, signal),
+      torrent: async () => {
+        if (!this.torrent)
+          throw Object.assign(new Error("Provider torrent indisponível"), { statusCode: 503 });
+        this.state("BUFFERING");
+
+        return this.torrent.open(id, signal, (metrics) => {
+          if (signal.aborted) return;
+          this.status.torrent = metrics;
+          this.emit("video:torrent", { videoId: id, ...metrics });
+          if (this.status.state === "PLAYING" && metrics.swarm !== "connected")
+            this.state("BUFFERING");
+        });
+      },
+    };
+
+    return strategies[provider]();
+  }
+  private async resolveYoutube(id: string, signal: AbortSignal) {
+    const sourceUrl = /^https?:/i.test(id)
+      ? id
+      : (await this.youtube.search(id, signal))[0]?.sourceUrl;
+    if (!sourceUrl) throw Object.assign(new Error("Vídeo não encontrado"), { statusCode: 404 });
+
+    return this.youtube.resolve(sourceUrl, signal);
+  }
+  private async resolveLocal(id: string, signal: AbortSignal) {
+    if (!config.VIDEO_LOCAL_ENABLED)
+      throw Object.assign(new Error("Biblioteca local desativada"), { statusCode: 503 });
+
+    const row = this.repository.get(id);
+    if (!row) throw Object.assign(new Error("Vídeo não encontrado"), { statusCode: 404 });
+
+    const path = join(config.VIDEOS_PATH, row.stored_filename);
+    assertScopedPath(config.VIDEOS_PATH, path);
+
+    const probe = z
+      .object({ streams: z.array(z.unknown()) })
+      .parse(
+        JSON.parse(
+          await runMediaTool(
+            "ffprobe",
+            [
+              "-v",
+              "error",
+              "-protocol_whitelist",
+              "file,pipe",
+              "-select_streams",
+              "a",
+              "-show_entries",
+              "stream=codec_type",
+              "-of",
+              "json",
+              path,
+            ],
+            signal,
+          ),
+        ),
+      );
+
+    return {
+      video: publicVideo(row),
+      source: { path, remote: false, hasAudio: probe.streams.length > 0 },
+    };
   }
   private packet(kind: "audio" | "video", packet: Buffer) {
     if (![...this.peers].some((peer) => peer.connected)) return;
@@ -348,7 +379,7 @@ export class VideoStreamService {
       },
       (error) => {
         if (sourceGeneration !== this.sourceGeneration) return;
-        if (error && this.media?.remote && !refresh) {
+        if (error && this.status.currentVideo?.provider === "youtube" && !refresh) {
           this.offset = this.status.position;
           void this.launchSource(true).catch((failure) => this.failure(failure));
         } else if (error) this.failure(error);
@@ -394,6 +425,9 @@ export class VideoStreamService {
 
       this.offset = position;
       this.status.position = position;
+
+      const paused = this.status.state === "PAUSED";
+      if (this.status.currentVideo.provider === "torrent" && !paused) this.state("BUFFERING");
       if (this.launched) await this.launchSource(true);
       this.state(this.status.state);
       this.emit("video:progress", {
@@ -481,6 +515,8 @@ export class VideoStreamService {
     this.state("STOPPING");
     this.source?.close();
     this.source = undefined;
+    await this.torrent?.close();
+    delete this.status.torrent;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     await Promise.all([...this.peers].map((peer) => peer.pc.close()));

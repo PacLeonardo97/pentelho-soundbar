@@ -119,6 +119,11 @@ export class VideoCollectionsRepository {
 
     return id;
   }
+  snapshot(id: string, video: VideoItem) {
+    this.db
+      .prepare("UPDATE video_history SET video_json=? WHERE id=?")
+      .run(JSON.stringify(video), id);
+  }
   finish(id: string, status: VideoHistoryItem["status"], error?: string) {
     this.db
       .prepare(
