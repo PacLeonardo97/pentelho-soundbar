@@ -425,3 +425,28 @@ test("frontend magnet validation accepts conventional magnet links with optional
   ])
     assert.equal(isValidMagnetLink(invalid), false, invalid);
 });
+
+test("unified queue events refresh /queue without progress bursts invalidating it", () => {
+  const client = new QueryClient();
+  client.setQueryData(["/queue"], []);
+  client.setQueryData(["/sounds"], [{ id: 1 }]);
+  client.setQueryData(["/videos", 1], { data: [], meta: { total: 0 } });
+
+  for (let i = 0; i < 30; i++) {
+    applyPlaybackMessage(
+      client,
+      JSON.stringify({ type: "video:progress", payload: { videoId: "v1", position: i } }),
+    );
+    applyPlaybackMessage(
+      client,
+      JSON.stringify({ type: "playback.progress", payload: { id: "s1", progressMs: i * 100 } }),
+    );
+  }
+
+  assert.equal(client.getQueryState(["/queue"]).isInvalidated, false);
+
+  applyPlaybackMessage(client, JSON.stringify({ type: "queue.updated", payload: {} }));
+  assert.equal(client.getQueryState(["/queue"]).isInvalidated, true);
+  assert.equal(client.getQueryState(["/sounds"]).isInvalidated, false);
+  assert.equal(client.getQueryState(["/videos", 1]).isInvalidated, false);
+});

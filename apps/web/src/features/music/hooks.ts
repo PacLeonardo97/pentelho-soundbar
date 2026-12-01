@@ -49,7 +49,11 @@ export function useMusicActions() {
     addToQueue: (track: MusicTrack) =>
       run(async () => {
         await api("/music/queue", "POST", { url: track.url });
-        await Promise.all([refresh("/playback/queue"), refresh("/playback/status")]);
+        await Promise.all([
+          refresh("/queue"),
+          refresh("/playback/queue"),
+          refresh("/playback/status"),
+        ]);
       }),
     saveFavorite: (track: MusicTrack) =>
       run(async () => {
@@ -78,7 +82,11 @@ export function useMusicActions() {
         await api(`/playback/${path}`, method, body);
         await refresh("/playback/status");
         if (["shuffle", "skip", "previous", "stop"].includes(path))
-          await refresh("/playback/queue");
+          await Promise.all([
+            refresh("/queue"),
+            refresh("/playback/queue"),
+            refresh("/videos/player"),
+          ]);
       }),
   };
 }

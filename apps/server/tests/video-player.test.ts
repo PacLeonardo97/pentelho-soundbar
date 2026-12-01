@@ -27,6 +27,8 @@ function database() {
     "004_video_library.sql",
     "005_video_collections.sql",
     "006_history.sql",
+    "007_torrent_sources.sql",
+    "008_unified_queue.sql",
   ]) {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed repository migration names in an isolated in-memory test database.
     db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));

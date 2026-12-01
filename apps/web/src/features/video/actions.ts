@@ -44,16 +44,19 @@ export function useVideoActions() {
     busy,
     run,
     play: (video: VideoItem) =>
-      run(() => videoApi.play(video), ["/videos/player", "/videos/history", "/videos/queue"]),
+      run(
+        () => videoApi.play(video),
+        ["/videos/player", "/videos/history", "/videos/queue", "/queue"],
+      ),
     enqueue: (video: VideoItem) =>
-      run(() => videoApi.enqueue(video), ["/videos/queue"], "Vídeo adicionado à fila."),
+      run(() => videoApi.enqueue(video), ["/queue", "/videos/queue"], "Vídeo adicionado à fila."),
     control: (action: string, body?: unknown) =>
       run(
         () => videoApi.control(action, body),
         [
           "/videos/player",
-          ...(["next", "previous", "stop"].includes(action)
-            ? ["/videos/queue", "/videos/history"]
+          ...(["next", "previous", "stop", "shuffle"].includes(action)
+            ? ["/queue", "/videos/queue", "/videos/history", "/playback/status"]
             : []),
         ],
       ),
@@ -66,8 +69,8 @@ export function useVideoActions() {
     remove: (video: VideoItem) =>
       run(() => videoApi.remove(video.id), ["/videos", "/videos/search"], "Vídeo excluído."),
     moveQueue: (items: VideoQueueItem[]) =>
-      run(() => videoApi.reorder(items.map((item) => item.id)), ["/videos/queue"]),
-    removeQueue: (id: string) => run(() => videoApi.removeQueue(id), ["/videos/queue"]),
-    clearQueue: () => run(videoApi.clearQueue, ["/videos/queue"]),
+      run(() => videoApi.reorder(items.map((item) => item.id)), ["/queue", "/videos/queue"]),
+    removeQueue: (id: string) => run(() => videoApi.removeQueue(id), ["/queue", "/videos/queue"]),
+    clearQueue: () => run(videoApi.clearQueue, ["/queue", "/videos/queue"]),
   };
 }

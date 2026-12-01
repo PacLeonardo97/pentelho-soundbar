@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
-import { finishMusic } from "../../history.js";
 import { AudioRepository } from "../../modules/audio/repositories/audio-repository.js";
-import { finishSound } from "../../modules/history/sound-history-adapter.js";
+import type { VideoPlaybackService } from "../../modules/video/services/video-playback-service.js";
 import { execute, id, validate } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
-export function registerAudioRoutes({ app, db, playback }: ApplicationContext) {
+export function registerAudioRoutes(
+  { app, db, playback }: ApplicationContext,
+  getVideoPlayback?: () => VideoPlaybackService | undefined,
+) {
   const repository = new AudioRepository(db);
 
   app.post("/api/commands/:id/execute", async (req) => {
@@ -33,7 +35,7 @@ export function registerAudioRoutes({ app, db, playback }: ApplicationContext) {
     paused: playback.paused,
     repeat: playback.repeat,
   }));
-  app.get("/api/playback/queue", async () => playback.queue.map(queueDisplay));
+  app.get("/api/playback/queue", async () => playback.mediaQueue.listAll());
   app.post("/api/playback/play", async (req) => {
     const b = validate(z.object({ soundId: z.number().int().positive() }), req.body);
     if (!repository.selectSounds2().get(b.soundId))
@@ -47,12 +49,17 @@ export function registerAudioRoutes({ app, db, playback }: ApplicationContext) {
     });
   });
   app.post("/api/playback/stop", async () => {
-    playback.stop();
+    if (playback.current) playback.stop();
+    else if (getVideoPlayback?.()?.status.currentVideo) await getVideoPlayback()?.stop();
+    else playback.stop();
 
     return { ok: true };
   });
   app.post("/api/playback/skip", async () => {
-    playback.skip();
+    if (playback.current) playback.skip();
+    else if (getVideoPlayback?.()?.status.currentVideo) await getVideoPlayback?.()?.next();
+    else if (playback.mediaQueue.peek()?.kind === "video") await getVideoPlayback?.()?.next();
+    else playback.skip();
 
     return { ok: true };
   });
@@ -96,25 +103,13 @@ export function registerAudioRoutes({ app, db, playback }: ApplicationContext) {
     return { volume: playback.musicVolume };
   });
   app.delete("/api/playback/queue", async () => {
-    for (const item of playback.queue) {
-      if (item.musicId) finishMusic(db, item.id, "cancelled");
-      else finishSound(db, item.id, "cancelled");
-    }
-
-    playback.queue = [];
-    playback.syncPrefetch();
-    playback.onChange?.("playback.queue.updated", []);
+    playback.clearQueue();
 
     return { ok: true };
   });
   app.delete("/api/playback/queue/:id", async (req) => {
     const p = validate(z.object({ id: z.string().uuid() }), req.params);
-    const removed = playback.queue.find((x) => x.id === p.id);
-    if (removed?.musicId) finishMusic(db, removed.id, "cancelled");
-    else if (removed) finishSound(db, removed.id, "cancelled");
-    playback.queue = playback.queue.filter((x) => x.id !== p.id);
-    playback.syncPrefetch();
-    playback.onChange?.("playback.queue.updated", playback.queue);
+    playback.removeFromQueue(p.id);
 
     return { ok: true };
   });

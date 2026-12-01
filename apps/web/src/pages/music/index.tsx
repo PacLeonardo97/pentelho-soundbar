@@ -4,6 +4,7 @@ import { MusicPlayer } from "../../components/music/MusicPlayer";
 import { MusicPlaylists } from "../../components/music/MusicPlaylists";
 import { MusicResults } from "../../components/music/MusicResults";
 import { MusicSearch } from "../../components/music/MusicSearch";
+import { MediaQueue } from "../../components/queue/MediaQueue";
 import { PageHeader } from "../../components/ui";
 
 export function Music() {
@@ -22,6 +23,7 @@ export function Music() {
         </div>
         <div className="grid min-w-0 gap-4 sm:gap-6">
           <MusicPlayer />
+          <MediaQueue id="music-queue-title" />
           <MusicPlaylists />
         </div>
       </div>

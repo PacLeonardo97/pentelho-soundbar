@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { queryKeys } from "../../lib/query-keys";
 import { videoApi } from "../../lib/video-api";
 import type { VideoStatus } from "../../types/video";
+import { useMediaQueue } from "../queue/hooks";
 import { useVideoActions } from "./actions";
 function usePage(name: string) {
   const [params, setParams] = useSearchParams();
@@ -69,26 +70,16 @@ export function useVideoResults() {
 }
 
 export function useVideoQueue() {
-  const queue = useQuery({
-    queryKey: ["/videos/queue"],
-    queryFn: async ({ signal }) => {
-      const first = await videoApi.queue(1, signal);
-      const items = [...first.data];
+  const unified = useMediaQueue();
 
-      for (let next = 2; next <= first.meta.totalPages; next++) {
-        signal.throwIfAborted();
-
-        const more = await videoApi.queue(next, signal);
-        items.push(...more.data);
-      }
-
-      return items;
-    },
-    retry: false,
-    staleTime: 15000,
-  });
-
-  return { ...useVideoActions(), queue: queue.data ?? [] };
+  return {
+    ...useVideoActions(),
+    queue: unified.queue,
+    busy: unified.busy,
+    moveQueue: unified.moveQueue,
+    removeQueue: unified.removeQueue,
+    clearQueue: unified.clearQueue,
+  };
 }
 
 const metadata = (value: VideoStatus) => ({

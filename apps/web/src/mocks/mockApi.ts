@@ -2,10 +2,12 @@
  * Backend falso usado apenas quando DEBUG=true e o backend real não responde.
  * Mantém estado em memória durante a sessão do navegador.
  */
-import type { Command, Sound } from "@soundbot/shared";
+import type { Command, Sound, UnifiedQueueItem } from "@soundbot/shared";
 
+import { paginateVideos } from "../lib/video-validation";
 import type { AutoChannelSettings, AutoChannelStatus } from "../types/autoChannel";
 import type { MusicTrack, PlaybackStatus, Playlist, QueueItem } from "../types/music";
+import type { VideoQueueItem } from "../types/video";
 import { videoMock } from "./videoMock";
 
 let videoMockActive = false;
@@ -316,10 +318,78 @@ type MockBody = Sound &
     trackId: number;
     positionMs: number;
     soundId: number;
+    ids?: string[];
   };
+function unifiedMockQueue(): UnifiedQueueItem[] {
+  const audioItems: UnifiedQueueItem[] = db.queue.map((item) => ({
+    id: item.id,
+    kind: item.musicId ? "music" : "sound",
+    title: item.title,
+    provider: item.musicId ? "youtube" : "soundboard",
+    durationMs: null,
+    requestedBy: "admin",
+    source: "web",
+    soundId: item.soundId,
+    ...(item.musicId ? { musicId: item.musicId } : {}),
+  }));
+  const videoPage = videoMock.handle("/videos/queue?page=1&limit=100", "GET") as {
+    data: VideoQueueItem[];
+  };
+  const videoItems: UnifiedQueueItem[] = videoPage.data.map((entry) => ({
+    id: entry.id,
+    kind: "video",
+    title: entry.video.title,
+    provider: entry.video.provider,
+    durationMs: entry.video.duration ? entry.video.duration * 1000 : null,
+    sizeBytes: entry.video.sizeBytes,
+    requestedBy: "admin",
+    source: "web",
+    soundId: 0,
+    video: entry.video as UnifiedQueueItem["video"],
+  }));
+
+  return [...audioItems, ...videoItems];
+}
+
 function handle(path: string, method: string, body: MockBody): unknown {
   const [pathname, qs] = path.split("?");
   const q = new URLSearchParams(qs);
+  if (pathname === "/queue") {
+    if (method === "GET") return paginateVideos(unifiedMockQueue(), q);
+    if (method === "DELETE") {
+      db.queue = [];
+      videoMock.handle("/videos/queue", "DELETE");
+
+      return { ok: true };
+    }
+  }
+
+  if (pathname === "/queue/reorder" && method === "PATCH") {
+    const ids = Array.isArray(body?.ids) ? body.ids : [];
+    const audioOrder = ids.filter((entry) => db.queue.some((item) => item.id === entry));
+    db.queue.sort((a, b) => audioOrder.indexOf(a.id) - audioOrder.indexOf(b.id));
+
+    const videoOrder = ids.filter((entry) => !audioOrder.includes(entry));
+    if (videoOrder.length) videoMock.handle("/videos/queue/reorder", "PATCH", { ids: videoOrder });
+
+    return { ok: true };
+  }
+
+  if (pathname === "/queue/shuffle" && method === "POST") {
+    db.queue.sort(() => Math.random() - 0.5);
+    videoMock.handle("/videos/player/shuffle", "POST");
+
+    return { ok: true };
+  }
+
+  if (pathname.startsWith("/queue/") && method === "DELETE") {
+    const targetId = decodeURIComponent(pathname.slice("/queue/".length));
+    db.queue = db.queue.filter((item) => item.id !== targetId);
+    videoMock.handle(`/videos/queue/${encodeURIComponent(targetId)}`, "DELETE");
+
+    return { ok: true };
+  }
+
   const seg = pathname.split("/").filter(Boolean);
   const key = `${method} /${seg.map((s) => (/^\d+$/.test(s) ? ":id" : s)).join("/")}`;
   const num = Number(seg.find((s) => /^\d+$/.test(s)));

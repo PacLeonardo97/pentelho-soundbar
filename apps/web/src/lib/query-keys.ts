@@ -19,10 +19,13 @@ export function affectedResources(path: string) {
   if (path.startsWith("/commands"))
     return [
       "/commands",
-      ...(path.endsWith("/execute") ? ["/playback/status", "/playback/queue", "/history"] : []),
+      ...(path.endsWith("/execute")
+        ? ["/playback/status", "/playback/queue", "/queue", "/history"]
+        : []),
     ];
   if (path.startsWith("/sounds")) return ["/sounds"];
-  if (path.startsWith("/playback")) return ["/playback/status", "/playback/queue", "/history"];
+  if (path.startsWith("/playback"))
+    return ["/playback/status", "/playback/queue", "/queue", "/videos/player", "/history"];
 
   return [path.split("?")[0]];
 }

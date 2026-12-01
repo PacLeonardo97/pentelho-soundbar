@@ -1,16 +1,22 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import type { VideoHistoryItem, VideoItem, VideoQueueItem } from "@soundbot/shared";
 import type Database from "better-sqlite3";
 
+import { finishMusic } from "../../../history.js";
 import type { PaginationHandler } from "../../../shared/pagination-handler.js";
-type QueueRow = { id: string; video_json: string };
-type HistoryRow = QueueRow & {
+import { finishSound } from "../../history/sound-history-adapter.js";
+import { type MediaQueueRecord, MediaQueueRepository } from "../../queue/media-queue-repository.js";
+
+type HistoryRow = {
+  id: string;
+  video_json: string;
   played_at: string;
   status: VideoHistoryItem["status"];
   requested_by: string;
   error: string | null;
 };
+
 export type VideoRequestContext = {
   requestedBy: string;
   requestedName?: string;
@@ -18,90 +24,74 @@ export type VideoRequestContext = {
   commandName?: string;
 };
 export type QueuedVideo = VideoQueueItem & { request: VideoRequestContext };
-export class VideoCollectionsRepository {
-  constructor(private readonly db: Database.Database) {}
-  add(video: VideoItem, request: VideoRequestContext, front = false) {
-    const { total } = this.db.prepare("SELECT COUNT(*) total FROM video_queue").get() as {
-      total: number;
-    };
-    if (total >= 1000) throw Object.assign(new Error("Fila de vídeos cheia"), { statusCode: 409 });
 
+function toQueuedVideo(record: Extract<MediaQueueRecord, { kind: "video" }>): QueuedVideo {
+  return {
+    id: record.id,
+    video: record.payload,
+    request: record.request,
+  };
+}
+
+export class VideoCollectionsRepository {
+  readonly mediaQueue: MediaQueueRepository;
+
+  constructor(
+    private readonly db: Database.Database,
+    mediaQueue?: MediaQueueRepository,
+  ) {
+    this.mediaQueue = mediaQueue ?? new MediaQueueRepository(db);
+  }
+
+  add(video: VideoItem, request: VideoRequestContext, front = false) {
     const id = randomUUID();
-    this.db.transaction(() => {
-      if (front) this.db.prepare("UPDATE video_queue SET position=position+1").run();
-      this.db
-        .prepare("INSERT INTO video_queue(id,video_json,position,request_json) VALUES (?,?,?,?)")
-        .run(
-          id,
-          JSON.stringify(video),
-          front
-            ? 0
-            : (
-                this.db
-                  .prepare("SELECT COALESCE(MAX(position),-1)+1 value FROM video_queue")
-                  .get() as { value: number }
-              ).value,
-          JSON.stringify(request),
-        );
-    })();
+    this.mediaQueue.add({ id, kind: "video", payload: video, request }, front);
 
     return { id, video };
   }
-  entries() {
-    return (
-      this.db
-        .prepare("SELECT id,video_json,request_json FROM video_queue ORDER BY position,id")
-        .all() as Array<QueueRow & { request_json: string }>
-    ).map((row) => ({
-      id: row.id,
-      video: JSON.parse(row.video_json) as VideoItem,
-      request: {
-        requestedBy: "admin",
-        source: "web",
-        ...JSON.parse(row.request_json),
-      } as VideoRequestContext,
-    }));
-  }
-  take() {
-    return this.db.transaction(() => {
-      const next = this.entries()[0];
-      if (next) this.db.prepare("DELETE FROM video_queue WHERE id=?").run(next.id);
 
-      return next;
-    })();
-  }
-  remove(id: string) {
-    this.db.prepare("DELETE FROM video_queue WHERE id=?").run(id);
-  }
-  clear() {
-    this.db.prepare("DELETE FROM video_queue").run();
-  }
-  reorder(ids: string[]) {
-    this.db.transaction(() => {
-      const current = this.entries().map((item) => item.id);
-      if (
-        ids.length !== current.length ||
-        new Set(ids).size !== ids.length ||
-        ids.some((id) => !current.includes(id))
+  entries(): QueuedVideo[] {
+    return this.mediaQueue
+      .entries()
+      .filter(
+        (record): record is Extract<MediaQueueRecord, { kind: "video" }> => record.kind === "video",
       )
-        throw Object.assign(new Error("A fila mudou; atualize antes de reordenar"), {
-          statusCode: 409,
-        });
-
-      const update = this.db.prepare("UPDATE video_queue SET position=? WHERE id=?");
-      ids.forEach((id, index) => update.run(index, id));
-    })();
+      .map(toQueuedVideo);
   }
-  shuffle() {
-    const ids = this.entries().map((item) => item.id);
 
-    for (let i = ids.length - 1; i > 0; i--) {
-      const j = randomInt(i + 1);
-      [ids[i], ids[j]] = [ids[j]!, ids[i]!];
+  take(): QueuedVideo | undefined {
+    const next = this.mediaQueue.takeIf((record) => record.kind === "video");
+
+    return next && next.kind === "video" ? toQueuedVideo(next) : undefined;
+  }
+
+  remove(id: string) {
+    const removed = this.mediaQueue.remove(id);
+    if (removed?.kind === "music") finishMusic(this.db, removed.id, "cancelled");
+    else if (removed?.kind === "sound") finishSound(this.db, removed.id, "cancelled");
+
+    return removed;
+  }
+
+  clear() {
+    const removed = this.mediaQueue.clear();
+
+    for (const item of removed) {
+      if (item.kind === "music") finishMusic(this.db, item.id, "cancelled");
+      else if (item.kind === "sound") finishSound(this.db, item.id, "cancelled");
     }
 
-    this.reorder(ids);
+    return removed;
   }
+
+  reorder(ids: string[]) {
+    this.mediaQueue.reorder(ids);
+  }
+
+  shuffle() {
+    this.mediaQueue.shuffle();
+  }
+
   start(video: VideoItem, request: VideoRequestContext) {
     const id = randomUUID();
     this.db
@@ -119,11 +109,13 @@ export class VideoCollectionsRepository {
 
     return id;
   }
+
   snapshot(id: string, video: VideoItem) {
     this.db
       .prepare("UPDATE video_history SET video_json=? WHERE id=?")
       .run(JSON.stringify(video), id);
   }
+
   finish(id: string, status: VideoHistoryItem["status"], error?: string) {
     this.db
       .prepare(
@@ -131,23 +123,11 @@ export class VideoCollectionsRepository {
       )
       .run(status, error ?? null, id, status);
   }
-  queue(pagination: PaginationHandler) {
-    return this.db.transaction(() => {
-      const { total } = this.db.prepare("SELECT COUNT(*) total FROM video_queue").get() as {
-        total: number;
-      };
-      const rows = this.db
-        .prepare(
-          "SELECT id,video_json FROM video_queue ORDER BY position ASC,id ASC LIMIT ? OFFSET ?",
-        )
-        .all(pagination.limit, pagination.offset) as QueueRow[];
 
-      return pagination.response<VideoQueueItem>(
-        rows.map((row) => ({ id: row.id, video: JSON.parse(row.video_json) as VideoItem })),
-        total,
-      );
-    })();
+  queue(pagination: PaginationHandler) {
+    return this.mediaQueue.list(pagination);
   }
+
   history(pagination: PaginationHandler) {
     return this.db.transaction(() => {
       const { total } = this.db.prepare("SELECT COUNT(*) total FROM video_history").get() as {

@@ -17,11 +17,13 @@ import { execute, saveMusicTrack } from "../../shared/application.js";
 import type { ApplicationContext } from "../../shared/application-context.js";
 import { ChatHandlerRepository } from "../music/repositories/chat-handler-repository.js";
 import type { VideoRequestContext } from "../video/repositories/video-collections-repository.js";
+import type { VideoPlaybackService } from "../video/services/video-playback-service.js";
 import { requireVideoStreaming } from "../video/services/video-stream-service.js";
 export function registerChatHandler(
   { db, env, ts, playback }: ApplicationContext,
   playVideo: (input: string, request: VideoRequestContext) => Promise<void> = async () =>
     requireVideoStreaming(),
+  getVideoPlayback?: () => VideoPlaybackService | undefined,
 ) {
   const repository = new ChatHandlerRepository(db);
 
@@ -162,7 +164,9 @@ export function registerChatHandler(
           }
         },
         stop: async () => {
-          playback.stop();
+          if (playback.current) playback.stop();
+          else if (getVideoPlayback?.()?.status.currentVideo) await getVideoPlayback()?.stop();
+          else playback.stop();
           answer = "Parado";
         },
         pause: async () => {
@@ -189,7 +193,10 @@ export function registerChatHandler(
           answer = "Posição alterada";
         },
         skip: async () => {
-          playback.skip();
+          if (playback.current) playback.skip();
+          else if (getVideoPlayback?.()?.status.currentVideo) await getVideoPlayback?.()?.next();
+          else if (playback.mediaQueue.peek()?.kind === "video") await getVideoPlayback?.()?.next();
+          else playback.skip();
           answer = "Próximo";
         },
         volume: async () => {
@@ -213,23 +220,26 @@ export function registerChatHandler(
           }
         },
         queue: async () => {
+          const labels = { video: "Vídeo", music: "Música", sound: "Som" } as const;
           answer =
-            playback.queue
-              .map((x) => (x.musicId ? `música ${x.musicId}` : `som ${x.soundId}`))
+            playback.mediaQueue
+              .listAll()
+              .map((item, index) => `${index + 1}. [${labels[item.kind]}] ${item.title}`)
               .join(", ") || "Fila vazia";
         },
         clearqueue: async () => {
-          playback.queue = [];
-          playback.syncPrefetch();
-          playback.onChange?.("playback.queue.updated", []);
+          playback.clearQueue();
           answer = "Fila limpa";
         },
         nowplaying: async () => {
-          answer = playback.current?.musicId
-            ? `Música #${playback.current.musicId}`
-            : playback.current?.soundId
-              ? `Som #${playback.current.soundId}`
-              : "Nada tocando";
+          const activeVideo = getVideoPlayback?.()?.status.currentVideo;
+          answer = activeVideo
+            ? `Vídeo: ${activeVideo.title}`
+            : playback.current?.musicId
+              ? `Música #${playback.current.musicId}`
+              : playback.current?.soundId
+                ? `Som #${playback.current.soundId}`
+                : "Nada tocando";
         },
         status: async () => {
           answer = ts.status.connected

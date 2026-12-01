@@ -88,5 +88,78 @@ if (!db.prepare("SELECT 1 FROM migrations WHERE version=7").get())
     db.prepare("INSERT INTO migrations(version) VALUES (7)").run();
   })();
 
+if (!db.prepare("SELECT 1 FROM migrations WHERE version=8").get())
+  db.transaction(() => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed repository migration, never derived from user input.
+    const migration = readFileSync(
+      new URL("../../../migrations/008_unified_queue.sql", import.meta.url),
+      "utf8",
+    );
+    db.exec(migration);
+
+    const legacy = db.prepare("SELECT value FROM settings WHERE key='music_queue'").get() as
+      { value: string } | undefined;
+    if (legacy) {
+      try {
+        const parsed: unknown = JSON.parse(legacy.value);
+        if (Array.isArray(parsed)) {
+          let position = (
+            db.prepare("SELECT COALESCE(MAX(position),-1)+1 value FROM media_queue").get() as {
+              value: number;
+            }
+          ).value;
+          const insert = db.prepare(
+            "INSERT OR IGNORE INTO media_queue(id,kind,position,payload_json,request_json) VALUES (?,?,?,?,?)",
+          );
+
+          for (const item of parsed) {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              typeof item.id !== "string" ||
+              typeof item.soundId !== "number" ||
+              typeof item.requestedBy !== "string" ||
+              typeof item.source !== "string"
+            )
+              continue;
+
+            const isMusic = typeof item.musicId === "number" && item.musicId > 0;
+            const payload = isMusic
+              ? {
+                  musicId: item.musicId,
+                  ...(typeof item.seekMs === "number" ? { seekMs: item.seekMs } : {}),
+                }
+              : {
+                  soundId: item.soundId,
+                  ...(typeof item.seekMs === "number" ? { seekMs: item.seekMs } : {}),
+                };
+            const request = {
+              requestedBy: item.requestedBy,
+              ...(typeof item.requestedName === "string"
+                ? { requestedName: item.requestedName }
+                : {}),
+              source: item.source,
+              ...(typeof item.commandName === "string" ? { commandName: item.commandName } : {}),
+              ...(typeof item.commandId === "number" ? { commandId: item.commandId } : {}),
+            };
+            insert.run(
+              item.id,
+              isMusic ? "music" : "sound",
+              position++,
+              JSON.stringify(payload),
+              JSON.stringify(request),
+            );
+          }
+        }
+      } catch {
+        /* Invalid legacy music_queue JSON is ignored during migration. */
+      }
+
+      db.prepare("DELETE FROM settings WHERE key='music_queue'").run();
+    }
+
+    db.prepare("INSERT INTO migrations(version) VALUES (8)").run();
+  })();
+
 export const settingsService = new SettingsService(new SettingsRepository(db));
 settingsService.initialize();

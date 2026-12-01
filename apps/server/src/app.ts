@@ -18,6 +18,7 @@ import { registerAuthRoutes } from "./transports/http/auth-routes.js";
 import { registerEventsRoutes } from "./transports/http/events-routes.js";
 import { registerHistoryRoutes } from "./transports/http/history-routes.js";
 import { registerMusicRoutes } from "./transports/http/music-routes.js";
+import { registerQueueRoutes } from "./transports/http/queue-routes.js";
 import { registerSettingsRoutes } from "./transports/http/settings-routes.js";
 import { registerSoundboardRoutes } from "./transports/http/soundboard-routes.js";
 import { registerTeamspeakRoutes } from "./transports/http/teamspeak-routes.js";
@@ -54,10 +55,11 @@ export async function createApp() {
   };
 
   playback.onChange = (type, payload) => {
-    if (type === "playback.queue.updated")
-      db.prepare(
-        "INSERT INTO settings(key,value) VALUES ('music_queue',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
-      ).run(JSON.stringify(playback.queue));
+    if (type === "playback.queue.updated") {
+      broadcast("queue.updated", {});
+      broadcast("video:queue", {});
+    }
+
     if (type === "playback.music_volume.changed") videoStream?.syncVolume(Number(payload));
     if (
       [
@@ -69,6 +71,10 @@ export async function createApp() {
     )
       broadcast("history.updated", {});
     broadcast(type, payload);
+  };
+
+  playback.onVideoNext = () => {
+    void videoStream?.next().catch(() => {});
   };
 
   autoChannel.onEvent = (type, payload) => {
@@ -107,7 +113,8 @@ export async function createApp() {
   });
   registerTeamspeakRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerSoundboardRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
-  registerAudioRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
+  registerAudioRoutes({ app, db, env, ts, playback, autoChannel, broadcast }, () => videoStream);
+  registerQueueRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerHistoryRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerSettingsRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
   registerMusicRoutes({ app, db, env, ts, playback, autoChannel, broadcast });
@@ -152,6 +159,14 @@ export async function createApp() {
       )
         broadcast("history.updated", {});
     });
+    videoStream.onAudioNext = () => {
+      playback.advanceFromQueue();
+    };
+
+    videoStream.isAudioActive = () => Boolean(playback.current);
+    videoStream.onQueueChanged = () => {
+      playback.syncPrefetch();
+    };
   });
   registerChatHandler(
     { app, db, env, ts, playback, autoChannel, broadcast },
@@ -159,6 +174,7 @@ export async function createApp() {
       if (!videoStream) throw new Error("Módulo de vídeo não inicializado");
       await videoStream.playInput(input, request);
     },
+    () => videoStream,
   );
 
   app.addHook("onClose", async () => {

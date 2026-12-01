@@ -40,6 +40,9 @@ export class VideoPlaybackService {
   private generation = 0;
   private resolving?: AbortController;
   private repeatMode: "off" | "one" | "all" = "off";
+  onAudioNext?: () => Promise<void> | void;
+  isAudioActive?: () => boolean;
+  onQueueChanged?: () => void;
   constructor(
     private readonly stream: Stream,
     private readonly catalog: VideoRepository,
@@ -61,7 +64,9 @@ export class VideoPlaybackService {
     return this.stream.status;
   }
   private changed() {
+    this.onQueueChanged?.();
     this.notify("video:queue", {});
+    this.notify("queue.updated", {});
   }
   async resolve(input: Input, signal?: AbortSignal) {
     if (input.provider === "torrent") {
@@ -105,7 +110,13 @@ export class VideoPlaybackService {
   private async enqueueVideo(video: VideoItem, request: VideoRequestContext) {
     const queued = this.collections.add(video, request);
     this.changed();
-    if (!this.status.currentVideo && !this.busy && this.stream.canPlay) await this.next();
+    if (
+      !this.status.currentVideo &&
+      !this.busy &&
+      this.stream.canPlay &&
+      this.collections.mediaQueue.peek()?.id === queued.id
+    )
+      await this.next();
 
     return queued;
   }
@@ -114,6 +125,20 @@ export class VideoPlaybackService {
       throw Object.assign(new Error("Já existe uma transmissão; adicione o vídeo à fila"), {
         statusCode: 409,
       });
+
+    if (this.isAudioActive?.()) {
+      if (!videoConfig.VIDEO_ENABLED)
+        throw Object.assign(
+          new Error(
+            "Ative VIDEO_ENABLED=true e reinicie o backend para usar o cliente com suporte a screen sharing.",
+          ),
+          { statusCode: 503 },
+        );
+
+      await this.enqueue(input, request);
+
+      return this.status;
+    }
 
     this.busy = true;
     try {
@@ -148,17 +173,28 @@ export class VideoPlaybackService {
     }
   }
   async next(): Promise<VideoPlaybackStatus> {
-    if (this.collections.entries().length && !this.stream.canPlay)
+    const head = this.collections.mediaQueue.peek();
+    if (head && head.kind === "video" && !this.stream.canPlay)
       throw Object.assign(
         new Error("Conecte o bot e pare o áudio antes de avançar a fila de vídeo"),
         { statusCode: 409 },
       );
     if (this.busy)
       throw Object.assign(new Error("Operação de vídeo em andamento"), { statusCode: 409 });
+
+    let handoffToAudio = false;
     this.busy = true;
     try {
       if (this.active) this.previousVideo = this.active;
       await this.stream.stop();
+
+      const currentHead = this.collections.mediaQueue.peek();
+      if (currentHead && currentHead.kind !== "video") {
+        this.active = undefined;
+        handoffToAudio = true;
+
+        return this.status;
+      }
 
       const next = this.collections.take();
       this.changed();
@@ -166,8 +202,8 @@ export class VideoPlaybackService {
         try {
           return await this.start(next);
         } catch (error) {
-          // A bounded queue is consumed at most once; failed torrents cannot stall later videos.
-          if (this.collections.entries().length) {
+          // A bounded queue is consumed at most once; failed items cannot stall later entries.
+          if (this.collections.mediaQueue.count() > 0) {
             this.busy = false;
 
             return await this.next();
@@ -182,6 +218,7 @@ export class VideoPlaybackService {
       return this.status;
     } finally {
       this.busy = false;
+      if (handoffToAudio) void Promise.resolve(this.onAudioNext?.()).catch(() => {});
     }
   }
   async previous() {
@@ -219,7 +256,7 @@ export class VideoPlaybackService {
     if (type === "video:stopped") this.collections.finish(this.historyId, "stopped");
     if (type === "video:error") {
       this.collections.finish(this.historyId, "error", (payload as { error?: string })?.error);
-      if (!this.busy && !this.autoAdvanceCancelled && this.collections.entries().length)
+      if (!this.busy && !this.autoAdvanceCancelled && this.collections.mediaQueue.count() > 0)
         queueMicrotask(() => {
           void this.next().catch(() => {});
         });

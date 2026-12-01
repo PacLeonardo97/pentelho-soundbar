@@ -3,8 +3,10 @@ import type { BotStatus, Command as BotCommand, PaginatedResponse, Sound } from 
 import { Action } from "../../components/Action";
 import { AutoChannelStatus } from "../../components/autoChannel/AutoChannelStatus";
 import { Card } from "../../components/Card";
+import { MediaQueue } from "../../components/queue/MediaQueue";
 import { Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
 import { muted } from "../../components/ui-styles";
+import { useVideoStatus } from "../../features/video/hooks";
 import { useApi } from "../../hooks/useApi";
 import type { Channel, HistoryEntry, User } from "../../types/api";
 import type { PlaybackStatus } from "../../types/music";
@@ -19,8 +21,15 @@ export function Dashboard() {
       "/playback/status",
       (status) => status.current,
     ),
+    video = useVideoStatus(),
     history = useApi<PaginatedResponse<HistoryEntry>>("/history?page=1&limit=8");
   const recent = history.data?.data ?? [];
+  const activeVideo = video.status?.currentVideo;
+  const nowPlaying = activeVideo
+    ? `Vídeo: ${activeVideo.title}`
+    : play.data
+      ? `${play.data.musicId ? "Música" : "Soundboard"}: ${play.data.title}`
+      : "Nenhuma mídia tocando";
 
   return (
     <>
@@ -34,15 +43,18 @@ export function Dashboard() {
         <Card title="Comandos" value={commands.data?.length ?? 0} />
       </div>
       <AutoChannelStatus />
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Panel>
-          <SectionHeading title="Reprodução" />
-          <p className={muted}>{play.data ? `Som #${play.data.soundId}` : "Nenhum som tocando"}</p>
-          <div className="mt-5 flex flex-wrap gap-2">
-            <Action label="Parar" path="/playback/stop" variant="secondary" />
-            <Action label="Pular" path="/playback/skip" />
-          </div>
-        </Panel>
+      <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
+        <div className="grid gap-4">
+          <Panel>
+            <SectionHeading title="Reprodução" />
+            <p className={muted}>{nowPlaying}</p>
+            <div className="mt-5 flex flex-wrap gap-2">
+              <Action label="Parar" path="/playback/stop" variant="secondary" />
+              <Action label="Pular" path="/playback/skip" />
+            </div>
+          </Panel>
+          <MediaQueue id="dashboard-queue-title" />
+        </div>
         <Panel>
           <SectionHeading title="Histórico recente" />
           {recent.length === 0 ? (

@@ -15,8 +15,10 @@ import {
   markSoundPlaying,
   recordSoundQueued,
 } from "../history/sound-history-adapter.js";
+import { type MediaQueueRecord, MediaQueueRepository } from "../queue/media-queue-repository.js";
 import { ts } from "../teamspeak/teamspeak.js";
 import { AudioPipeline } from "./audio-pipeline.js";
+
 export type QueueItem = {
   id: string;
   soundId: number;
@@ -29,28 +31,54 @@ export type QueueItem = {
   commandId?: number;
 };
 
-const savedQueue = db.prepare("SELECT value FROM settings WHERE key='music_queue'").get() as
-  { value: string } | undefined;
-let restoredQueue: QueueItem[] = [];
-if (savedQueue)
-  try {
-    const parsed: unknown = JSON.parse(savedQueue.value);
-    if (Array.isArray(parsed))
-      restoredQueue = parsed.filter((item): item is QueueItem =>
-        Boolean(
-          item &&
-          typeof item === "object" &&
-          typeof item.id === "string" &&
-          typeof item.soundId === "number" &&
-          typeof item.requestedBy === "string" &&
-          typeof item.source === "string",
-        ),
-      );
-  } catch {
-    /* Invalid persisted queue falls back to an empty queue. */
-  }
+export function toQueueRecord(item: QueueItem): MediaQueueRecord {
+  const request = {
+    requestedBy: item.requestedBy,
+    source: item.source,
+    ...(item.requestedName ? { requestedName: item.requestedName } : {}),
+    ...(item.commandName ? { commandName: item.commandName } : {}),
+    ...(item.commandId !== undefined ? { commandId: item.commandId } : {}),
+  };
+  if (item.musicId)
+    return {
+      id: item.id,
+      kind: "music",
+      payload: {
+        musicId: item.musicId,
+        ...(item.seekMs !== undefined ? { seekMs: item.seekMs } : {}),
+      },
+      request,
+    };
 
-const queuedIds = new Set(restoredQueue.map((item) => item.id));
+  return {
+    id: item.id,
+    kind: "sound",
+    payload: {
+      soundId: item.soundId,
+      ...(item.seekMs !== undefined ? { seekMs: item.seekMs } : {}),
+    },
+    request,
+  };
+}
+
+export function toQueueItem(
+  record: Extract<MediaQueueRecord, { kind: "sound" | "music" }>,
+): QueueItem {
+  return {
+    id: record.id,
+    soundId: record.kind === "sound" ? record.payload.soundId : 0,
+    ...(record.kind === "music" ? { musicId: record.payload.musicId } : {}),
+    ...(record.payload.seekMs !== undefined ? { seekMs: record.payload.seekMs } : {}),
+    requestedBy: record.request.requestedBy,
+    ...(record.request.requestedName ? { requestedName: record.request.requestedName } : {}),
+    ...(record.request.commandName ? { commandName: record.request.commandName } : {}),
+    ...(record.request.commandId !== undefined ? { commandId: record.request.commandId } : {}),
+    source: record.request.source,
+  };
+}
+
+const sharedMediaQueue = new MediaQueueRepository(db);
+const queuedIds = new Set(sharedMediaQueue.entries().map((item) => item.id));
 
 for (const row of db
   .prepare("SELECT id,queue_item_id FROM music_history WHERE status='queued'")
@@ -60,11 +88,19 @@ for (const row of db
       "UPDATE music_history SET status='interrupted',error_message='Fila não restaurada após reinicialização' WHERE id=?",
     ).run(row.id);
 
+for (const row of db
+  .prepare("SELECT id,queue_item_id FROM playback_history WHERE status='queued'")
+  .all() as Array<{ id: number; queue_item_id: string | null }>)
+  if (!row.queue_item_id || !queuedIds.has(row.queue_item_id))
+    db.prepare(
+      "UPDATE playback_history SET status='interrupted',error_message='Fila não restaurada após reinicialização' WHERE id=?",
+    ).run(row.id);
+
 export class Playback {
+  readonly mediaQueue: MediaQueueRepository;
   mediaLock = false;
-  queue: QueueItem[] = restoredQueue;
   current: QueueItem | null = null;
-  queueSuspended = restoredQueue.length > 0;
+  queueSuspended: boolean;
   volume = settings.volume;
   musicVolume = settings.musicVolume;
   progress = 0;
@@ -78,28 +114,86 @@ export class Playback {
   private stopped = false;
   private resumeWaiters: Array<() => void> = [];
   onChange?: (type: string, payload: unknown) => void;
+  onVideoNext?: () => Promise<void> | void;
+
+  constructor(mediaQueue: MediaQueueRepository = sharedMediaQueue) {
+    this.mediaQueue = mediaQueue;
+    this.queueSuspended = this.mediaQueue.count() > 0;
+  }
+
+  get queue(): QueueItem[] {
+    return this.mediaQueue
+      .entries()
+      .filter(
+        (record): record is Extract<MediaQueueRecord, { kind: "sound" | "music" }> =>
+          record.kind === "sound" || record.kind === "music",
+      )
+      .map(toQueueItem);
+  }
+
+  set queue(items: QueueItem[]) {
+    this.mediaQueue.replaceAll(items.map(toQueueRecord));
+  }
+
+  private emitQueueUpdated() {
+    this.onChange?.("playback.queue.updated", this.mediaQueue.listAll());
+  }
+
   enqueue(item: QueueItem) {
-    if (this.mediaLock)
-      throw Object.assign(new Error("Pare o vídeo antes de reproduzir música ou efeito sonoro"), {
-        statusCode: 409,
-      });
     if (item.musicId && this.queue.length >= MUSIC_MAX_QUEUE_SIZE)
-      throw new Error("Fila de músicas cheia");
+      throw Object.assign(new Error("Fila de músicas cheia"), { statusCode: 409 });
     if (item.musicId) recordMusicQueued(db, item);
     else recordSoundQueued(db, item);
     this.queueSuspended = !ts.status.connected;
-    this.queue.push(item);
-    this.onChange?.("playback.queue.updated", this.queue);
+    this.mediaQueue.add(toQueueRecord(item));
+    this.emitQueueUpdated();
     if (this.current) this.prefetchNext();
     void this.next();
 
     return item;
   }
+
+  advanceFromQueue() {
+    this.queueSuspended = !ts.status.connected;
+    void this.next();
+  }
+
+  removeFromQueue(id: string) {
+    const removed = this.mediaQueue.remove(id);
+    if (removed?.kind === "music") finishMusic(db, removed.id, "cancelled");
+    else if (removed?.kind === "sound") finishSound(db, removed.id, "cancelled");
+    this.syncPrefetch();
+    this.emitQueueUpdated();
+
+    return removed;
+  }
+
+  clearQueue() {
+    const removed = this.mediaQueue.clear();
+
+    for (const item of removed) {
+      if (item.kind === "music") finishMusic(db, item.id, "cancelled");
+      else if (item.kind === "sound") finishSound(db, item.id, "cancelled");
+    }
+
+    this.syncPrefetch();
+    this.emitQueueUpdated();
+
+    return removed;
+  }
+
+  reorderQueue(ids: string[]) {
+    this.mediaQueue.reorder(ids);
+    this.syncPrefetch();
+    this.emitQueueUpdated();
+  }
+
   private clearPrefetch() {
     this.prepared?.pipeline.close();
     this.prepared = undefined;
     this.attemptedPrefetch = undefined;
   }
+
   private createPipeline(item: QueueItem) {
     if (item.musicId) {
       const track = db
@@ -121,8 +215,10 @@ export class Playback {
       volume: Math.min(1, Math.max(0, ((this.volume / 100) * sound.volume) / 100)),
     });
   }
+
   syncPrefetch() {
-    const item = this.queue[0];
+    const head = this.mediaQueue.peek();
+    const item = head?.kind === "music" ? toQueueItem(head) : undefined;
     if (this.prepared && this.prepared.itemId !== item?.id) this.clearPrefetch();
     if (
       !this.current ||
@@ -144,9 +240,11 @@ export class Playback {
       });
     }
   }
+
   private prefetchNext() {
     this.syncPrefetch();
   }
+
   private takePipeline(item: QueueItem) {
     const prepared = this.prepared;
     if (prepared?.itemId === item.id && !prepared.pipeline.error) {
@@ -164,10 +262,26 @@ export class Playback {
 
     return this.createPipeline(item);
   }
-  private async next() {
-    if (this.mediaLock || this.queueSuspended || this.current || !this.queue.length) return;
 
-    const item = this.queue.shift()!;
+  private async next() {
+    if (this.mediaLock || this.queueSuspended || this.current) return;
+
+    const head = this.mediaQueue.peek();
+    if (!head) return;
+
+    if (head.kind === "video") {
+      this.clearPrefetch();
+      void Promise.resolve(this.onVideoNext?.()).catch(() => {});
+
+      return;
+    }
+
+    const popped = this.mediaQueue.takeIf(
+      (record) => record.kind === "sound" || record.kind === "music",
+    );
+    if (!popped || popped.kind === "video") return;
+
+    const item = toQueueItem(popped);
     this.current = item;
     this.stopped = false;
     this.paused = false;
@@ -182,7 +296,7 @@ export class Playback {
       markSoundPlaying(db, item.id, ts.status.channelId);
     }
 
-    this.onChange?.("playback.queue.updated", this.queue);
+    this.emitQueueUpdated();
     this.onChange?.("playback.started", item);
     try {
       if (!ts.status.connected) throw new Error("Bot desconectado");
@@ -203,6 +317,7 @@ export class Playback {
       this.finishItem(item, completed);
     }
   }
+
   private async waitUntilPlaying(clock: AudioFrameClock) {
     if (this.paused) {
       await new Promise<void>((resolve) => this.resumeWaiters.push(resolve));
@@ -213,6 +328,7 @@ export class Playback {
 
     return !this.stopped && !this.paused;
   }
+
   private async transmit(item: QueueItem, pipeline: AudioPipeline) {
     const encoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
     if (ts.streamClient) {
@@ -255,10 +371,12 @@ export class Playback {
       encoder.delete();
     }
   }
+
   private recordCompletion(item: QueueItem) {
     if (item.musicId) finishMusic(db, item.id, "completed");
     else finishSound(db, item.id, "completed");
   }
+
   private recordFailure(item: QueueItem, error: unknown) {
     if (this.restartItem) return;
 
@@ -280,6 +398,7 @@ export class Playback {
       );
     if (!interrupted) this.onChange?.("playback.error", { item, error: message });
   }
+
   private finishItem(item: QueueItem, completed: boolean) {
     this.active?.close();
     this.active = undefined;
@@ -287,18 +406,18 @@ export class Playback {
     this.progress = 0;
     this.paused = false;
     if (this.restartItem) {
-      this.queue.unshift(this.restartItem);
+      this.mediaQueue.add(toQueueRecord(this.restartItem), true);
       this.restartItem = null;
     } else if (completed && this.repeat !== "off") {
       const again = { ...item, id: randomUUID(), seekMs: 0 };
-      if (this.repeat === "one") this.queue.unshift(again);
-      else this.queue.push(again);
+      this.mediaQueue.add(toQueueRecord(again), this.repeat === "one");
     }
 
-    if (!this.queue.length) this.clearPrefetch();
-    this.onChange?.("playback.queue.updated", this.queue);
+    if (!this.mediaQueue.count()) this.clearPrefetch();
+    this.emitQueueUpdated();
     void this.next();
   }
+
   stop() {
     this.clearPrefetch();
     this.stopped = true;
@@ -307,23 +426,28 @@ export class Playback {
     if (ts.status.connected) ts.send(new Uint8Array(0));
     this.onChange?.("playback.stopped", this.current);
   }
+
   suspendForIdle() {
     this.queueSuspended = true;
     this.stop();
   }
+
   resumeAfterIdle(resumePlayback: boolean) {
     this.queueSuspended = !resumePlayback;
     if (resumePlayback) void this.next();
   }
+
   skip() {
     this.stop();
   }
+
   pause() {
     if (!this.current || this.paused) return;
     this.paused = true;
     this.active?.pause();
     this.onChange?.("playback.paused", this.current);
   }
+
   resume() {
     if (!this.paused) return;
     this.paused = false;
@@ -332,37 +456,39 @@ export class Playback {
     for (const resolve of this.resumeWaiters.splice(0)) resolve();
     this.onChange?.("playback.resumed", this.current);
   }
-  shuffle() {
-    for (let i = this.queue.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
-    }
 
+  shuffle() {
+    this.mediaQueue.shuffle();
     this.syncPrefetch();
-    this.onChange?.("playback.queue.updated", this.queue);
+    this.emitQueueUpdated();
   }
+
   seek(ms: number) {
     if (!this.current || !Number.isFinite(ms) || ms < 0) throw new Error("Posição inválida");
     this.restartItem = { ...this.current, seekMs: Math.floor(ms) };
     this.stop();
   }
+
   previous() {
     if (!this.previousItem) throw new Error("Nenhum áudio anterior");
-    this.queue.unshift({ ...this.previousItem, id: randomUUID(), seekMs: 0 });
+    this.mediaQueue.add(toQueueRecord({ ...this.previousItem, id: randomUUID(), seekMs: 0 }), true);
     if (this.current) this.stop();
     else void this.next();
   }
+
   cycleRepeat() {
     this.repeat = this.repeat === "off" ? "one" : this.repeat === "one" ? "all" : "off";
     this.onChange?.("playback.repeat.changed", this.repeat);
 
     return this.repeat;
   }
+
   setVolume(value: number) {
     this.volume = Math.max(0, Math.min(100, value));
     settingsService.update({ volume: this.volume });
     this.onChange?.("playback.volume.changed", this.volume);
   }
+
   setMusicVolume(value: number) {
     if (!Number.isInteger(value) || value < 0 || value > 100)
       throw new Error("Volume da música deve estar entre 0 e 100");
@@ -371,4 +497,5 @@ export class Playback {
     this.onChange?.("playback.music_volume.changed", value);
   }
 }
+
 export const playback = new Playback();

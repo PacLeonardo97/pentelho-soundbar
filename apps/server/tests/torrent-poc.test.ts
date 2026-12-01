@@ -270,6 +270,7 @@ void test(
       "005_video_collections.sql",
       "006_history.sql",
       "007_torrent_sources.sql",
+      "008_unified_queue.sql",
     ]) {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed repository migrations in an isolated in-memory test DB.
       db.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));

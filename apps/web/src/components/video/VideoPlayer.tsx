@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  AudioLines,
   Eye,
   Gauge,
+  ListMusic,
   Pause,
   Play,
   Repeat,
@@ -14,12 +16,15 @@ import {
 import { useState } from "react";
 
 import { useVideoQueue } from "../../features/video/hooks";
+import { type MusicPlayerModel, useMusicPlayer } from "../../hooks/useMusicPlayer";
 import { useVideoPlayer, type VideoModel } from "../../hooks/useVideoPlayer";
 import { cx } from "../../lib/class-names";
 import { videoApi } from "../../lib/video-api";
 import { usePlaybackTimeline } from "../../state/playback-timeline";
+import type { QueueItem } from "../../types/music";
 import type { VideoStatus } from "../../types/video";
 import { videoProvider, videoStates, videoTime } from "../../types/video";
+import { MusicElapsed } from "../music/MusicControls";
 import { Button, Panel, SectionHeading } from "../ui";
 import { videoTone } from "../ui-styles";
 import { TorrentStats } from "./TorrentStats";
@@ -42,15 +47,49 @@ function usePosition() {
 
 const controlClass = "px-2 text-xs";
 
-function statusColor(status?: VideoStatus) {
+function statusColor(status?: VideoStatus, audioCurrent?: QueueItem | null, audioPaused?: boolean) {
   if (status?.state === "playing") return "bg-emerald-400";
   if (status?.state === "error") return "bg-rose-400";
+  if (status?.currentVideo) return "bg-amber-400";
+  if (audioCurrent) return audioPaused ? "bg-amber-400" : "bg-blue-400";
 
-  return status?.currentVideo ? "bg-amber-400" : "bg-slate-600";
+  return "bg-slate-600";
 }
 
-function PlayerMetadata({ status }: { status?: VideoStatus }) {
+function AudioMetadata({
+  audioCurrent,
+  audioPaused,
+}: {
+  audioCurrent: QueueItem;
+  audioPaused?: boolean;
+}) {
+  const kind = audioCurrent.musicId ? "MÚSICA" : "SOUNDBOARD";
+
+  return (
+    <div className="grid min-w-0 content-center gap-2">
+      <span className="text-[10px] font-extrabold tracking-[0.12em] text-indigo-300">
+        {audioPaused ? `PAUSADO · ${kind}` : `REPRODUZINDO · ${kind}`}
+      </span>
+      <strong className="line-clamp-2 text-lg text-slate-50">{audioCurrent.title}</strong>
+      <p className="text-xs text-slate-400">
+        <MusicElapsed current={audioCurrent} />
+      </p>
+    </div>
+  );
+}
+
+function PlayerMetadata({
+  status,
+  audioCurrent,
+  audioPaused,
+}: {
+  status?: VideoStatus;
+  audioCurrent?: QueueItem | null;
+  audioPaused?: boolean;
+}) {
   const current = status?.currentVideo;
+  if (!current && audioCurrent)
+    return <AudioMetadata audioCurrent={audioCurrent} audioPaused={audioPaused} />;
 
   return (
     <div className="grid min-w-0 content-center gap-2">
@@ -58,12 +97,12 @@ function PlayerMetadata({ status }: { status?: VideoStatus }) {
         {status ? videoStates[status.state]?.toUpperCase() : "CARREGANDO ESTADO"}
       </span>
       <strong className="line-clamp-2 text-lg text-slate-50">
-        {current?.title ?? "Nenhum vídeo transmitindo"}
+        {current?.title ?? "Nenhuma mídia transmitindo"}
       </strong>
       <p className="text-xs text-slate-400">
         {current
           ? `${videoProvider(current.provider)} · ${status?.resolution || "Resolução indisponível"} · ${status?.fps ?? "—"} FPS`
-          : "Escolha um vídeo ou adicione itens à fila."}
+          : "Escolha um vídeo, música ou som para adicionar à fila."}
       </p>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
         <span className="flex items-center gap-1.5">
@@ -79,7 +118,15 @@ function PlayerMetadata({ status }: { status?: VideoStatus }) {
   );
 }
 
-function PlayerSummary({ status }: { status?: VideoStatus }) {
+function PlayerSummary({
+  status,
+  audioCurrent,
+  audioPaused,
+}: {
+  status?: VideoStatus;
+  audioCurrent?: QueueItem | null;
+  audioPaused?: boolean;
+}) {
   const current = status?.currentVideo;
 
   return (
@@ -92,12 +139,16 @@ function PlayerSummary({ status }: { status?: VideoStatus }) {
       <div className="grid gap-4 rounded-xl border border-[#344763] bg-[#1c2940] p-4 sm:grid-cols-[150px_minmax(0,1fr)]">
         {current ? (
           <VideoThumbnail video={current} className="w-full" />
+        ) : audioCurrent ? (
+          <div className="grid aspect-video place-items-center rounded-lg bg-[#223252] text-indigo-300">
+            {audioCurrent.musicId ? <ListMusic size={34} /> : <AudioLines size={34} />}
+          </div>
         ) : (
           <div className="grid aspect-video place-items-center rounded-lg bg-[#253657] text-sm text-slate-500">
-            Sem vídeo
+            Sem mídia
           </div>
         )}
-        <PlayerMetadata status={status} />
+        <PlayerMetadata status={status} audioCurrent={audioCurrent} audioPaused={audioPaused} />
       </div>
       {status?.error && (
         <p className="mt-3 rounded-lg border border-rose-800 bg-rose-950/50 px-3 py-2 text-sm text-rose-200">
@@ -118,7 +169,7 @@ function Progress({ status }: { status?: VideoStatus }) {
 
   return (
     <div className="mt-5">
-      <div className="mb-2 flex justify-between gap-4 text-xs text-slate-400">
+      <div className="mb-2 flex justify-between gap-4 text-xs text-slate-400 tabular-nums">
         <span>{videoTime(position)}</span>
         <span>{videoTime(status?.duration ?? 0)}</span>
       </div>
@@ -132,53 +183,83 @@ function Progress({ status }: { status?: VideoStatus }) {
   );
 }
 
-function TransportControls({ model }: { model: VideoModel }) {
-  const { queue } = useVideoQueue();
+function audioTransportFlags(audio: MusicPlayerModel, busy: boolean, audioCurrent: QueueItem) {
+  const paused = Boolean(audio.status?.paused);
+
+  return {
+    audioCurrent,
+    previousDisabled: busy,
+    pauseDisabled: paused,
+    resumeDisabled: !paused,
+    nextDisabled: busy,
+    stopDisabled: busy,
+  };
+}
+
+function videoTransportFlags(model: VideoModel, audio: MusicPlayerModel, queueLength: number) {
   const status = model.status;
-  const active = Boolean(status?.currentVideo);
-  const transitioning = ["resolving", "buffering", "connecting", "stopping"].includes(
-    status?.state ?? "",
-  );
+  const videoActive = Boolean(status?.currentVideo);
+  const audioCurrent = !videoActive ? (audio.status?.current ?? null) : null;
+  if (audioCurrent) return audioTransportFlags(audio, model.busy, audioCurrent);
+
+  const state = status?.state ?? "";
+  const transitioning = ["resolving", "buffering", "connecting", "stopping"].includes(state);
+
+  return {
+    audioCurrent: null as QueueItem | null,
+    previousDisabled: model.busy || transitioning,
+    pauseDisabled: !videoActive || state !== "playing" || model.busy,
+    resumeDisabled: !videoActive || state !== "paused" || model.busy,
+    nextDisabled: model.busy || transitioning || (!videoActive && queueLength === 0),
+    stopDisabled: !videoActive || model.busy || state === "stopping",
+  };
+}
+
+function TransportControls({ model, audio }: { model: VideoModel; audio: MusicPlayerModel }) {
+  const { queue } = useVideoQueue();
+  const flags = videoTransportFlags(model, audio, queue.length);
+  const dispatch = (videoAction: string, audioAction: string) => () =>
+    flags.audioCurrent ? void audio.control(audioAction) : void model.control(videoAction);
 
   return (
     <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-5">
       <Button
         variant="secondary"
         className={controlClass}
-        disabled={model.busy || transitioning}
-        onClick={() => void model.control("previous")}
+        disabled={flags.previousDisabled}
+        onClick={dispatch("previous", "previous")}
       >
         <SkipBack size={16} /> Anterior
       </Button>
       <Button
         variant="secondary"
         className={controlClass}
-        disabled={!active || status?.state !== "playing" || model.busy}
-        onClick={() => void model.control("pause")}
+        disabled={flags.pauseDisabled}
+        onClick={dispatch("pause", "pause")}
       >
         <Pause size={16} /> Pausar
       </Button>
       <Button
         variant="secondary"
         className={controlClass}
-        disabled={!active || status?.state !== "paused" || model.busy}
-        onClick={() => void model.control("resume")}
+        disabled={flags.resumeDisabled}
+        onClick={dispatch("resume", "resume")}
       >
         <Play size={16} /> Retomar
       </Button>
       <Button
         variant="secondary"
         className={controlClass}
-        disabled={model.busy || transitioning || (!active && queue.length === 0)}
-        onClick={() => void model.control("next")}
+        disabled={flags.nextDisabled}
+        onClick={dispatch("next", "skip")}
       >
         <SkipForward size={16} /> Próximo
       </Button>
       <Button
         variant="secondary"
         className={controlClass}
-        disabled={!active || model.busy || status?.state === "stopping"}
-        onClick={() => void model.control("stop")}
+        disabled={flags.stopDisabled}
+        onClick={dispatch("stop", "stop")}
       >
         <Square size={14} /> Parar
       </Button>
@@ -186,10 +267,11 @@ function TransportControls({ model }: { model: VideoModel }) {
   );
 }
 
-function PlaybackOptions({ model }: { model: VideoModel }) {
+function PlaybackOptions({ model, audio }: { model: VideoModel; audio: MusicPlayerModel }) {
   const { queue } = useVideoQueue();
   const states = ["off", "one", "all"] as const;
-  const repeat = model.status?.repeat ?? "off";
+  const audioOnly = !model.status?.currentVideo && Boolean(audio.status?.current);
+  const repeat = audioOnly ? (audio.status?.repeat ?? "off") : (model.status?.repeat ?? "off");
   const repeatLabel = repeat === "one" ? "uma" : repeat === "all" ? "todas" : "desligada";
 
   return (
@@ -205,6 +287,12 @@ function PlaybackOptions({ model }: { model: VideoModel }) {
         variant="subtle"
         disabled={model.busy}
         onClick={() => {
+          if (audioOnly) {
+            void audio.control("repeat");
+
+            return;
+          }
+
           const next = states[(states.indexOf(repeat) + 1) % states.length];
           void model.control("repeat", { repeat: next });
         }}
@@ -243,7 +331,7 @@ function PlayerSliders({ model }: { model: VideoModel }) {
     <div className="mt-5 grid gap-5 border-t border-[#2d3b50] pt-5">
       <div className="grid gap-2">
         <span id="video-seek-label" className="flex justify-between text-sm text-slate-300">
-          Posição <strong>{videoTime(seek)}</strong>
+          Posição <strong className="tabular-nums">{videoTime(seek)}</strong>
         </span>
         <input
           aria-labelledby="video-seek-label"
@@ -263,7 +351,7 @@ function PlayerSliders({ model }: { model: VideoModel }) {
           <span className="flex items-center gap-2">
             <Volume2 size={16} /> Volume
           </span>
-          <strong>{volume}%</strong>
+          <strong className="tabular-nums">{volume}%</strong>
         </span>
         <input
           aria-labelledby="video-volume-label"
@@ -284,23 +372,34 @@ function PlayerSliders({ model }: { model: VideoModel }) {
 
 export function VideoPlayer() {
   const model = useVideoPlayer();
+  const audio = useMusicPlayer();
+  const audioCurrent = !model.status?.currentVideo ? (audio.status?.current ?? null) : null;
 
   return (
     <Panel aria-labelledby="video-player-title">
       <SectionHeading
         id="video-player-title"
         title="Player atual"
-        description="Controle remoto da transmissão no cliente oficial do TeamSpeak 6."
+        description="Controle remoto da transmissão ativa no TeamSpeak 6."
       >
-        <span className={cx("mt-2 size-2.5 shrink-0 rounded-full", statusColor(model.status))} />
+        <span
+          className={cx(
+            "mt-2 size-2.5 shrink-0 rounded-full",
+            statusColor(model.status, audioCurrent, audio.status?.paused),
+          )}
+        />
       </SectionHeading>
-      <PlayerSummary status={model.status} />
+      <PlayerSummary
+        status={model.status}
+        audioCurrent={audioCurrent}
+        audioPaused={audio.status?.paused}
+      />
       {model.status?.currentVideo?.provider === "torrent" && (
         <TorrentStats videoId={model.status.currentVideo.id} />
       )}
       <Progress status={model.status} />
-      <TransportControls model={model} />
-      <PlaybackOptions model={model} />
+      <TransportControls model={model} audio={audio} />
+      <PlaybackOptions model={model} audio={audio} />
       <PlayerSliders model={model} />
     </Panel>
   );

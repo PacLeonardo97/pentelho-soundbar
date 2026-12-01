@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { useMusicActions } from "../features/music/hooks";
+import { useMediaQueue } from "../features/queue/hooks";
 import { api } from "../lib/api";
 import { useFeatureUI } from "../state/feature-ui";
-import type { PlaybackStatus, QueueItem } from "../types/music";
+import type { PlaybackStatus } from "../types/music";
 import { useApi } from "./useApi";
 
 const metadata = (status: PlaybackStatus) => ({
@@ -14,13 +15,13 @@ const metadata = (status: PlaybackStatus) => ({
 });
 export function useMusicPlayer() {
   const status = useApi<PlaybackStatus>("/playback/status", metadata);
-  const queue = useApi<QueueItem[]>("/playback/queue");
+  const { queue } = useMediaQueue();
   const actions = useMusicActions();
 
   return {
     ...actions,
     status: status.data,
-    queue: queue.data ?? [],
+    queue,
     seek: (seconds: string) =>
       actions.control("seek", { positionMs: Math.floor(Number(seconds) * 1000) }),
   };

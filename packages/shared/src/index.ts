@@ -95,6 +95,21 @@ export interface VideoPlaybackStatus {
 }
 
 export type VideoQueueItem = { id: string; video: VideoItem };
+export type MediaQueueKind = "sound" | "music" | "video";
+export interface UnifiedQueueItem {
+  id: string;
+  kind: MediaQueueKind;
+  title: string;
+  provider?: VideoProvider | "soundboard" | "youtube_music" | "spotify";
+  durationMs: number | null;
+  sizeBytes?: number;
+  requestedBy: string;
+  requestedName?: string;
+  source: "teamspeak" | "web" | "api" | "event";
+  soundId?: number;
+  musicId?: number;
+  video?: VideoItem;
+}
 export type VideoHistoryItem = {
   id: string;
   video: VideoItem;
