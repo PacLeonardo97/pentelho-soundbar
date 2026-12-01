@@ -49,7 +49,11 @@ export function useTorrentForm(onQueued: () => void) {
       setPage(1);
       form.setFieldValue(
         "fileIndex",
-        value.files.meta.total === 1 ? String(value.files.data[0]!.index) : "",
+        value.declaredOnly
+          ? "-1"
+          : value.files.meta.total === 1
+            ? String(value.files.data[0]!.index)
+            : "",
       );
     },
   });
@@ -76,7 +80,7 @@ export function useTorrentForm(onQueued: () => void) {
         magnet: magnetSchema,
         title: z.string().max(200),
         description: z.string().max(5000),
-        fileIndex: z.string().regex(/^\d+$/),
+        fileIndex: z.string().regex(/^(?:-1|\d+)$/),
       }),
     },
     onSubmit: async ({ value }) => {

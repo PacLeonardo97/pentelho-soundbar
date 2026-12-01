@@ -24,7 +24,7 @@ export type VideoInput =
   | {
       provider: "torrent";
       resolutionId: string;
-      fileIndex: number;
+      fileIndex?: number;
       title?: string;
       description?: string;
     };

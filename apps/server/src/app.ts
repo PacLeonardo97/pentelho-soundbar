@@ -79,7 +79,7 @@ export async function createApp() {
   };
 
   autoChannel.onEvent = (type, payload) => {
-    app.log.info({ type, payload }, "auto channel");
+    // app.log.info({ type, payload }, "auto channel");
     broadcast(type, payload);
   };
 

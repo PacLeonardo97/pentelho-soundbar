@@ -201,7 +201,15 @@ export class VideoStreamService {
       if (signal.aborted) return;
       this.status.torrent = metrics;
       this.emit("video:torrent", { videoId: id, ...metrics });
-      if (this.status.state === "PLAYING" && metrics.swarm !== "connected") this.state("BUFFERING");
+      if (this.status.state === "PLAYING" && metrics.swarm !== "connected") {
+        this.state("BUFFERING");
+      } else if (
+        this.status.state === "BUFFERING" &&
+        metrics.swarm === "connected" &&
+        this.firstVideo
+      ) {
+        this.state("PLAYING");
+      }
     };
   }
   private async resolveOrConsumePrefetch(
@@ -573,6 +581,7 @@ export class VideoStreamService {
     if (this.status.state !== "PLAYING")
       throw Object.assign(new Error("Nenhum vídeo em reprodução"), { statusCode: 409 });
     this.source?.pause();
+    this.torrent?.setPaused(true);
     this.state("PAUSED");
     this.emit("video:paused", this.status);
 
@@ -584,6 +593,7 @@ export class VideoStreamService {
     if (this.status.state !== "PAUSED")
       throw Object.assign(new Error("Nenhum vídeo pausado"), { statusCode: 409 });
     this.source?.resume();
+    this.torrent?.setPaused(false);
     this.state(this.firstVideo ? "PLAYING" : "CONNECTING");
     this.emit("video:resumed", this.status);
 

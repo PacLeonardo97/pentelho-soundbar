@@ -10,7 +10,12 @@ import { performance } from "node:perf_hooks";
 import type WebTorrent from "webtorrent";
 import type { Torrent as SdkTorrent } from "webtorrent";
 
-import { TORRENT_LIMITS } from "../../../config/constants/torrent.constants.js";
+import { TORRENT_DHT, TORRENT_LIMITS } from "../../../config/constants/torrent.constants.js";
+import {
+  type DhtNodeStore,
+  parsePublicIpv4Node,
+  type PublicDhtNode,
+} from "./dht-node-repository.js";
 import { noopTorrentLogger, type TorrentLogger } from "./metadata.js";
 import {
   type DnsResolver,
@@ -21,6 +26,8 @@ import {
   type VerifiedMetadataSource,
 } from "./security.js";
 
+export { parsePublicIpv4Node, type PublicDhtNode } from "./dht-node-repository.js";
+
 const DEFAULT_DHT_BOOTSTRAP_HOSTS: ReadonlyArray<readonly [string, number]> = [
   ["dht.transmissionbt.com", 6881],
   ["dht.libtorrent.org", 25401],
@@ -29,15 +36,28 @@ const DEFAULT_DHT_BOOTSTRAP_HOSTS: ReadonlyArray<readonly [string, number]> = [
   ["dht.aelitis.com", 6881],
 ];
 
-const DHT_MIN_HEALTHY_NODES = 16;
+export type DhtBootstrapState =
+  "idle" | "bootstrapping" | "recovering" | "ready" | "degraded" | "unavailable";
+
+export type DhtBootstrapMode = "idle" | "persisted" | "bootstrap" | "contingency";
 
 export type DhtDiagnostics = {
+  bootstrapMode: DhtBootstrapMode;
+  bootstrapState: DhtBootstrapState;
   listeningPort: number | null;
   bootstrapResolved: string[];
-  bootstrapStartedAtMs: number;
-  bootstrapReadyMs: number | null;
-  nodesDiscovered: number;
+  knownNodes: number;
+  restoredNodes: number;
+  discoveredNodes: number;
+  peerPortNodes: number;
+  discardedNodes: number;
+  availableNodes: number;
   routingTableSize: number;
+  contingencyBootstrapActivations: number;
+  bootstrapStartedAtMs: number;
+  firstNodeMs: number | null;
+  bootstrapReadyMs: number | null;
+  bootstrapRecoveryAttempts: number;
   peersDiscovered: number;
   queriesSent: number;
   responsesReceived: number;
@@ -70,7 +90,8 @@ export type ClientFactory = (
   peers?: string[];
   dhtError?: () => Error | undefined;
   dhtStats?: () => DhtDiagnostics | undefined;
-  ensureDhtReady?: () => Promise<void>;
+  ensureDhtReady?: (signal?: AbortSignal) => Promise<void>;
+  onPeerPort?: (host: string, port: number) => void;
 }>;
 
 type DispatchOptions = {
@@ -292,6 +313,11 @@ export function createPublicUdpSocket(
 ): Socket {
   const socket = createSocket("udp4");
   const rawSend = socket.send.bind(socket);
+  let closed = false;
+
+  socket.once("close", () => {
+    closed = true;
+  });
 
   if (counters) {
     socket.on("message", () => {
@@ -310,6 +336,10 @@ export function createPublicUdpSocket(
     const addressIndex = hasOffsetLength ? 4 : 2;
     const target = typeof args[addressIndex] === "string" ? args[addressIndex] : undefined;
 
+    const failSend = (error: Error) => {
+      if (callback) queueMicrotask(() => callback(error));
+    };
+
     const rejectBlocked = () => {
       if (counters) counters.blockedSends++;
 
@@ -317,12 +347,26 @@ export function createPublicUdpSocket(
         torrentError("Conexão bloqueada por política de segurança", 400),
         { code: "EACCES" },
       );
-      if (callback) queueMicrotask(() => callback(error));
+      failSend(error);
+    };
+
+    const forwardSend = (params: unknown[]) => {
+      if (closed) {
+        failSend(new Error("UDP socket closed"));
+
+        return;
+      }
+
+      if (counters) counters.queriesSent++;
+      try {
+        (rawSend as (...sendParams: unknown[]) => void)(...params);
+      } catch (error) {
+        failSend(error instanceof Error ? error : new Error(String(error)));
+      }
     };
 
     if (target === undefined) {
-      if (counters) counters.queriesSent++;
-      (rawSend as (...params: unknown[]) => void)(...args);
+      forwardSend(args);
 
       return;
     }
@@ -336,24 +380,27 @@ export function createPublicUdpSocket(
         return;
       }
 
-      if (counters) counters.queriesSent++;
-      (rawSend as (...params: unknown[]) => void)(...args);
+      forwardSend(args);
 
       return;
     }
 
-    void resolvePublicHost(bare, resolver, 4).then((resolved) => {
-      if (!resolved.ok) {
-        rejectBlocked();
+    void resolvePublicHost(bare, resolver, 4).then(
+      (resolved) => {
+        if (!resolved.ok) {
+          rejectBlocked();
 
-        return;
-      }
+          return;
+        }
 
-      const pinnedArgs = [...args];
-      pinnedArgs[addressIndex] = resolved.address;
-      if (counters) counters.queriesSent++;
-      (rawSend as (...params: unknown[]) => void)(...pinnedArgs);
-    });
+        const pinnedArgs = [...args];
+        pinnedArgs[addressIndex] = resolved.address;
+        forwardSend(pinnedArgs);
+      },
+      (error: unknown) => {
+        failSend(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
   }) as Socket["send"];
 
   return socket;
@@ -398,27 +445,75 @@ type InternalDht = {
   address?: () => { port: number } | null;
   toJSON?: () => { nodes?: unknown[] };
   lookup?: (infoHash: Buffer | string, cb?: () => void) => void;
+  addNode?: (node: { host: string; port: number }) => void;
 };
+
+export type SharedTorrentRuntimeOptions = {
+  nodeStore?: DhtNodeStore;
+  bootstrapHosts?: ReadonlyArray<readonly [string, number]>;
+  resolver?: DnsResolver;
+};
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+
+    timer.unref();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /**
  * Shared persistent WebTorrent + DHT runtime for the backend lifecycle.
- * Reuses a warm DHT routing table across metadata() and open() calls while isolating
- * and destroying individual torrents when each operation ends.
+ * Implements Tixati's self-sustaining DHT strategy:
+ * - Persists verified public IPv4 DHT nodes in SQLite and restores them on startup.
+ * - Uses public bootstrap servers only as contingency when persisted nodes are insufficient/stale.
+ * - Continuously refreshes the routing table, prunes old/invalid nodes, and ingests BEP 5 PORT nodes.
  */
 export class SharedTorrentRuntime {
   private client?: Client;
   private initPromise?: Promise<Client>;
+  private warmPromise?: Promise<void>;
+  private contingencyPromise?: Promise<void>;
   private destroyed = false;
   private dhtFailure?: Error;
-  private bootstrapRetryTimer?: ReturnType<typeof setInterval>;
+  private recoveryTimer?: ReturnType<typeof setTimeout>;
+  private contingencyTimer?: ReturnType<typeof setTimeout>;
+  private refreshTimer?: ReturnType<typeof setInterval>;
+  private persistTimer?: ReturnType<typeof setInterval>;
+  private recoveryAttempt = 0;
+  private hasPersistedOnce = false;
+  private readonly nodeStore?: DhtNodeStore;
+  private readonly bootstrapHosts: ReadonlyArray<readonly [string, number]>;
+  private readonly resolver?: DnsResolver;
   private readonly counters = { queriesSent: 0, responsesReceived: 0, blockedSends: 0 };
   private diagnostics: DhtDiagnostics = {
+    bootstrapMode: "idle",
+    bootstrapState: "idle",
     listeningPort: null,
     bootstrapResolved: [],
-    bootstrapStartedAtMs: 0,
-    bootstrapReadyMs: null,
-    nodesDiscovered: 0,
+    knownNodes: 0,
+    restoredNodes: 0,
+    discoveredNodes: 0,
+    peerPortNodes: 0,
+    discardedNodes: 0,
+    availableNodes: 0,
     routingTableSize: 0,
+    contingencyBootstrapActivations: 0,
+    bootstrapStartedAtMs: 0,
+    firstNodeMs: null,
+    bootstrapReadyMs: null,
+    bootstrapRecoveryAttempts: 0,
     peersDiscovered: 0,
     queriesSent: 0,
     responsesReceived: 0,
@@ -426,11 +521,46 @@ export class SharedTorrentRuntime {
     lastError: null,
   };
 
-  constructor(private readonly logger: TorrentLogger = noopTorrentLogger) {}
+  constructor(
+    private readonly logger: TorrentLogger = noopTorrentLogger,
+    options: SharedTorrentRuntimeOptions = {},
+  ) {
+    this.nodeStore = options.nodeStore;
+    this.bootstrapHosts = options.bootstrapHosts ?? DEFAULT_DHT_BOOTSTRAP_HOSTS;
+    this.resolver = options.resolver;
+  }
+
+  private clearTimers() {
+    if (this.recoveryTimer) {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
+
+    if (this.contingencyTimer) {
+      clearTimeout(this.contingencyTimer);
+      this.contingencyTimer = undefined;
+    }
+
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = undefined;
+    }
+
+    if (this.persistTimer) {
+      clearInterval(this.persistTimer);
+      this.persistTimer = undefined;
+    }
+  }
 
   async initialize(): Promise<Client> {
     if (this.destroyed) throw torrentError("Runtime torrent encerrado", 503);
     if (this.client && !this.client.destroyed) return this.client;
+    if (this.client?.destroyed) {
+      this.logger.warn({}, "shared torrent client was destroyed unexpectedly; recreating runtime");
+      this.clearTimers();
+      this.client = undefined;
+    }
+
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = this.createSharedClient().finally(() => {
@@ -440,23 +570,246 @@ export class SharedTorrentRuntime {
     return this.initPromise;
   }
 
+  /** Persist active verified DHT routing-table nodes into SQLite and prune stale/invalid rows. */
+  persistNodes(): void {
+    if (!this.nodeStore || !this.client || this.client.destroyed) return;
+
+    const dht = Reflect.get(this.client, "dht") as InternalDht | undefined;
+    const nodes = dht?.toJSON?.().nodes ?? [];
+
+    try {
+      let saved = 0;
+      if (nodes.length > 0) {
+        const result = this.nodeStore.upsertMany(nodes, "dht");
+        saved = result.saved;
+        this.diagnostics.discardedNodes += result.discarded;
+      }
+
+      const pruned = this.nodeStore.prune();
+      this.diagnostics.discardedNodes += pruned;
+      this.diagnostics.knownNodes = this.nodeStore.count();
+
+      if (saved > 0) {
+        this.hasPersistedOnce = true;
+        this.logger.debug?.(
+          {
+            savedNodes: saved,
+            prunedNodes: pruned,
+            knownNodes: this.diagnostics.knownNodes,
+          },
+          "persisted validated DHT routing table nodes in SQLite",
+        );
+      }
+    } catch (error) {
+      this.logger.warn({ err: error }, "failed to persist DHT routing table nodes");
+    }
+  }
+
+  /** Record a BEP 5 PORT node advertised by a connected BitTorrent peer after strict IPv4 validation. */
+  recordPeerPortNode(host: string, port: number): void {
+    const parsed = parsePublicIpv4Node({ host, port });
+    if (!parsed) {
+      this.diagnostics.discardedNodes++;
+
+      return;
+    }
+
+    this.diagnostics.peerPortNodes++;
+    if (this.nodeStore) {
+      try {
+        this.nodeStore.upsertMany([parsed], "peer_port");
+        this.diagnostics.knownNodes = this.nodeStore.count();
+      } catch (error) {
+        this.logger.debug?.({ err: error }, "failed to persist peer PORT DHT node");
+      }
+    }
+  }
+
+  /** Contingency fallback: resolve public bootstrap servers only when persisted nodes are insufficient. */
+  private async activateContingencyBootstrap(dht: InternalDht, client: Client): Promise<void> {
+    if (this.destroyed || client.destroyed) return;
+    if (this.contingencyPromise) {
+      await this.contingencyPromise;
+
+      return;
+    }
+
+    this.contingencyPromise = (async () => {
+      const resolved = this.diagnostics.bootstrapResolved.length
+        ? this.diagnostics.bootstrapResolved
+        : await resolveDhtBootstrapNodes(this.resolver, this.bootstrapHosts);
+      if (this.destroyed || client.destroyed) return;
+
+      this.diagnostics.bootstrapResolved = resolved;
+      this.diagnostics.bootstrapMode = "contingency";
+      this.diagnostics.contingencyBootstrapActivations++;
+      this.logger.info?.(
+        {
+          bootstrapCount: resolved.length,
+          activations: this.diagnostics.contingencyBootstrapActivations,
+          availableNodes: dht.toJSON?.().nodes?.length ?? 0,
+        },
+        "activating public DHT bootstrap contingency",
+      );
+
+      for (const entry of resolved) {
+        const parsed = parsePublicIpv4Node(entry);
+        if (parsed) dht.addNode?.(parsed);
+      }
+
+      dht.lookup?.(randomBytes(20));
+    })().finally(() => {
+      this.contingencyPromise = undefined;
+    });
+
+    await this.contingencyPromise;
+  }
+
+  private scheduleRecovery(dht: InternalDht, client: Client): void {
+    if (this.destroyed || client.destroyed || this.recoveryTimer) return;
+    if (this.recoveryAttempt >= TORRENT_DHT.recoveryBackoffMs.length) {
+      const tableSize = dht.toJSON?.().nodes?.length ?? 0;
+      this.diagnostics.routingTableSize = tableSize;
+      this.diagnostics.availableNodes = tableSize;
+      this.diagnostics.bootstrapState = tableSize > 0 ? "degraded" : "unavailable";
+      this.logger.warn(
+        {
+          routingTableSize: tableSize,
+          bootstrapRecoveryAttempts: this.diagnostics.bootstrapRecoveryAttempts,
+          queriesSent: this.counters.queriesSent,
+          responsesReceived: this.counters.responsesReceived,
+        },
+        "torrent DHT bounded bootstrap recovery exhausted",
+      );
+
+      return;
+    }
+
+    const delayMs = TORRENT_DHT.recoveryBackoffMs[this.recoveryAttempt]!;
+    this.diagnostics.bootstrapState = "recovering";
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      if (this.destroyed || client.destroyed) return;
+
+      const tableSize = dht.toJSON?.().nodes?.length ?? 0;
+      this.diagnostics.routingTableSize = tableSize;
+      this.diagnostics.availableNodes = tableSize;
+      if (tableSize >= TORRENT_DHT.minHealthyNodes) {
+        this.diagnostics.bootstrapState = "ready";
+        this.recoveryAttempt = 0;
+
+        return;
+      }
+
+      this.recoveryAttempt++;
+      this.diagnostics.bootstrapRecoveryAttempts++;
+      this.logger.debug?.(
+        {
+          attempt: this.recoveryAttempt,
+          maxAttempts: TORRENT_DHT.recoveryBackoffMs.length,
+          routingTableSize: tableSize,
+        },
+        "running bounded DHT bootstrap recovery",
+      );
+
+      if (tableSize === 0) {
+        void this.activateContingencyBootstrap(dht, client).then(() => {
+          this.scheduleRecovery(dht, client);
+        });
+
+        return;
+      }
+
+      dht.lookup?.(randomBytes(20));
+      this.scheduleRecovery(dht, client);
+    }, delayMs);
+    this.recoveryTimer.unref();
+  }
+
+  private loadInitialNodes(): {
+    restored: PublicDhtNode[];
+    discarded: number;
+    knownNodes: number;
+  } {
+    if (!this.nodeStore) return { restored: [], discarded: 0, knownNodes: 0 };
+
+    try {
+      const pruned = this.nodeStore.prune();
+      const loaded = this.nodeStore.loadCandidates(TORRENT_DHT.maxRestoreNodes);
+      if (loaded.nodes.length) this.nodeStore.markRestored(loaded.nodes);
+
+      return {
+        restored: loaded.nodes,
+        discarded: pruned + loaded.discarded,
+        knownNodes: this.nodeStore.count(),
+      };
+    } catch (error) {
+      this.logger.warn({ err: error }, "failed to load persisted DHT nodes from SQLite");
+
+      return { restored: [], discarded: 0, knownNodes: 0 };
+    }
+  }
+
   private async createSharedClient(): Promise<Client> {
     const { default: WebTorrent } = await import("webtorrent");
-    const bootstrap = await resolveDhtBootstrapNodes();
+    const initial = this.loadInitialNodes();
+    const independentBoot = initial.restored.length >= TORRENT_DHT.minPersistedForIndependentBoot;
+
+    // Tixati strategy: when SQLite already holds enough verified nodes, boot directly from them
+    // and reserve public bootstrap servers strictly as contingency.
+    const bootstrapResolved = independentBoot
+      ? []
+      : await resolveDhtBootstrapNodes(this.resolver, this.bootstrapHosts);
     if (this.destroyed) throw torrentError("Runtime torrent encerrado", 503);
 
-    const proxyOpts = createSafeTrackerAgents();
-    const dhtSocket = createPublicUdpSocket(undefined, this.counters);
+    const bootstrapSet = new Set<string>();
+    const initialBootstrap: string[] = [];
+
+    for (const node of initial.restored.slice(0, TORRENT_DHT.maxBootstrapPersistedNodes)) {
+      const entry = `${node.host}:${node.port}`;
+      if (!bootstrapSet.has(entry)) {
+        bootstrapSet.add(entry);
+        initialBootstrap.push(entry);
+      }
+    }
+
+    for (const entry of bootstrapResolved) {
+      if (!bootstrapSet.has(entry)) {
+        bootstrapSet.add(entry);
+        initialBootstrap.push(entry);
+      }
+    }
+
+    const extraRestoredNodes = initial.restored.slice(
+      TORRENT_DHT.maxBootstrapPersistedNodes,
+      TORRENT_DHT.maxRestoreNodes,
+    );
+
+    const proxyOpts = createSafeTrackerAgents(this.resolver);
+    const dhtSocket = createPublicUdpSocket(this.resolver, this.counters);
     const startedAt = performance.now();
 
+    this.clearTimers();
     this.dhtFailure = undefined;
+    this.recoveryAttempt = 0;
+    this.hasPersistedOnce = false;
     this.diagnostics = {
+      bootstrapMode: independentBoot ? "persisted" : "bootstrap",
+      bootstrapState: "bootstrapping",
       listeningPort: null,
-      bootstrapResolved: bootstrap,
-      bootstrapStartedAtMs: startedAt,
-      bootstrapReadyMs: null,
-      nodesDiscovered: 0,
+      bootstrapResolved,
+      knownNodes: initial.knownNodes,
+      restoredNodes: initial.restored.length,
+      discoveredNodes: 0,
+      peerPortNodes: 0,
+      discardedNodes: initial.discarded,
+      availableNodes: 0,
       routingTableSize: 0,
+      contingencyBootstrapActivations: 0,
+      bootstrapStartedAtMs: startedAt,
+      firstNodeMs: null,
+      bootstrapReadyMs: null,
+      bootstrapRecoveryAttempts: 0,
       peersDiscovered: 0,
       queriesSent: 0,
       responsesReceived: 0,
@@ -466,7 +819,7 @@ export class SharedTorrentRuntime {
 
     const client = new WebTorrent({
       maxConns: TORRENT_LIMITS.maxPeers,
-      dht: { bootstrap: bootstrap.length ? bootstrap : true, socket: dhtSocket },
+      dht: { bootstrap: initialBootstrap.length ? initialBootstrap : true, socket: dhtSocket },
       lsd: false,
       utPex: true,
       natUpnp: false,
@@ -484,82 +837,287 @@ export class SharedTorrentRuntime {
     });
 
     const dht = Reflect.get(client, "dht") as InternalDht | undefined;
-    dht?.on?.("listening", () => {
-      this.diagnostics.listeningPort = dht.address?.()?.port ?? null;
-      this.logger.info?.(
-        { port: this.diagnostics.listeningPort, bootstrapCount: bootstrap.length },
-        "torrent DHT socket listening",
-      );
-    });
-    dht?.on?.("node", () => {
-      this.diagnostics.nodesDiscovered++;
-      this.diagnostics.routingTableSize = dht.toJSON?.().nodes?.length ?? 0;
-    });
-    dht?.on?.("peer", () => {
-      this.diagnostics.peersDiscovered++;
-    });
-    dht?.on?.("ready", () => {
-      const tableSize = dht.toJSON?.().nodes?.length ?? 0;
-      this.diagnostics.routingTableSize = tableSize;
-      this.diagnostics.bootstrapReadyMs ??= Math.round(performance.now() - startedAt);
-      this.logger.info?.(
-        {
-          bootstrapReadyMs: this.diagnostics.bootstrapReadyMs,
-          routingTableSize: tableSize,
-          nodesDiscovered: this.diagnostics.nodesDiscovered,
-        },
-        "torrent DHT bootstrap cycle completed",
-      );
-    });
-    dht?.on?.("warning", (warning) => {
-      this.logger.debug?.({ err: warning }, "torrent DHT warning");
-    });
-    dht?.on?.("error", (err) => {
-      this.dhtFailure = err instanceof Error ? err : new Error(String(err));
-      this.diagnostics.lastError = this.dhtFailure.message;
-      this.logger.warn({ err: this.dhtFailure }, "torrent DHT error");
-    });
+    if (dht) {
+      this.attachDhtListeners({
+        client,
+        dht,
+        startedAt,
+        independentBoot,
+        bootstrapCount: bootstrapResolved.length,
+        initial,
+        extraRestoredNodes,
+      });
+    }
 
-    // Periodically probe a random DHT target while routing table is sparse so a single offline
-    // node near our own nodeId never stalls bootstrap.
-    this.bootstrapRetryTimer = setInterval(() => {
-      if (!this.client || this.client.destroyed) return;
-
-      const tableSize = dht?.toJSON?.().nodes?.length ?? 0;
-      this.diagnostics.routingTableSize = tableSize;
-      if (tableSize < DHT_MIN_HEALTHY_NODES) dht?.lookup?.(randomBytes(20));
-    }, 4_000);
-    this.bootstrapRetryTimer.unref();
-
+    this.startMaintenanceTimers(client, dht, independentBoot);
     this.client = client;
 
     return client;
   }
 
-  async ensureDhtWarm(maxWaitMs = 5_000): Promise<void> {
+  private attachDhtListeners(context: {
+    client: Client;
+    dht: InternalDht;
+    startedAt: number;
+    independentBoot: boolean;
+    bootstrapCount: number;
+    initial: { restored: PublicDhtNode[]; discarded: number; knownNodes: number };
+    extraRestoredNodes: PublicDhtNode[];
+  }): void {
+    const { client, dht, startedAt, independentBoot, bootstrapCount, initial, extraRestoredNodes } =
+      context;
+    dht.on?.("listening", () => {
+      this.diagnostics.listeningPort = dht.address?.()?.port ?? null;
+
+      for (const node of extraRestoredNodes) dht.addNode?.(node);
+
+      this.logger.info?.(
+        {
+          port: this.diagnostics.listeningPort,
+          bootstrapMode: this.diagnostics.bootstrapMode,
+          bootstrapCount,
+          restoredNodes: initial.restored.length,
+          knownNodes: initial.knownNodes,
+          discardedNodes: initial.discarded,
+        },
+        "torrent DHT socket listening",
+      );
+    });
+    dht.on?.("node", () => {
+      this.diagnostics.discoveredNodes++;
+      this.diagnostics.firstNodeMs ??= Math.round(performance.now() - startedAt);
+
+      const tableSize = dht.toJSON?.().nodes?.length ?? 0;
+      this.diagnostics.routingTableSize = tableSize;
+      this.diagnostics.availableNodes = tableSize;
+      if (tableSize >= TORRENT_DHT.minHealthyNodes) {
+        this.diagnostics.bootstrapState = "ready";
+        this.recoveryAttempt = 0;
+        if (this.recoveryTimer) {
+          clearTimeout(this.recoveryTimer);
+          this.recoveryTimer = undefined;
+        }
+
+        if (this.contingencyTimer) {
+          clearTimeout(this.contingencyTimer);
+          this.contingencyTimer = undefined;
+        }
+
+        if (!this.hasPersistedOnce && this.nodeStore) this.persistNodes();
+      }
+    });
+    dht.on?.("peer", () => {
+      this.diagnostics.peersDiscovered++;
+    });
+    dht.on?.("ready", () => {
+      const tableSize = dht.toJSON?.().nodes?.length ?? 0;
+      this.diagnostics.routingTableSize = tableSize;
+      this.diagnostics.availableNodes = tableSize;
+      this.diagnostics.bootstrapReadyMs ??= Math.round(performance.now() - startedAt);
+      if (tableSize >= TORRENT_DHT.minHealthyNodes) {
+        this.diagnostics.bootstrapState = "ready";
+      } else if (independentBoot && tableSize < TORRENT_DHT.minOperationalNodes) {
+        void this.activateContingencyBootstrap(dht, client).then(() => {
+          this.scheduleRecovery(dht, client);
+        });
+      } else {
+        this.scheduleRecovery(dht, client);
+      }
+
+      this.logger.info?.(
+        {
+          bootstrapMode: this.diagnostics.bootstrapMode,
+          bootstrapState: this.diagnostics.bootstrapState,
+          bootstrapReadyMs: this.diagnostics.bootstrapReadyMs,
+          firstNodeMs: this.diagnostics.firstNodeMs,
+          availableNodes: tableSize,
+          discoveredNodes: this.diagnostics.discoveredNodes,
+          restoredNodes: this.diagnostics.restoredNodes,
+          knownNodes: this.diagnostics.knownNodes,
+        },
+        "torrent DHT bootstrap cycle completed",
+      );
+    });
+    dht.on?.("warning", (warning) => {
+      this.logger.debug?.({ err: warning }, "torrent DHT warning");
+    });
+    dht.on?.("error", (err) => {
+      this.dhtFailure = err instanceof Error ? err : new Error(String(err));
+      this.diagnostics.lastError = this.dhtFailure.message;
+      this.diagnostics.bootstrapState = "unavailable";
+      this.logger.warn({ err: this.dhtFailure }, "torrent DHT error");
+    });
+  }
+
+  private startMaintenanceTimers(
+    client: Client,
+    dht: InternalDht | undefined,
+    independentBoot: boolean,
+  ): void {
+    if (independentBoot && dht) {
+      this.contingencyTimer = setTimeout(() => {
+        this.contingencyTimer = undefined;
+        if (this.destroyed || client.destroyed) return;
+
+        const tableSize = dht.toJSON?.().nodes?.length ?? 0;
+        if (tableSize < TORRENT_DHT.minOperationalNodes) {
+          void this.activateContingencyBootstrap(dht, client);
+        }
+      }, TORRENT_DHT.contingencyWaitMs);
+      this.contingencyTimer.unref();
+    }
+
+    if (dht) {
+      // Continuous low-rate node discovery & automatic recovery if the routing table ever empties.
+      this.refreshTimer = setInterval(() => {
+        if (this.destroyed || client.destroyed) return;
+
+        const tableSize = dht.toJSON?.().nodes?.length ?? 0;
+        this.diagnostics.routingTableSize = tableSize;
+        this.diagnostics.availableNodes = tableSize;
+        if (tableSize === 0) {
+          void this.activateContingencyBootstrap(dht, client);
+          this.scheduleRecovery(dht, client);
+        } else if (tableSize < TORRENT_DHT.targetRoutingTableNodes) {
+          dht.lookup?.(randomBytes(20));
+        }
+      }, TORRENT_DHT.refreshIntervalMs);
+      this.refreshTimer.unref();
+    }
+
+    if (this.nodeStore) {
+      this.persistTimer = setInterval(() => {
+        this.persistNodes();
+      }, TORRENT_DHT.persistIntervalMs);
+      this.persistTimer.unref();
+    }
+  }
+
+  /**
+   * Single-flight warm-up guard for trackerless magnets.
+   * Ensures the DHT routing table has operational nodes before querying peers, while
+   * respecting per-caller AbortSignal and bounded timeouts.
+   */
+  async ensureDhtWarm(signal?: AbortSignal, maxWaitMs = 8_000): Promise<void> {
+    signal?.throwIfAborted();
+
     const client = await this.initialize();
+    signal?.throwIfAborted();
+
     const dht = Reflect.get(client, "dht") as InternalDht | undefined;
     if (!dht) return;
 
-    const deadline = performance.now() + maxWaitMs;
+    const currentSize = dht.toJSON?.().nodes?.length ?? 0;
+    this.diagnostics.routingTableSize = currentSize;
+    this.diagnostics.availableNodes = currentSize;
+    if (currentSize >= TORRENT_DHT.minHealthyNodes) {
+      this.diagnostics.bootstrapState = "ready";
 
-    while (performance.now() < deadline && !client.destroyed) {
+      return;
+    }
+
+    if (!this.warmPromise) {
+      this.warmPromise = this.runSingleFlightWarmup(client, dht, maxWaitMs).finally(() => {
+        this.warmPromise = undefined;
+      });
+    }
+
+    if (!signal) {
+      await this.warmPromise;
+
+      return;
+    }
+
+    await Promise.race([
+      this.warmPromise,
+      new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+
+          return;
+        }
+
+        const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        void this.warmPromise?.finally(() => signal.removeEventListener("abort", onAbort));
+      }),
+    ]);
+  }
+
+  private async probeDht(client: Client, dht: InternalDht, tableSize: number): Promise<void> {
+    if (tableSize === 0) {
+      if (!this.diagnostics.bootstrapResolved.length) {
+        await this.activateContingencyBootstrap(dht, client);
+
+        return;
+      }
+
+      for (const entry of this.diagnostics.bootstrapResolved) {
+        const parsed = parsePublicIpv4Node(entry);
+        if (parsed) dht.addNode?.(parsed);
+      }
+    }
+
+    dht.lookup?.(randomBytes(20));
+  }
+
+  private async runSingleFlightWarmup(
+    client: Client,
+    dht: InternalDht,
+    maxWaitMs: number,
+  ): Promise<void> {
+    const deadline = performance.now() + maxWaitMs;
+    let operationalSince: number | null = null;
+    // Give persisted SQLite nodes a brief initial RTT window before triggering contingency bootstrap.
+    let lastProbeAt = this.diagnostics.bootstrapMode === "persisted" ? performance.now() : 0;
+
+    while (performance.now() < deadline && !this.destroyed && !client.destroyed) {
       const tableSize = dht.toJSON?.().nodes?.length ?? 0;
       this.diagnostics.routingTableSize = tableSize;
-      if (tableSize >= DHT_MIN_HEALTHY_NODES) return;
-      dht.lookup?.(randomBytes(20));
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      this.diagnostics.availableNodes = tableSize;
+      if (tableSize >= TORRENT_DHT.minHealthyNodes) {
+        this.diagnostics.bootstrapState = "ready";
+
+        return;
+      }
+
+      if (tableSize >= TORRENT_DHT.minOperationalNodes) {
+        operationalSince ??= performance.now();
+        if (performance.now() - operationalSince >= 1_200) {
+          this.diagnostics.bootstrapState = "ready";
+
+          return;
+        }
+      }
+
+      if (performance.now() - lastProbeAt >= 1_200) {
+        lastProbeAt = performance.now();
+        await this.probeDht(client, dht, tableSize);
+      }
+
+      await abortableDelay(300);
     }
+
+    const finalSize = dht.toJSON?.().nodes?.length ?? 0;
+    this.diagnostics.routingTableSize = finalSize;
+    this.diagnostics.availableNodes = finalSize;
+    if (finalSize >= TORRENT_DHT.minHealthyNodes) this.diagnostics.bootstrapState = "ready";
+    else if (finalSize >= TORRENT_DHT.minOperationalNodes)
+      this.diagnostics.bootstrapState = "degraded";
+    else if (finalSize === 0) this.scheduleRecovery(dht, client);
   }
 
   stats(): DhtDiagnostics {
     const dht = this.client
       ? (Reflect.get(this.client, "dht") as InternalDht | undefined)
       : undefined;
+    const liveNodes = dht?.toJSON?.().nodes?.length ?? this.diagnostics.availableNodes;
 
     return {
       ...this.diagnostics,
-      routingTableSize: dht?.toJSON?.().nodes?.length ?? this.diagnostics.routingTableSize,
+      availableNodes: liveNodes,
+      routingTableSize: liveNodes,
+      knownNodes: this.nodeStore ? this.nodeStore.count() : this.diagnostics.knownNodes,
       queriesSent: this.counters.queriesSent,
       responsesReceived: this.counters.responsesReceived,
       blockedSends: this.counters.blockedSends,
@@ -587,19 +1145,18 @@ export class SharedTorrentRuntime {
         peers: resolved.peers,
         dhtError: () => this.error(),
         dhtStats: () => this.stats(),
-        ensureDhtReady: () => this.ensureDhtWarm(),
+        ensureDhtReady: (warmSignal) => this.ensureDhtWarm(warmSignal),
+        onPeerPort: (host, port) => this.recordPeerPortNode(host, port),
       };
     };
   }
 
   async destroy(): Promise<void> {
     this.destroyed = true;
-    if (this.bootstrapRetryTimer) {
-      clearInterval(this.bootstrapRetryTimer);
-      this.bootstrapRetryTimer = undefined;
-    }
+    this.clearTimers();
 
     if (this.initPromise) await this.initPromise.catch(() => {});
+    this.persistNodes();
 
     const active = this.client;
     this.client = undefined;

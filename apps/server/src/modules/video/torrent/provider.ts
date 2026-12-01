@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { TorrentMetrics } from "@soundbot/shared";
+import type { TorrentMetadataStatus, TorrentMetrics } from "@soundbot/shared";
 import { z } from "zod";
 
 import { TORRENT_LIMITS } from "../../../config/constants/torrent.constants.js";
@@ -16,6 +16,9 @@ import { type TorrentSourceRepository, torrentVideo } from "./source-repository.
 type Resolved = Awaited<ReturnType<TorrentEngine["metadata"]>> & {
   magnet: string;
   expires: number;
+  metadataStatus: TorrentMetadataStatus;
+  declaredOnly: boolean;
+  notice?: string;
 };
 type OpenedTorrent = {
   video: ReturnType<typeof torrentVideo>;
@@ -58,44 +61,132 @@ export class TorrentVideoProvider {
     if (!settings.torrentEnabled)
       throw torrentError("Vídeos por torrent desativados nas configurações", 503);
   }
+  private findCachedVerified(infoHash: string): Resolved | undefined {
+    const now = Date.now();
+
+    for (const item of this.resolutions.values()) {
+      if (item.infoHash === infoHash && item.metadataStatus === "verified" && item.expires >= now) {
+        return item;
+      }
+    }
+
+    return undefined;
+  }
+
+  private buildStoredResolution(
+    stored: NonNullable<ReturnType<TorrentSourceRepository["findByInfoHash"]>>,
+    magnet: string,
+  ): Omit<Resolved, "expires"> {
+    return {
+      infoHash: stored.info_hash,
+      name: stored.title || stored.file_path || stored.info_hash,
+      totalBytes: stored.file_size,
+      peers: 0,
+      files: [
+        {
+          index: stored.file_index,
+          name: stored.file_path.split("/").pop() || stored.file_path,
+          path: stored.file_path,
+          sizeBytes: stored.file_size,
+        },
+      ],
+      magnet,
+      metadataStatus: "verified",
+      declaredOnly: false,
+    };
+  }
+
   async metadata(input: string, pagination: PaginationHandler, signal?: AbortSignal) {
     this.enabled();
     if (this.resolving) throw torrentError("Já existe uma resolução de torrent em andamento", 409);
     this.resolving = true;
     try {
-      const { magnet, infoHash } = await validateMagnet(input);
-      try {
-        const data = await this.engine.metadata(magnet, signal);
-        if (!data.files.length)
-          throw torrentError("Torrent sem arquivos de vídeo compatíveis", 422);
+      const parsed = await validateMagnet(input);
+      const { magnet, infoHash } = parsed;
 
-        for (const [id, item] of this.resolutions)
-          if (item.expires < Date.now()) this.resolutions.delete(id);
-        if (this.resolutions.size >= TORRENT_LIMITS.maxResolutions)
-          this.resolutions.delete(this.resolutions.keys().next().value!);
+      // 1. Check in-memory cache of recently verified metadata first (instant, no network wait).
+      const cached = this.findCachedVerified(infoHash);
+      let resolved: Omit<Resolved, "expires">;
+      if (cached) {
+        resolved = { ...cached, magnet };
+      } else {
+        // 2. Opportunistically try to resolve full metadata from the swarm within a bounded window.
+        // Never block registration when peers are temporarily unavailable.
+        const opportunisticSignal = AbortSignal.any([
+          AbortSignal.timeout(TORRENT_LIMITS.opportunisticResolveTimeoutMs),
+          ...(signal ? [signal] : []),
+        ]);
+        try {
+          const data = await this.engine.metadata(magnet, opportunisticSignal);
+          if (!data.files.length)
+            throw torrentError("Torrent sem arquivos de vídeo compatíveis", 422);
+          resolved = {
+            ...data,
+            magnet,
+            metadataStatus: "verified",
+            declaredOnly: false,
+          };
+        } catch (error) {
+          if (signal?.aborted) throw error;
 
-        const resolutionId = randomUUID();
-        this.resolutions.set(resolutionId, {
-          ...data,
-          magnet,
-          expires: Date.now() + TORRENT_LIMITS.resolutionTtlMs,
-        });
+          const statusCode = (error as { statusCode?: number }).statusCode;
+          // Definitive structural/metadata errors (400 / 422) must still be reported.
+          if (statusCode === 400 || statusCode === 422) {
+            this.logger.warn({ err: error, infoHash }, "torrent metadata validation failed");
+            throw error;
+          }
 
-        return {
-          resolutionId,
-          infoHash: data.infoHash,
-          name: data.name,
-          totalBytes: data.totalBytes,
-          peers: data.peers,
-          files: pagination.response(
-            data.files.slice(pagination.offset, pagination.offset + pagination.limit),
-            data.files.length,
-          ),
-        };
-      } catch (error) {
-        this.logger.warn({ err: error, infoHash }, "torrent metadata resolution failed");
-        throw error;
+          // Transient network/availability condition: reuse stored SQLite metadata if known,
+          // otherwise accept declared magnet fields so the user can register immediately.
+          const stored = this.repository.findByInfoHash(infoHash);
+          if (stored) {
+            resolved = this.buildStoredResolution(stored, magnet);
+          } else {
+            this.logger.info?.(
+              { infoHash, reason: error instanceof Error ? error.message : String(error) },
+              "torrent opportunistic metadata unavailable; falling back to declared magnet fields",
+            );
+            resolved = {
+              infoHash,
+              name: parsed.name || infoHash,
+              totalBytes: parsed.exactLength ?? 0,
+              peers: 0,
+              files: [],
+              magnet,
+              metadataStatus: "declared",
+              declaredOnly: true,
+              notice:
+                "Metadados completos indisponíveis no momento. Você já pode adicionar o torrent à fila; os metadados e o arquivo de vídeo serão resolvidos automaticamente ao iniciar a reprodução.",
+            };
+          }
+        }
       }
+
+      for (const [id, item] of this.resolutions)
+        if (item.expires < Date.now()) this.resolutions.delete(id);
+      if (this.resolutions.size >= TORRENT_LIMITS.maxResolutions)
+        this.resolutions.delete(this.resolutions.keys().next().value!);
+
+      const resolutionId = randomUUID();
+      this.resolutions.set(resolutionId, {
+        ...resolved,
+        expires: Date.now() + TORRENT_LIMITS.resolutionTtlMs,
+      });
+
+      return {
+        resolutionId,
+        infoHash: resolved.infoHash,
+        name: resolved.name,
+        totalBytes: resolved.totalBytes,
+        peers: resolved.peers,
+        metadataStatus: resolved.metadataStatus,
+        declaredOnly: resolved.declaredOnly,
+        ...(resolved.notice ? { notice: resolved.notice } : {}),
+        files: pagination.response(
+          resolved.files.slice(pagination.offset, pagination.offset + pagination.limit),
+          resolved.files.length,
+        ),
+      };
     } finally {
       this.resolving = false;
     }
@@ -117,9 +208,23 @@ export class TorrentVideoProvider {
       item.files.length,
     );
   }
-  item(input: { resolutionId: string; fileIndex: number; title?: string; description?: string }) {
+  item(input: { resolutionId: string; fileIndex?: number; title?: string; description?: string }) {
     const item = this.resolution(input.resolutionId);
-    const file = item.files.find((file) => file.index === input.fileIndex);
+    if (item.declaredOnly && (input.fileIndex === undefined || input.fileIndex === -1)) {
+      return torrentVideo(
+        this.repository.save({
+          info_hash: item.infoHash,
+          file_index: -1,
+          magnet: item.magnet,
+          file_path: "",
+          file_size: item.totalBytes,
+          title: input.title?.trim() || item.name || item.infoHash,
+          description: input.description?.trim() || "",
+        }),
+      );
+    }
+
+    const file = item.files.find((entry) => entry.index === input.fileIndex);
     if (!file) throw torrentError("Selecione um arquivo de vídeo válido");
 
     return torrentVideo(
@@ -243,7 +348,18 @@ export class TorrentVideoProvider {
           internal.signal.throwIfAborted();
         }
 
-        const result = await this.probeAndWarm(row, session, internal.signal);
+        let currentRow = row;
+        if ((row.file_index < 0 || !row.file_path) && session.resolvedFile) {
+          currentRow =
+            this.repository.updateResolvedFile(row.id, {
+              file_index: session.resolvedFile.index,
+              file_path: session.resolvedFile.path,
+              file_size: session.resolvedFile.sizeBytes,
+              title: session.resolvedFile.name,
+            }) ?? row;
+        }
+
+        const result = await this.probeAndWarm(currentRow, session, internal.signal);
         if (internal.signal.aborted) {
           await session.close();
           internal.signal.throwIfAborted();
@@ -336,6 +452,7 @@ export class TorrentVideoProvider {
       finishOpening = resolve;
     });
 
+    let currentRow = row;
     let session: Awaited<ReturnType<TorrentEngine["open"]>>;
     try {
       session = await this.engine.open(
@@ -343,10 +460,21 @@ export class TorrentVideoProvider {
         row.file_index,
         { path: row.file_path, sizeBytes: row.file_size },
         signal,
+        metrics,
       );
       if (signal.aborted) {
         await session.close();
         signal.throwIfAborted();
+      }
+
+      if ((row.file_index < 0 || !row.file_path) && session.resolvedFile) {
+        currentRow =
+          this.repository.updateResolvedFile(row.id, {
+            file_index: session.resolvedFile.index,
+            file_path: session.resolvedFile.path,
+            file_size: session.resolvedFile.sizeBytes,
+            title: session.resolvedFile.name,
+          }) ?? row;
       }
     } finally {
       this.opening = false;
@@ -363,7 +491,7 @@ export class TorrentVideoProvider {
 
     signal.addEventListener("abort", abort, { once: true });
     try {
-      return await this.probeAndWarm(row, session, signal);
+      return await this.probeAndWarm(currentRow, session, signal);
     } catch (error) {
       signal.removeEventListener("abort", abort);
       this.logger.error(
@@ -374,6 +502,9 @@ export class TorrentVideoProvider {
       if (this.active === session) this.active = undefined;
       throw error;
     }
+  }
+  setPaused(paused: boolean) {
+    this.active?.setPaused(paused);
   }
   async close() {
     await this.openingPromise;

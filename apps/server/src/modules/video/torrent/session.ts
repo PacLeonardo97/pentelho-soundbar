@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
+import type { TorrentMetrics, TorrentSwarmState } from "@soundbot/shared";
 import type { TorrentFile } from "webtorrent";
 
 import { TORRENT_LIMITS } from "../../../config/constants/torrent.constants.js";
@@ -30,9 +31,47 @@ export function parseRange(header: string | undefined, length: number): Range | 
 
 const HTTP_WRITE_SLICE_BYTES = 64 * 1024;
 
+type RecoverableDiscovery = {
+  dhtAnnounce?: () => void;
+  tracker?: { update?: () => void };
+};
+
+type RecoverableDht = {
+  lookup?: (infoHash: Buffer | string, cb?: () => void) => void;
+};
+
+/** Trigger non-fatal swarm recovery supported by WebTorrent without destroying the torrent or client. */
+export function triggerSwarmRecovery(client: Client, torrent: Torrent): void {
+  if (torrent.destroyed || client.destroyed) return;
+
+  const discovery = Reflect.get(torrent, "discovery") as RecoverableDiscovery | undefined;
+  try {
+    discovery?.dhtAnnounce?.();
+  } catch {
+    /* Individual DHT re-announce error is non-fatal. */
+  }
+
+  try {
+    discovery?.tracker?.update?.();
+  } catch {
+    /* Individual tracker re-announce error is non-fatal. */
+  }
+
+  const dht = Reflect.get(client, "dht") as RecoverableDht | undefined;
+  if (dht?.lookup && torrent.infoHash) {
+    try {
+      dht.lookup(torrent.infoHash);
+      dht.lookup(randomBytes(20));
+    } catch {
+      /* Non-fatal DHT lookup error during recovery. */
+    }
+  }
+}
+
 export class TorrentSession {
   readonly abort = new AbortController();
   private readonly windows = new Map<string, { start: number; end: number }>();
+  private readonly seenPeers = new Set<string>();
   private readonly server = createServer((req, res) => {
     void this.request(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(503);
@@ -42,8 +81,15 @@ export class TorrentSession {
   private readonly token = randomUUID();
   private readers = 0;
   private closed = false;
+  private paused = false;
   private duration: number | null = null;
   private lastProgress = Date.now();
+  private waitingSince: number | null = null;
+  private waitingPieceIndex: number | null = null;
+  private recovering = false;
+  private temporarilyUnavailable = false;
+  private recoveryAttempts = 0;
+  private lastRecoveryAt = 0;
   private interval?: ReturnType<typeof setInterval>;
   url = "";
   waiting = false;
@@ -57,13 +103,36 @@ export class TorrentSession {
       initialSeconds: number;
       aheadSeconds: number;
       stalledTimeoutMs: number;
+      inactivityWatchdogMs?: number;
+      recoveryBackoffMs?: readonly number[];
     } = TORRENT_LIMITS,
     private readonly registration?: { bytes: number; close: () => Promise<void> },
     private readonly releaseClient?: () => Promise<void>,
+    readonly resolvedFile?: { index: number; name: string; path: string; sizeBytes: number },
   ) {
-    torrent.on("download", () => {
+    const markUsefulProgress = () => {
       this.lastProgress = Date.now();
+      this.recovering = false;
+      this.temporarilyUnavailable = false;
+      this.recoveryAttempts = 0;
+    };
+
+    torrent.on("download", (bytes: unknown) => {
+      if (typeof bytes !== "number" || bytes > 0) markUsefulProgress();
     });
+    torrent.on("wire", () => {
+      markUsefulProgress();
+    });
+    torrent.on("peer", (peer: unknown) => {
+      if (typeof peer === "string" && !this.seenPeers.has(peer)) {
+        this.seenPeers.add(peer);
+        markUsefulProgress();
+      }
+    });
+  }
+  setPaused(paused: boolean) {
+    this.paused = paused;
+    if (!paused) this.lastProgress = Date.now();
   }
   async listen() {
     await new Promise<void>((resolve, reject) => {
@@ -109,26 +178,36 @@ export class TorrentSession {
     this.reselect();
   }
   private async piece(index: number, signal: AbortSignal) {
-    const end = Date.now() + this.limits.stalledTimeoutMs;
+    let deadline = Date.now() + this.limits.stalledTimeoutMs;
     let prioritized = false;
 
     while (!this.cache.has(index)) {
       signal.throwIfAborted();
       this.abort.signal.throwIfAborted();
       if (this.torrent.destroyed) throw torrentError("Sessão torrent encerrada", 409);
-      if (Date.now() > end)
+
+      if (this.paused) {
+        // Paused playback must never be treated as a network stall or inactivity failure.
+        deadline = Date.now() + this.limits.stalledTimeoutMs;
+      } else if (Date.now() > deadline) {
         throw torrentError(
           this.torrent.numPeers
             ? "Buffer insuficiente: sem progresso no torrent"
             : "Nenhum peer disponibilizou o arquivo",
           504,
         );
+      }
+
       this.waiting = true;
+      this.waitingSince ??= Date.now();
+      this.waitingPieceIndex = index;
       // Mark the missing piece critical once per wait instead of churning all peer selections every 100 ms.
       if (!prioritized) {
         this.torrent.critical(index, index);
         prioritized = true;
       }
+
+      this.checkInactivityRecovery(index);
 
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(done, 100);
@@ -159,12 +238,40 @@ export class TorrentSession {
     }
 
     this.waiting = false;
+    this.waitingSince = null;
+    this.waitingPieceIndex = null;
+    this.recovering = false;
+    this.temporarilyUnavailable = false;
+    this.recoveryAttempts = 0;
 
     return new Promise<Buffer>((resolve, reject) =>
       this.torrent.store.get(index, {}, (error, data) =>
         error || !data ? reject(error ?? new Error("Chunk indisponível")) : resolve(data),
       ),
     );
+  }
+  private checkInactivityRecovery(pieceIndex?: number) {
+    if (!this.waiting || this.paused || this.torrent.destroyed) return;
+
+    const now = Date.now();
+    const watchdogMs = this.limits.inactivityWatchdogMs ?? TORRENT_LIMITS.inactivityWatchdogMs;
+    const reference = Math.max(this.lastProgress, this.waitingSince ?? this.lastProgress);
+    if (now - reference < watchdogMs) return;
+
+    const backoffs = this.limits.recoveryBackoffMs ?? TORRENT_LIMITS.recoveryBackoffMs;
+    const nextBackoff =
+      backoffs[Math.min(this.recoveryAttempts, Math.max(0, backoffs.length - 1))] ?? watchdogMs;
+    if (this.lastRecoveryAt > 0 && now - this.lastRecoveryAt < nextBackoff) return;
+
+    this.lastRecoveryAt = now;
+    this.recoveryAttempts++;
+    this.recovering = true;
+    if (this.recoveryAttempts >= 2) this.temporarilyUnavailable = true;
+
+    const targetPiece = pieceIndex ?? this.waitingPieceIndex;
+    if (targetPiece !== null && !this.torrent.destroyed)
+      this.torrent.critical(targetPiece, targetPiece);
+    triggerSwarmRecovery(this.client, this.torrent);
   }
   async warm() {
     const wanted = Math.min(
@@ -289,7 +396,15 @@ export class TorrentSession {
 
     return Math.min(this.cache.bytes, bytes);
   }
-  metrics() {
+  private swarmState(): TorrentSwarmState {
+    // When data is available in buffer (or player is paused/applying backpressure), never report stall.
+    if (!this.waiting) return "connected";
+    if (this.temporarilyUnavailable) return "temporarily_unavailable";
+    if (this.recovering) return "recovering";
+
+    return this.torrent.numPeers > 0 ? "buffering" : "waiting_peers";
+  }
+  metrics(): TorrentMetrics {
     return {
       peers: this.torrent.numPeers,
       downloadBytesPerSecond: this.torrent.downloadSpeed,
@@ -298,13 +413,18 @@ export class TorrentSession {
       bufferSeconds: null,
       temporaryBytes: this.registration?.bytes ?? 0,
       cacheBytes: this.cache.bytes,
-      swarm: this.waiting ? (this.torrent.numPeers ? "buffering" : "waiting_peers") : "connected",
+      swarm: this.swarmState(),
     };
   }
-  observe(notify: (metrics: ReturnType<TorrentSession["metrics"]>) => void) {
+  observe(notify: (metrics: TorrentMetrics) => void) {
     this.interval = setInterval(() => {
+      this.checkInactivityRecovery();
       notify(this.metrics());
-      if (this.waiting && Date.now() - this.lastProgress > this.limits.stalledTimeoutMs)
+      if (
+        this.waiting &&
+        !this.paused &&
+        Date.now() - this.lastProgress > this.limits.stalledTimeoutMs
+      )
         this.abort.abort();
     }, TORRENT_LIMITS.metricsIntervalMs);
     this.interval.unref();

@@ -161,5 +161,16 @@ if (!db.prepare("SELECT 1 FROM migrations WHERE version=8").get())
     db.prepare("INSERT INTO migrations(version) VALUES (8)").run();
   })();
 
+if (!db.prepare("SELECT 1 FROM migrations WHERE version=9").get())
+  db.transaction(() => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed repository migration, never derived from user input.
+    const migration = readFileSync(
+      new URL("../../../migrations/009_dht_nodes.sql", import.meta.url),
+      "utf8",
+    );
+    db.exec(migration);
+    db.prepare("INSERT INTO migrations(version) VALUES (9)").run();
+  })();
+
 export const settingsService = new SettingsService(new SettingsRepository(db));
 settingsService.initialize();

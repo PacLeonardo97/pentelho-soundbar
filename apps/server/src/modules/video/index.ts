@@ -14,6 +14,7 @@ import { publicVideo, VideoRepository } from "./repositories/video-repository.js
 import { VideoLibraryService } from "./services/video-library-service.js";
 import { VideoPlaybackService } from "./services/video-playback-service.js";
 import { VideoStreamService } from "./services/video-stream-service.js";
+import { DhtNodeRepository } from "./torrent/dht-node-repository.js";
 import { TorrentEngine } from "./torrent/engine.js";
 import { TorrentVideoProvider } from "./torrent/provider.js";
 import { secureClient } from "./torrent/sdk.js";
@@ -27,7 +28,7 @@ const videoInput = z.union([
     .object({
       provider: z.literal("torrent"),
       resolutionId: z.string().uuid(),
-      fileIndex: z.number().int().nonnegative(),
+      fileIndex: z.number().int().min(-1).optional(),
       title: z.string().trim().min(1).max(200).optional(),
       description: z.string().max(5000).optional(),
     })
@@ -55,7 +56,7 @@ export async function registerVideoModule(
     torrentProvider ??
     new TorrentVideoProvider(
       new TorrentSourceRepository(db),
-      new TorrentEngine(secureClient, undefined, app.log),
+      new TorrentEngine(secureClient, undefined, app.log, new DhtNodeRepository(db)),
       app.log,
     );
   await torrent.initialize();

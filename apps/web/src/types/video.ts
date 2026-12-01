@@ -5,7 +5,7 @@ export type VideoState =
   "idle" | "resolving" | "buffering" | "connecting" | "playing" | "paused" | "stopping" | "error";
 
 export interface VideoItem {
-  torrent?: { infoHash: string; fileIndex: number; fileName: string };
+  torrent?: { infoHash: string; fileIndex: number; fileName: string; metadataResolved?: boolean };
   id: string;
   provider: VideoProvider;
   title: string;

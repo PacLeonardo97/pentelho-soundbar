@@ -52,7 +52,14 @@ export function createVideoMock(emit: (event: MockEvent) => void = () => {}) {
   const history: VideoHistoryItem[] = [];
   const torrentResolutions = new Map<
     string,
-    { infoHash: string; name: string; totalBytes: number; peers: number; files: TorrentFileItem[] }
+    {
+      infoHash: string;
+      name: string;
+      totalBytes: number;
+      peers: number;
+      files: TorrentFileItem[];
+      declaredOnly?: boolean;
+    }
   >();
   const torrentSources = new Map<string, VideoItem>();
   let previous: VideoItem | null = null;
@@ -110,6 +117,66 @@ export function createVideoMock(emit: (event: MockEvent) => void = () => {}) {
     return status;
   }
 
+  function resolveTorrentItem(body: Record<string, unknown>): VideoItem {
+    if (typeof body["videoId"] === "string") {
+      const stored = torrentSources.get(body["videoId"]);
+      if (!stored) throw new Error("Referência de torrent não encontrada (HTTP 404)");
+
+      return stored;
+    }
+
+    const resolutionId = String(body["resolutionId"] ?? "");
+    const fileIndex = Number(body["fileIndex"]);
+    const resolved = torrentResolutions.get(resolutionId);
+    if (!resolved)
+      throw new Error("Resolução expirada; busque as informações novamente (HTTP 410)");
+
+    if (resolved.declaredOnly && (body["fileIndex"] === undefined || fileIndex === -1)) {
+      const video: VideoItem = {
+        id: `torrent-${nextId()}`,
+        provider: "torrent",
+        sourceUrl: `magnet:?xt=urn:btih:${resolved.infoHash}`,
+        title: String(body["title"] ?? "").trim() || resolved.name || resolved.infoHash,
+        description: String(body["description"] ?? "").trim(),
+        duration: 0,
+        sizeBytes: resolved.totalBytes,
+        createdAt: new Date().toISOString(),
+        torrent: {
+          infoHash: resolved.infoHash,
+          fileIndex: -1,
+          fileName: "",
+          metadataResolved: false,
+        },
+      };
+      torrentSources.set(video.id, video);
+
+      return video;
+    }
+
+    const file = resolved.files.find((entry) => entry.index === fileIndex);
+    if (!file) throw new Error("Selecione um arquivo de vídeo válido (HTTP 400)");
+
+    const video: VideoItem = {
+      id: `torrent-${nextId()}`,
+      provider: "torrent",
+      sourceUrl: `magnet:?xt=urn:btih:${resolved.infoHash}`,
+      title: String(body["title"] ?? "").trim() || file.name,
+      description: String(body["description"] ?? "").trim(),
+      duration: 0,
+      sizeBytes: file.sizeBytes,
+      createdAt: new Date().toISOString(),
+      torrent: {
+        infoHash: resolved.infoHash,
+        fileIndex: file.index,
+        fileName: file.path,
+        metadataResolved: true,
+      },
+    };
+    torrentSources.set(video.id, video);
+
+    return video;
+  }
+
   function resolve(body: Record<string, unknown>): VideoItem {
     if (body["provider"] === "local") {
       const found = library.find((video) => video.id === body["videoId"]);
@@ -118,38 +185,7 @@ export function createVideoMock(emit: (event: MockEvent) => void = () => {}) {
       return found;
     }
 
-    if (body["provider"] === "torrent") {
-      if (typeof body["videoId"] === "string") {
-        const stored = torrentSources.get(body["videoId"]);
-        if (!stored) throw new Error("Referência de torrent não encontrada (HTTP 404)");
-
-        return stored;
-      }
-
-      const resolutionId = String(body["resolutionId"] ?? "");
-      const fileIndex = Number(body["fileIndex"]);
-      const resolved = torrentResolutions.get(resolutionId);
-      if (!resolved)
-        throw new Error("Resolução expirada; busque as informações novamente (HTTP 410)");
-
-      const file = resolved.files.find((entry) => entry.index === fileIndex);
-      if (!file) throw new Error("Selecione um arquivo de vídeo válido (HTTP 400)");
-
-      const video: VideoItem = {
-        id: `torrent-${nextId()}`,
-        provider: "torrent",
-        sourceUrl: `magnet:?xt=urn:btih:${resolved.infoHash}`,
-        title: String(body["title"] ?? "").trim() || file.name,
-        description: String(body["description"] ?? "").trim(),
-        duration: 0,
-        sizeBytes: file.sizeBytes,
-        createdAt: new Date().toISOString(),
-        torrent: { infoHash: resolved.infoHash, fileIndex: file.index, fileName: file.path },
-      };
-      torrentSources.set(video.id, video);
-
-      return video;
-    }
+    if (body["provider"] === "torrent") return resolveTorrentItem(body);
 
     const sourceUrl = String(body["sourceUrl"] ?? "");
     if (!isYouTubeUrl(sourceUrl)) throw new Error("Informe uma URL válida do YouTube (HTTP 400)");
@@ -189,6 +225,8 @@ export function createVideoMock(emit: (event: MockEvent) => void = () => {}) {
       name: entry.name,
       totalBytes: entry.totalBytes,
       peers: entry.peers,
+      metadataStatus: "verified",
+      declaredOnly: false,
       files: paginateVideos(files, url.searchParams),
     };
   }

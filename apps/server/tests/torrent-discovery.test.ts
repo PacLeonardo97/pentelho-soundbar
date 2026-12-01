@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import type { lookup as Lookup } from "node:dns/promises";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import Database from "better-sqlite3";
 import { Client as DHT } from "bittorrent-dht";
 import WebTorrent, { type Torrent } from "webtorrent";
 
 import { TORRENT_LIMITS } from "../src/config/constants/torrent.constants.js";
 import { runMediaTool } from "../src/modules/video/providers/local-video-provider.js";
+import { DhtNodeRepository } from "../src/modules/video/torrent/dht-node-repository.js";
 import { TorrentEngine } from "../src/modules/video/torrent/engine.js";
 import {
   type ClientFactory,
@@ -20,8 +22,20 @@ import {
   createSafeTrackerAgents,
   destroyClient,
   resolveDhtBootstrapNodes,
+  SharedTorrentRuntime,
 } from "../src/modules/video/torrent/sdk.js";
 import { resolveMagnetSources, validateMagnet } from "../src/modules/video/torrent/security.js";
+
+const isolatedTorrentLimits = {
+  ...TORRENT_LIMITS,
+  root: mkdtempSync(join(tmpdir(), "soundbot-discovery-reg-")),
+};
+
+// eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed repository migration URL in test.
+const dhtMigrationSql = readFileSync(
+  new URL("../migrations/009_dht_nodes.sql", import.meta.url),
+  "utf8",
+);
 
 void test("magnet validation accepts Base32, hex, optional dn/xl/fc and trackerless magnets", async () => {
   const base32 = "magnet:?xt=urn:btih:3WBFL3G4PSRV7MF3QEJSHW6QMW5B63I4&dn=Demo&xl=500000&fc=4";
@@ -135,7 +149,7 @@ void test("TorrentEngine differentiates DHT unavailable, tracker unavailable, no
       peers: [],
       dhtError: () => new Error("UDP bind failed"),
     }),
-    { ...TORRENT_LIMITS, metadataTimeoutMs: 120 },
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 120 },
   );
   await assert.rejects(dhtFailEngine.metadata(trackerless), /DHT indisponível/);
 
@@ -156,7 +170,7 @@ void test("TorrentEngine differentiates DHT unavailable, tracker unavailable, no
       trackers: [],
       peers: [],
     }),
-    { ...TORRENT_LIMITS, metadataTimeoutMs: 120 },
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 120 },
   );
   await assert.rejects(noPeersEngine.metadata(trackerless), /Nenhum peer encontrado/);
 
@@ -184,13 +198,13 @@ void test("TorrentEngine differentiates DHT unavailable, tracker unavailable, no
         peers: [],
       };
     },
-    { ...TORRENT_LIMITS, metadataTimeoutMs: 120 },
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 120 },
   );
   await assert.rejects(trackerFailEngine.metadata(trackerless), /Tracker indisponível/);
 });
 
 void test(
-  "E2E DHT discovery: trackerless magnet discovers peer via DHT, fetches metadata, and streams progressively",
+  "E2E DHT discovery: trackerless magnet, invalid tracker fallback, shared client reuse, HTTP Range seek, and clean torrent removal",
   { timeout: 30000 },
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "soundbot-dht-e2e-"));
@@ -236,6 +250,18 @@ void test(
     });
     seed.on("error", () => {});
 
+    const sharedClient = new WebTorrent({
+      dht: { bootstrap },
+      tracker: false,
+      lsd: false,
+      utPex: true,
+      natUpnp: false,
+      natPmp: false,
+      utp: false,
+      webSeeds: false,
+    });
+    sharedClient.on("error", () => {});
+
     let session: Awaited<ReturnType<TorrentEngine["open"]>> | undefined;
     try {
       const seeded = await new Promise<Torrent>((resolve, reject) => {
@@ -252,18 +278,12 @@ void test(
 
       // Trackerless magnet (only info hash + dn + fc — NO tr, NO x.pe!)
       const trackerlessMagnet = `magnet:?xt=urn:btih:${seeded.infoHash}&dn=DHT+Video&fc=1`;
+      // Magnet with an invalid/unreachable tracker + working DHT
+      const magnetWithBadTracker = `magnet:?xt=urn:btih:${seeded.infoHash}&dn=DHT+Video&tr=${encodeURIComponent("udp://invalid.tracker.test:6969/announce")}`;
 
       const factory: ClientFactory = async (magnet) => ({
-        client: new WebTorrent({
-          dht: { bootstrap },
-          tracker: false,
-          lsd: false,
-          utPex: true,
-          natUpnp: false,
-          natPmp: false,
-          utp: false,
-          webSeeds: false,
-        }),
+        client: sharedClient,
+        shared: true,
         magnet,
       });
 
@@ -271,7 +291,7 @@ void test(
       const engine = new TorrentEngine(
         factory,
         {
-          ...TORRENT_LIMITS,
+          ...isolatedTorrentLimits,
           cacheBytes: 256 * 1024,
           windowBytes: 128 * 1024,
           metadataTimeoutMs: 15000,
@@ -284,9 +304,12 @@ void test(
         },
       );
 
+      // 1. Trackerless magnet resolves via DHT and removes torrent from shared client
       const metadata = await engine.metadata(trackerlessMagnet);
       assert.equal(metadata.infoHash, seeded.infoHash);
       assert.equal(metadata.files.length, 1);
+      assert.equal(sharedClient.torrents.length, 0, "Torrent must be removed after metadata()");
+      assert.equal(sharedClient.destroyed, false, "Shared client must stay alive");
       assert.ok(
         infoLogs.some(
           (entry) =>
@@ -297,11 +320,26 @@ void test(
         "Engine must log discovery mechanism, peer discovery time, and metadata retrieval time",
       );
 
+      // 2. Consecutive magnet with invalid tracker falls back to working DHT reusing same client
+      const meta2 = await engine.metadata(magnetWithBadTracker);
+      assert.equal(meta2.infoHash, seeded.infoHash);
+      assert.equal(sharedClient.torrents.length, 0);
+
+      // 3. Open session, probe with ffprobe, test HTTP Range start & mid-file seek, and verify clean close
       const file = metadata.files[0]!;
       session = await engine.open(trackerlessMagnet, file.index, {
         path: file.path,
         sizeBytes: file.sizeBytes,
       });
+
+      const r1 = await fetch(session.url, { headers: { Range: "bytes=0-4095" } });
+      assert.equal(r1.status, 206);
+      assert.equal((await r1.arrayBuffer()).byteLength, 4096);
+
+      const mid = Math.floor(file.sizeBytes / 2);
+      const r2 = await fetch(session.url, { headers: { Range: `bytes=${mid}-${mid + 4095}` } });
+      assert.equal(r2.status, 206);
+      assert.equal((await r2.arrayBuffer()).byteLength, 4096);
 
       const probe = JSON.parse(
         await runMediaTool("ffprobe", [
@@ -320,8 +358,22 @@ void test(
       ) as { format: { duration: string }; streams: { codec_type: string }[] };
       assert.ok(Number(probe.format.duration) > 1.5);
       assert.ok(probe.streams.some((s) => s.codec_type === "video"));
+
+      await session.close();
+      session = undefined;
+      assert.equal(
+        sharedClient.torrents.length,
+        0,
+        "Torrent must be removed after session.close()",
+      );
+      assert.equal(
+        sharedClient.destroyed,
+        false,
+        "Shared client must stay alive after session.close()",
+      );
     } finally {
       await session?.close();
+      await destroyClient(sharedClient);
       await destroyClient(seed);
       await new Promise<void>((resolve) => router.destroy(() => resolve()));
     }
@@ -363,3 +415,244 @@ void test(
     }
   },
 );
+
+void test("SQLite DhtNodeRepository persists only public IPv4 nodes, prunes stale/failing/private rows, and enforces capacity", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(dhtMigrationSql);
+
+    const repo = new DhtNodeRepository(db);
+    const upserted = repo.upsertMany(
+      [
+        { host: "212.129.33.59", port: 6881 },
+        { host: "87.98.162.88", port: 6881 },
+        { host: "127.0.0.1", port: 6881 },
+        { host: "10.0.0.5", port: 6881 },
+        { host: "192.168.1.10", port: 6881 },
+        { host: "169.254.169.254", port: 6881 },
+        { host: "::1", port: 6881 },
+        { host: "212.129.33.59", port: 6881 }, // duplicate
+      ],
+      "dht",
+    );
+    assert.equal(upserted.saved, 2);
+    assert.equal(upserted.discarded, 5);
+    assert.equal(repo.count(), 2);
+
+    // Inject tampered private row + stale row directly in SQLite and verify load & prune clean them up.
+    db.prepare("INSERT INTO dht_nodes(host, port, source) VALUES ('127.0.0.1', 6881, 'dht')").run();
+    db.prepare(
+      "INSERT INTO dht_nodes(host, port, source, last_seen_at) VALUES ('93.184.216.34', 6881, 'dht', datetime('now', '-10 days'))",
+    ).run();
+
+    const loaded = repo.loadCandidates(10);
+    assert.deepEqual(loaded.nodes, [
+      { host: "212.129.33.59", port: 6881 },
+      { host: "87.98.162.88", port: 6881 },
+    ]);
+    assert.equal(loaded.discarded, 1, "Tampered private IPv4 row must be discarded and deleted");
+
+    // Repeated failures remove unavailable node
+    assert.equal(repo.recordFailure({ host: "87.98.162.88", port: 6881 }), false);
+    assert.equal(repo.recordFailure({ host: "87.98.162.88", port: 6881 }), false);
+    assert.equal(repo.recordFailure({ host: "87.98.162.88", port: 6881 }), true);
+
+    const pruned = repo.prune({ maxAgeDays: 7, maxNodes: 10 });
+    assert.equal(pruned, 1, "Stale node older than 7 days must be pruned");
+    assert.equal(repo.count(), 1);
+  } finally {
+    db.close();
+  }
+});
+
+void test("Tixati strategy: SharedTorrentRuntime boots from persisted SQLite nodes without querying public bootstrap servers and ingests BEP 5 PORT nodes", async () => {
+  const db = new Database(":memory:");
+  let bootstrapDnsCalls = 0;
+  const trackingResolver = (async () => {
+    bootstrapDnsCalls++;
+
+    return [{ address: "212.129.33.59", family: 4 }];
+  }) as unknown as typeof Lookup;
+
+  const repo = new DhtNodeRepository(db);
+  let runtime: SharedTorrentRuntime | undefined;
+  try {
+    db.exec(dhtMigrationSql);
+
+    // Seed 16 verified public IPv4 nodes in SQLite (simulating a previously warmed SoundBot instance).
+    const persisted = Array.from({ length: 16 }, (_, i) => ({
+      host: `93.184.216.${10 + i}`,
+      port: 6881,
+    }));
+
+    repo.upsertMany(persisted, "dht");
+
+    runtime = new SharedTorrentRuntime(undefined, {
+      nodeStore: repo,
+      resolver: trackingResolver,
+    });
+    await runtime.initialize();
+
+    const stats = runtime.stats();
+    assert.equal(stats.bootstrapMode, "persisted");
+    assert.equal(stats.restoredNodes, 16);
+    assert.equal(stats.knownNodes, 16);
+    assert.equal(
+      bootstrapDnsCalls,
+      0,
+      "Public bootstrap servers must not be queried at startup when SQLite already has enough nodes",
+    );
+
+    // BEP 5 PORT ingestion accepts public IPv4 and discards private IPs
+    runtime.recordPeerPortNode("87.98.162.88", 51413);
+    runtime.recordPeerPortNode("192.168.1.50", 51413);
+
+    const updated = runtime.stats();
+    assert.equal(updated.peerPortNodes, 1);
+    assert.equal(updated.discardedNodes, 1);
+    assert.equal(updated.knownNodes, 17);
+  } finally {
+    await runtime?.destroy();
+    db.close();
+  }
+});
+
+void test("TorrentEngine differentiates zero-node DHT bootstrap, healthy DHT no peers, peers without connection, connected no metadata, and cancellation", async () => {
+  const hash = "d".repeat(40);
+  const trackerless = `magnet:?xt=urn:btih:${hash}`;
+  const makeIdleClient = () =>
+    new WebTorrent({
+      dht: false,
+      tracker: false,
+      lsd: false,
+      utPex: false,
+      natUpnp: false,
+      natPmp: false,
+      utp: false,
+      webSeeds: false,
+    });
+
+  // 1. Bootstrap DHT with 0 nodes
+  const zeroNodesEngine = new TorrentEngine(
+    async (magnet) => ({
+      client: makeIdleClient(),
+      magnet,
+      trackers: [],
+      peers: [],
+      dhtStats: () => ({
+        bootstrapMode: "bootstrap",
+        bootstrapState: "unavailable",
+        listeningPort: 6881,
+        bootstrapResolved: [],
+        knownNodes: 0,
+        restoredNodes: 0,
+        discoveredNodes: 0,
+        peerPortNodes: 0,
+        discardedNodes: 0,
+        availableNodes: 0,
+        routingTableSize: 0,
+        contingencyBootstrapActivations: 0,
+        bootstrapStartedAtMs: 0,
+        firstNodeMs: null,
+        bootstrapReadyMs: 2500,
+        bootstrapRecoveryAttempts: 5,
+        peersDiscovered: 0,
+        queriesSent: 10,
+        responsesReceived: 0,
+        blockedSends: 0,
+        lastError: null,
+      }),
+    }),
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 120 },
+  );
+  await assert.rejects(zeroNodesEngine.metadata(trackerless), /zero nós/);
+
+  // 2. Healthy DHT, but no peers for info hash
+  const healthyNoPeersEngine = new TorrentEngine(
+    async (magnet) => ({
+      client: makeIdleClient(),
+      magnet,
+      trackers: [],
+      peers: [],
+      dhtStats: () => ({
+        bootstrapMode: "persisted",
+        bootstrapState: "ready",
+        listeningPort: 6881,
+        bootstrapResolved: [],
+        knownNodes: 40,
+        restoredNodes: 32,
+        discoveredNodes: 32,
+        peerPortNodes: 2,
+        discardedNodes: 0,
+        availableNodes: 32,
+        routingTableSize: 32,
+        contingencyBootstrapActivations: 0,
+        bootstrapStartedAtMs: 0,
+        firstNodeMs: 150,
+        bootstrapReadyMs: 1200,
+        bootstrapRecoveryAttempts: 0,
+        peersDiscovered: 0,
+        queriesSent: 40,
+        responsesReceived: 35,
+        blockedSends: 0,
+        lastError: null,
+      }),
+    }),
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 120 },
+  );
+  await assert.rejects(
+    healthyNoPeersEngine.metadata(trackerless),
+    /DHT funcional, porém nenhum peer encontrado/,
+  );
+
+  // 3. Peers discovered, but no connection established
+  const peersNoConnEngine = new TorrentEngine(
+    async (magnet) => {
+      const client = makeIdleClient();
+      client.on("add", (t) => {
+        queueMicrotask(() => t.emit("peer", "93.184.216.34:6881"));
+      });
+
+      return { client, magnet, trackers: [], peers: [] };
+    },
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 120 },
+  );
+  await assert.rejects(
+    peersNoConnEngine.metadata(trackerless),
+    /Peers descobertos, porém nenhuma conexão foi estabelecida/,
+  );
+
+  // 4. Connection established, but no metadata received
+  const connectedNoMetaEngine = new TorrentEngine(
+    async (magnet) => {
+      const client = makeIdleClient();
+      client.on("add", (t) => {
+        queueMicrotask(() => t.emit("wire", {}));
+      });
+
+      return { client, magnet, trackers: [], peers: [] };
+    },
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 120 },
+  );
+  await assert.rejects(
+    connectedNoMetaEngine.metadata(trackerless),
+    /Conexão estabelecida com peers, porém tempo limite excedido ao receber metadados/,
+  );
+
+  // 5. Cancellation during metadata resolution
+  const cancelController = new AbortController();
+  const cancelEngine = new TorrentEngine(
+    async (magnet) => ({
+      client: makeIdleClient(),
+      magnet,
+      trackers: [],
+      peers: [],
+    }),
+    { ...isolatedTorrentLimits, metadataTimeoutMs: 5_000 },
+  );
+  setTimeout(() => cancelController.abort(), 50);
+  await assert.rejects(
+    cancelEngine.metadata(trackerless, cancelController.signal),
+    /Resolução de metadados cancelada/,
+  );
+});
