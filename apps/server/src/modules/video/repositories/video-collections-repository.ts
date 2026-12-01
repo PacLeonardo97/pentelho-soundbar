@@ -128,6 +128,26 @@ export class VideoCollectionsRepository {
     return this.mediaQueue.list(pagination);
   }
 
+  private enrichVideoSourceUrl(video: VideoItem): VideoItem {
+    if (video.provider !== "torrent" || video.sourceUrl) return video;
+
+    let magnet: string | undefined;
+    try {
+      const row = this.db.prepare("SELECT magnet FROM torrent_sources WHERE id=?").get(video.id) as
+        { magnet?: string } | undefined;
+      magnet = row?.magnet;
+    } catch {
+      // Minimal test databases may not create torrent_sources.
+    }
+
+    const fallback = video.torrent?.infoHash
+      ? `magnet:?xt=urn:btih:${video.torrent.infoHash}`
+      : undefined;
+    const sourceUrl = magnet ?? fallback;
+
+    return sourceUrl ? { ...video, sourceUrl } : video;
+  }
+
   history(pagination: PaginationHandler) {
     return this.db.transaction(() => {
       const { total } = this.db.prepare("SELECT COUNT(*) total FROM video_history").get() as {
@@ -140,7 +160,7 @@ export class VideoCollectionsRepository {
       return pagination.response<VideoHistoryItem>(
         rows.map((row) => ({
           id: row.id,
-          video: JSON.parse(row.video_json) as VideoItem,
+          video: this.enrichVideoSourceUrl(JSON.parse(row.video_json) as VideoItem),
           playedAt: row.played_at,
           status: row.status,
           requestedBy: row.requested_by,

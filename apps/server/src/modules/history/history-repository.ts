@@ -54,6 +54,47 @@ export class HistoryRepository {
       .prepare("UPDATE history_entries SET status=?,error_message=? WHERE id=?")
       .run(status, error ?? null, id);
   }
+  private enrichMetadata(category: string, metadata: Record<string, unknown>) {
+    if (category === "video" && metadata.video && typeof metadata.video === "object") {
+      const video = metadata.video as {
+        id?: string;
+        provider?: string;
+        sourceUrl?: string;
+        torrent?: { infoHash?: string };
+      };
+      if (video.provider === "torrent" && !video.sourceUrl) {
+        let magnet: string | undefined;
+        if (video.id) {
+          try {
+            const found = this.db
+              .prepare("SELECT magnet FROM torrent_sources WHERE id=?")
+              .get(video.id) as { magnet?: string } | undefined;
+            magnet = found?.magnet;
+          } catch {
+            // Minimal test databases may not create torrent_sources.
+          }
+        }
+
+        const sourceUrl =
+          magnet ??
+          (video.torrent?.infoHash ? `magnet:?xt=urn:btih:${video.torrent.infoHash}` : undefined);
+        if (sourceUrl) return { ...metadata, video: { ...video, sourceUrl } };
+      }
+    }
+
+    if (category === "music" && typeof metadata.track_id === "number" && !metadata.source_url) {
+      try {
+        const track = this.db
+          .prepare("SELECT url FROM music_tracks WHERE id=?")
+          .get(metadata.track_id) as { url?: string } | undefined;
+        if (track?.url) return { ...metadata, source_url: track.url };
+      } catch {
+        // Minimal test databases may not create music_tracks.
+      }
+    }
+
+    return metadata;
+  }
   list(limit: number, offset: number, kind?: string): ActivityHistoryEntry[] {
     const rows = this.db
       .prepare(
@@ -62,7 +103,10 @@ export class HistoryRepository {
       .all(kind ?? null, kind ?? null, limit, offset) as Row[];
 
     return rows.map((row) => {
-      const metadata = JSON.parse(row.metadata_json) as Record<string, unknown>;
+      const metadata = this.enrichMetadata(
+        row.category,
+        JSON.parse(row.metadata_json) as Record<string, unknown>,
+      );
 
       return {
         sound_id: null,

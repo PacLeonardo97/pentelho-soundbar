@@ -1,5 +1,6 @@
 import { useVideoHistory } from "../../features/video/hooks";
 import { videoProvider, videoTime } from "../../types/video";
+import { HistorySourceLink } from "../HistorySourceLink";
 import { CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoActions } from "./VideoActions";
 import { VideoPagination } from "./VideoPagination";
@@ -39,6 +40,7 @@ export function VideoHistory() {
                     : videoTime(item.video.duration)}{" "}
                   · {new Date(item.playedAt).toLocaleString("pt-BR")}
                 </p>
+                <HistorySourceLink url={item.video.sourceUrl} />
               </div>
               <div className="col-start-2 sm:col-start-auto">
                 <VideoActions model={model} video={item.video} compact />

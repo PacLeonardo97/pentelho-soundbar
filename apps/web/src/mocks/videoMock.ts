@@ -138,6 +138,7 @@ export function createVideoMock(emit: (event: MockEvent) => void = () => {}) {
       const video: VideoItem = {
         id: `torrent-${nextId()}`,
         provider: "torrent",
+        sourceUrl: `magnet:?xt=urn:btih:${resolved.infoHash}`,
         title: String(body["title"] ?? "").trim() || file.name,
         description: String(body["description"] ?? "").trim(),
         duration: 0,

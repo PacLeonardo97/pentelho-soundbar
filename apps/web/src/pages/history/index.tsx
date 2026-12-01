@@ -2,6 +2,7 @@ import type { ActivityHistoryEntry, PaginatedResponse } from "@soundbot/shared";
 import { Activity, AudioLines, Music2, Video } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
+import { HistorySourceLink } from "../../components/HistorySourceLink";
 import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
 import { useApi } from "../../hooks/useApi";
 import { cx } from "../../lib/class-names";
@@ -121,6 +122,7 @@ export function History() {
                           {historyDate(item.played_at).toLocaleString("pt-BR")}
                         </time>
                       </small>
+                      <HistorySourceLink url={historySourceUrl(item)} />
                       {item.error_message && (
                         <small className="text-xs text-rose-300">{item.error_message}</small>
                       )}
@@ -179,4 +181,17 @@ function groupLabel(kind: string) {
 
 function historyDate(value: string) {
   return new Date(/(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value.replace(" ", "T") + "Z");
+}
+
+function historySourceUrl(item: ActivityHistoryEntry): string | undefined {
+  const video = item.metadata?.video as
+    { provider?: string; sourceUrl?: string; torrent?: { infoHash?: string } } | undefined;
+  if (typeof video?.sourceUrl === "string" && video.sourceUrl) return video.sourceUrl;
+  if (video?.provider === "torrent" && typeof video.torrent?.infoHash === "string")
+    return `magnet:?xt=urn:btih:${video.torrent.infoHash}`;
+
+  const musicUrl = item.metadata?.source_url;
+  if (typeof musicUrl === "string" && musicUrl) return musicUrl;
+
+  return undefined;
 }
