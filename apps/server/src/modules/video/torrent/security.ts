@@ -51,6 +51,7 @@ export type ParsedMagnet = {
   magnet: string;
   name?: string;
   exactLength?: number;
+  fileCount?: number;
   keywords: string[];
   selectOnly: number[];
   trackers: string[];
@@ -162,6 +163,8 @@ function classifyHttpSource(
   return { ok: true, href: url.href };
 }
 
+const ALLOWED_TRACKER_PROTOCOLS = new Set(["udp:", "http:", "https:", "ws:", "wss:"]);
+
 function classifyTracker(
   target: string,
 ): { ok: true; href: string } | { ok: false; discarded: DiscardedSource } {
@@ -182,12 +185,18 @@ function classifyTracker(
   if ((isIP(address) && !publicAddress(address)) || isBlockedHostname(address))
     return { ok: false, discarded: { param: "tr", reason: "blocked" } };
 
-  if (tracker.protocol !== "udp:")
+  if (!ALLOWED_TRACKER_PROTOCOLS.has(tracker.protocol))
     return { ok: false, discarded: { param: "tr", reason: "unsupported" } };
 
-  const port = Number(tracker.port);
-  if (!tracker.port || !Number.isSafeInteger(port) || port < 1 || port > 65535)
-    return { ok: false, discarded: { param: "tr", reason: "invalid" } };
+  if (tracker.protocol === "udp:") {
+    const port = Number(tracker.port);
+    if (!tracker.port || !Number.isSafeInteger(port) || port < 1 || port > 65535)
+      return { ok: false, discarded: { param: "tr", reason: "invalid" } };
+  } else if (tracker.port) {
+    const port = Number(tracker.port);
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
+      return { ok: false, discarded: { param: "tr", reason: "invalid" } };
+  }
 
   return { ok: true, href: tracker.href };
 }
@@ -199,7 +208,7 @@ function asStringList(value: unknown): string[] {
   return [];
 }
 
-function extractOptionalParams(parsed: Record<string, unknown>) {
+function extractOptionalParams(parsed: Record<string, unknown>, url: URL) {
   const rawName = typeof parsed.name === "string" ? parsed.name.trim() : "";
   const name = rawName ? rawName.slice(0, 200) : undefined;
 
@@ -212,6 +221,11 @@ function extractOptionalParams(parsed: Record<string, unknown>) {
         : undefined;
   const exactLength =
     xlValue !== undefined && Number.isSafeInteger(xlValue) && xlValue > 0 ? xlValue : undefined;
+
+  const rawFc = url.searchParams.get("fc");
+  const fcValue = rawFc && /^\d+$/.test(rawFc) ? Number(rawFc) : undefined;
+  const fileCount =
+    fcValue !== undefined && Number.isSafeInteger(fcValue) && fcValue > 0 ? fcValue : undefined;
 
   const keywords = asStringList(parsed.keywords)
     .map((word) => word.trim().slice(0, 64))
@@ -229,7 +243,7 @@ function extractOptionalParams(parsed: Record<string, unknown>) {
       ).slice(0, MAX_SELECT_INDICES)
     : [];
 
-  return { name, exactLength, keywords, selectOnly };
+  return { name, exactLength, fileCount, keywords, selectOnly };
 }
 
 function collectValid(
@@ -284,6 +298,7 @@ function buildSanitizedMagnet(data: Omit<ParsedMagnet, "magnet" | "discarded">) 
   sanitized.searchParams.set("xt", `urn:btih:${data.infoHash}`);
   if (data.name) sanitized.searchParams.set("dn", data.name);
   if (data.exactLength !== undefined) sanitized.searchParams.set("xl", String(data.exactLength));
+  if (data.fileCount !== undefined) sanitized.searchParams.set("fc", String(data.fileCount));
   if (data.keywords.length) sanitized.searchParams.set("kt", data.keywords.join("+"));
   if (data.selectOnly.length) sanitized.searchParams.set("so", data.selectOnly.join(","));
 
@@ -355,7 +370,7 @@ export async function validateMagnet(input: string): Promise<ParsedMagnet> {
   await assertConsistentInfoHash(btihValues, infoHash);
 
   const discarded: DiscardedSource[] = [];
-  const optional = extractOptionalParams(parsed);
+  const optional = extractOptionalParams(parsed, url);
   const wsList = asStringList(parsed.ws);
   const trackers = collectValid(
     asStringList(parsed.announce),
@@ -386,6 +401,7 @@ export async function validateMagnet(input: string): Promise<ParsedMagnet> {
     infoHash,
     ...(optional.name ? { name: optional.name } : {}),
     ...(optional.exactLength !== undefined ? { exactLength: optional.exactLength } : {}),
+    ...(optional.fileCount !== undefined ? { fileCount: optional.fileCount } : {}),
     keywords: optional.keywords,
     selectOnly: optional.selectOnly,
     trackers,
@@ -401,9 +417,9 @@ export async function validateMagnet(input: string): Promise<ParsedMagnet> {
   };
 }
 
-async function resolvePublicHost(
+export async function resolvePublicHost(
   hostname: string,
-  resolver: DnsResolver,
+  resolver: DnsResolver = lookup,
   family?: 4,
 ): Promise<
   { ok: true; address: string; family: 4 | 6 } | { ok: false; reason: "invalid" | "blocked" }
@@ -435,30 +451,11 @@ async function resolvePublicHost(
   return { ok: true, address: records[0]!.address, family: records[0]!.family as 4 | 6 };
 }
 
-function throwNoUsableSources(discarded: DiscardedSource[], hasAuxSources: boolean): never {
-  if (discarded.some((item) => item.reason === "blocked"))
-    throw torrentError(
-      "Nenhuma fonte segura e utilizável no Magnet Link: endereços privados, locais ou inseguros foram descartados",
-    );
-
-  if (discarded.some((item) => item.param === "tr" && item.reason === "invalid") && !hasAuxSources)
-    throw torrentError(
-      "Todos os trackers do Magnet Link estão malformados ou inválidos; inclua ao menos um tracker UDP público válido (ex.: udp://host:porta/announce) ou peer público válido",
-    );
-
-  if (discarded.length || hasAuxSources)
-    throw torrentError(
-      "Nenhuma fonte de peers utilizável no Magnet Link: inclua ao menos um tracker UDP público ou peer público válido (DHT e trackers HTTP/WebSocket estão desativados)",
-    );
-
-  throw torrentError(
-    "Inclua pelo menos um tracker UDP público ou peer público válido; DHT e trackers HTTP/WebSocket estão desativados",
-  );
-}
-
 /**
  * Resolve DNS and enforce SSRF protection for every external source in a Magnet Link.
- * Unsafe or unreachable sources are discarded individually; fails only when no usable source remains.
+ * Unsafe or unreachable sources are discarded individually.
+ * Magnets without trackers or peers are valid and proceed to DHT/PEX discovery;
+ * only magnets whose explicitly provided peer sources were all blocked by security policy fail immediately.
  */
 export async function resolveMagnetSources(
   input: string,
@@ -473,13 +470,19 @@ export async function resolveMagnetSources(
 
   for (const address of parsed.trackers) {
     const url = new URL(address);
-    const resolved = await resolvePublicHost(url.hostname, resolver, 4);
+    const resolved = await resolvePublicHost(
+      url.hostname,
+      resolver,
+      url.protocol === "udp:" ? 4 : undefined,
+    );
     if (!resolved.ok) {
       discarded.push({ param: "tr", reason: resolved.reason });
       continue;
     }
 
-    url.hostname = resolved.address;
+    // Pin resolved IPv4 directly for UDP trackers; keep hostname for HTTP/HTTPS/WS/WSS
+    // so Host header and TLS SNI remain valid (connection-time lookup is enforced by SafeTrackerAgent).
+    if (url.protocol === "udp:") url.hostname = resolved.address;
     trackers.push(url.href);
   }
 
@@ -526,8 +529,18 @@ export async function resolveMagnetSources(
     webSeeds.push(url.href);
   }
 
-  if (!trackers.length && !peers.length)
-    throwNoUsableSources(discarded, Boolean(metadataSources.length || webSeeds.length));
+  const peerSourceDiscards = discarded.filter(
+    (item) => item.param === "tr" || item.param === "x.pe",
+  );
+  if (
+    !trackers.length &&
+    !peers.length &&
+    peerSourceDiscards.length > 0 &&
+    peerSourceDiscards.every((item) => item.reason === "blocked")
+  )
+    throw torrentError(
+      "Conexão bloqueada por política de segurança: endereços privados, locais ou inseguros não são permitidos",
+    );
 
   const runtime = new URL("magnet:");
   runtime.searchParams.set("xt", `urn:btih:${parsed.infoHash}`);

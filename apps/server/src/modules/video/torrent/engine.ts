@@ -1,3 +1,5 @@
+import { performance } from "node:perf_hooks";
+
 import parseTorrent, { type Instance } from "parse-torrent";
 import type { StoreOptions, TorrentOptions } from "webtorrent";
 
@@ -15,7 +17,9 @@ import {
   destroyClient,
   invalidatePiece,
   limitMetadata,
+  removeTorrent,
   secureClient,
+  SharedTorrentRuntime,
   type Torrent,
 } from "./sdk.js";
 import {
@@ -29,9 +33,37 @@ import { TorrentSession } from "./session.js";
 
 const XS_PREFETCH_TIMEOUT_MS = 5_000;
 
+function timeoutReason(options: {
+  aborted: boolean;
+  hasDhtError: boolean;
+  hasExplicitSources: boolean;
+  peerCount: number;
+  hasTrackers: boolean;
+  trackerWarnings: number;
+}) {
+  if (options.aborted) return torrentError("Resolução de metadados cancelada", 499);
+  if (options.hasDhtError && !options.hasExplicitSources)
+    return torrentError(
+      "DHT indisponível e nenhum tracker utilizável para descoberta de peers",
+      503,
+    );
+  if (options.peerCount > 0)
+    return torrentError("Tempo limite excedido ao receber metadados dos peers conectados", 504);
+  if (options.hasTrackers && options.trackerWarnings > 0)
+    return torrentError("Tracker indisponível e nenhum peer encontrado para obter metadados", 504);
+
+  return torrentError(
+    "Nenhum peer encontrado para este torrent (timeout na descoberta de metadados)",
+    504,
+  );
+}
+
 export class TorrentEngine {
+  private readonly sharedRuntime?: SharedTorrentRuntime;
+  private readonly activeFactory: ClientFactory;
+
   constructor(
-    private readonly factory: ClientFactory = secureClient,
+    factory: ClientFactory = secureClient,
     private readonly limits: {
       cacheBytes: number;
       windowBytes: number;
@@ -41,7 +73,26 @@ export class TorrentEngine {
       metadataTimeoutMs: number;
     } = TORRENT_LIMITS,
     private readonly logger: TorrentLogger = noopTorrentLogger,
-  ) {}
+  ) {
+    if (factory === secureClient) {
+      this.sharedRuntime = new SharedTorrentRuntime(logger);
+      this.activeFactory = this.sharedRuntime.createFactory();
+    } else {
+      this.activeFactory = factory;
+    }
+  }
+
+  async initialize(): Promise<void> {
+    if (this.sharedRuntime) await this.sharedRuntime.initialize();
+  }
+
+  async destroy(): Promise<void> {
+    await this.sharedRuntime?.destroy();
+  }
+
+  dhtStats() {
+    return this.sharedRuntime?.stats();
+  }
 
   private async prefetchMetadata(
     sources: VerifiedMetadataSource[],
@@ -81,6 +132,22 @@ export class TorrentEngine {
     return undefined;
   }
 
+  private async prepareShared(
+    client: Awaited<ReturnType<ClientFactory>>["client"],
+    infoHash: string,
+    hasExplicitSources: boolean,
+    operation: AbortSignal,
+    ensureDhtReady?: () => Promise<void>,
+  ) {
+    if (!hasExplicitSources && ensureDhtReady) {
+      await ensureDhtReady();
+      operation.throwIfAborted();
+    }
+
+    const existing = (await client.get(infoHash)) as Torrent | null;
+    if (existing) await removeTorrent(client, existing);
+  }
+
   async connect(input: string, signal?: AbortSignal) {
     const parsed = await validateMagnet(input);
     const operation = AbortSignal.any([
@@ -90,7 +157,7 @@ export class TorrentEngine {
     const registration = await new TorrentRegistry().create();
     let bundle: Awaited<ReturnType<ClientFactory>>;
     try {
-      bundle = await this.factory(parsed.magnet, operation);
+      bundle = await this.activeFactory(parsed.magnet, operation);
     } catch (error) {
       this.logger.warn(
         { err: error, infoHash: parsed.infoHash },
@@ -100,7 +167,17 @@ export class TorrentEngine {
       throw error;
     }
 
-    const { client, magnet, metadataSources = [], trackers = [], peers = [] } = bundle;
+    const {
+      client,
+      shared = false,
+      magnet,
+      metadataSources = [],
+      trackers = [],
+      peers = [],
+      dhtError,
+      dhtStats,
+      ensureDhtReady,
+    } = bundle;
     let cache: BoundedChunkStore | undefined;
     const limits = this.limits;
     class SessionStore extends BoundedChunkStore {
@@ -114,14 +191,33 @@ export class TorrentEngine {
       }
     }
 
+    let addedTorrent: Torrent | undefined;
     try {
+      if (shared) {
+        await this.prepareShared(
+          client,
+          parsed.infoHash,
+          Boolean(trackers.length || peers.length),
+          operation,
+          ensureDhtReady,
+        );
+      }
+
       const prefetched = metadataSources.length
         ? await this.prefetchMetadata(metadataSources, parsed.infoHash, trackers, peers, operation)
         : undefined;
       const torrentId = prefetched ?? magnet;
 
+      const connectStartMs = performance.now();
+      const discoveryMechanisms = new Set<string>();
+      let firstPeerMs: number | undefined;
+      let blockedPeers = 0;
+      if (prefetched) discoveryMechanisms.add("xs");
+
       const torrent = await new Promise<Torrent>((resolve, reject) => {
         let settled = false;
+        let trackerWarnings = 0;
+        const activeRef: { current?: Torrent } = {};
         const finishReject = (error: Error) => {
           if (settled) return;
           settled = true;
@@ -130,14 +226,26 @@ export class TorrentEngine {
         };
 
         const abort = () => {
-          const reason = signal?.aborted
-            ? torrentError("Resolução de metadados cancelada", 499)
-            : torrentError(
-                "Tempo limite excedido ao resolver metadados do torrent (sem resposta de peers)",
-                504,
-              );
+          const peerCount = activeRef.current?.numPeers ?? 0;
+          const reason = timeoutReason({
+            aborted: Boolean(signal?.aborted),
+            hasDhtError: Boolean(dhtError?.()),
+            hasExplicitSources: Boolean(trackers.length || peers.length),
+            peerCount,
+            hasTrackers: trackers.length > 0,
+            trackerWarnings,
+          });
           this.logger.warn(
-            { err: reason, infoHash: parsed.infoHash },
+            {
+              err: reason,
+              infoHash: parsed.infoHash,
+              peers: peerCount,
+              blockedPeers,
+              trackerWarnings,
+              mechanisms: [...discoveryMechanisms],
+              dht: dhtStats?.(),
+              elapsedMs: Math.round(performance.now() - connectStartMs),
+            },
             "torrent metadata resolution aborted or timed out",
           );
           finishReject(reason);
@@ -152,10 +260,10 @@ export class TorrentEngine {
 
         function cleanup() {
           operation.removeEventListener("abort", abort);
-          client.removeListener("error", failure);
+          if (!shared) client.removeListener("error", failure);
         }
 
-        client.on("error", failure);
+        if (!shared) client.on("error", failure);
         operation.addEventListener("abort", abort, { once: true });
 
         const active = client.add(
@@ -170,12 +278,52 @@ export class TorrentEngine {
             if (settled) return;
             settled = true;
             cleanup();
+
+            const metadataRetrievalMs = Math.round(performance.now() - connectStartMs);
+            if (!discoveryMechanisms.size && (dhtStats?.()?.peersDiscovered ?? 0) > 0)
+              discoveryMechanisms.add("dht");
+            this.logger.info?.(
+              {
+                infoHash: parsed.infoHash,
+                mechanisms: [...discoveryMechanisms],
+                peerDiscoveryMs: firstPeerMs !== undefined ? Math.round(firstPeerMs) : null,
+                metadataRetrievalMs,
+                peers: readyTorrent.numPeers,
+                blockedPeers,
+                dhtNodes: dhtStats?.()?.routingTableSize ?? null,
+                private: Boolean(Reflect.get(readyTorrent, "private")),
+              },
+              "torrent peers and metadata resolved",
+            );
             resolve(readyTorrent as Torrent);
           },
         ) as Torrent;
+        activeRef.current = active;
+        addedTorrent = active;
+
+        if (peers.length) discoveryMechanisms.add("manual");
+        active.on("dhtAnnounce", () => {
+          discoveryMechanisms.add("dht");
+        });
+        active.on("trackerAnnounce", () => {
+          discoveryMechanisms.add("tracker");
+        });
+        active.on("blockedPeer", () => {
+          blockedPeers++;
+        });
+        active.on("wire", (wire) => {
+          firstPeerMs ??= performance.now() - connectStartMs;
+
+          const utPex = Reflect.get(wire, "ut_pex") as
+            { on?: (event: string, cb: () => void) => void } | undefined;
+          utPex?.on?.("peer", () => {
+            discoveryMechanisms.add("pex");
+          });
+        });
 
         active.on("error", failure);
         active.on("warning", (warning) => {
+          trackerWarnings++;
           this.logger.debug?.({ err: warning, infoHash: parsed.infoHash }, "torrent warning");
         });
         guardMetadata(
@@ -189,12 +337,14 @@ export class TorrentEngine {
         if (operation.aborted) abort();
       });
 
-      client.on("error", (error) => {
-        this.logger.error(
-          { err: error, infoHash: parsed.infoHash },
-          "torrent runtime client error",
-        );
-      });
+      if (!shared) {
+        client.on("error", (error) => {
+          this.logger.error(
+            { err: error, infoHash: parsed.infoHash },
+            "torrent runtime client error",
+          );
+        });
+      }
 
       if (!cache) throw torrentError("Armazenamento temporário de chunks não inicializado", 500);
 
@@ -210,9 +360,19 @@ export class TorrentEngine {
         this.limits.cacheBytes,
       );
 
-      return { client, torrent, cache, registration };
+      const release = async () => {
+        if (shared) await removeTorrent(client, torrent);
+        else await destroyClient(client);
+      };
+
+      return { client, torrent, cache, registration, release };
     } catch (error) {
-      await destroyClient(client);
+      if (shared) {
+        if (addedTorrent) await removeTorrent(client, addedTorrent);
+      } else {
+        await destroyClient(client);
+      }
+
       await registration.close();
       throw error;
     }
@@ -236,7 +396,7 @@ export class TorrentEngine {
           .filter((file) => safeVideoFile(file.path) && file.sizeBytes > 0),
       };
     } finally {
-      await destroyClient(connection.client);
+      await connection.release();
       await connection.registration.close();
     }
   }
@@ -255,7 +415,7 @@ export class TorrentEngine {
       file.path !== expected.path ||
       file.length !== expected.sizeBytes
     ) {
-      await destroyClient(connection.client);
+      await connection.release();
       await connection.registration.close();
       throw torrentError("Arquivo selecionado indisponível ou inválido");
     }
@@ -267,6 +427,7 @@ export class TorrentEngine {
       file,
       this.limits,
       connection.registration,
+      connection.release,
     );
     try {
       return await session.listen();

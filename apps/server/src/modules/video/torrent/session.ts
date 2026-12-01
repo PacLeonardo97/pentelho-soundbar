@@ -59,6 +59,7 @@ export class TorrentSession {
       stalledTimeoutMs: number;
     } = TORRENT_LIMITS,
     private readonly registration?: { bytes: number; close: () => Promise<void> },
+    private readonly releaseClient?: () => Promise<void>,
   ) {
     torrent.on("download", () => {
       this.lastProgress = Date.now();
@@ -315,7 +316,8 @@ export class TorrentSession {
     clearInterval(this.interval);
     this.server.closeAllConnections();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
-    await destroyClient(this.client);
+    if (this.releaseClient) await this.releaseClient();
+    else await destroyClient(this.client);
     await this.registration?.close();
   }
 }

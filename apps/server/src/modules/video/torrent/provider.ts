@@ -42,11 +42,17 @@ export class TorrentVideoProvider {
   private prefetched?: { id: string; result: OpenedTorrent };
   constructor(
     private readonly repository: TorrentSourceRepository,
-    private readonly engine: Pick<TorrentEngine, "metadata" | "open"> = new TorrentEngine(),
+    private readonly engine: Pick<TorrentEngine, "metadata" | "open"> &
+      Partial<Pick<TorrentEngine, "initialize" | "destroy">> = new TorrentEngine(),
     private readonly logger: TorrentLogger = noopTorrentLogger,
   ) {}
   async initialize() {
-    if (settings.torrentEnabled) await new TorrentRegistry().cleanup();
+    if (settings.torrentEnabled) {
+      await new TorrentRegistry().cleanup();
+      void this.engine.initialize?.().catch((error) => {
+        this.logger.warn({ err: error }, "torrent DHT runtime warmup failed");
+      });
+    }
   }
   private enabled() {
     if (!settings.torrentEnabled)
@@ -378,5 +384,6 @@ export class TorrentVideoProvider {
   }
   async closeAll() {
     await Promise.all([this.close(), this.cancelPrefetch()]);
+    await this.engine.destroy?.();
   }
 }

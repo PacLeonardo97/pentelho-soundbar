@@ -3,12 +3,14 @@ import type { Torrent } from "./sdk.js";
 import { safeTorrentPath, torrentError } from "./security.js";
 
 export type TorrentLogger = {
+  info?(bindings: Record<string, unknown>, message: string): void;
   warn(bindings: Record<string, unknown>, message: string): void;
   error(bindings: Record<string, unknown>, message: string): void;
   debug?(bindings: Record<string, unknown>, message: string): void;
 };
 
 export const noopTorrentLogger: TorrentLogger = {
+  info() {},
   warn() {},
   error() {},
   debug() {},

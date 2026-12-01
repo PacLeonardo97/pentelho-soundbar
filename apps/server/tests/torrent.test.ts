@@ -157,19 +157,33 @@ void test("public UDP tracker DNS is pinned; blocked-only or source-less magnets
   const privateResolver = (async () => [
     { address: "127.0.0.1", family: 4 },
   ]) as unknown as typeof resolver;
-  await assert.rejects(trackerMagnet(magnet, privateResolver), /segura|privados/);
+  await assert.rejects(trackerMagnet(magnet, privateResolver), /política de segurança|privados/);
   await assert.rejects(
     trackerMagnet(`magnet:?xt=urn:btih:${hash}&tr=${encodeURIComponent("udp://127.0.0.1:80")}`),
-    /privados|inseguros/,
+    /política de segurança|privados/,
   );
-  await assert.rejects(
-    trackerMagnet(
-      `magnet:?xt=urn:btih:${hash}&tr=${encodeURIComponent("https://tracker.example.org/announce")}`,
-      resolver,
-    ),
-    /UDP/,
-  );
-  await assert.rejects(trackerMagnet(`magnet:?xt=urn:btih:${hash}`), /UDP/);
+
+  // HTTP, HTTPS, WS, WSS trackers are now supported when resolving to public IPs.
+  const multiTrackerMagnet =
+    `magnet:?xt=urn:btih:${hash}&dn=Multi&xl=1024&fc=3` +
+    `&tr=${encodeURIComponent("udp://tracker1.example.org:6969/announce")}` +
+    `&tr=${encodeURIComponent("http://tracker2.example.org/announce")}` +
+    `&tr=${encodeURIComponent("https://tracker3.example.org/announce")}` +
+    `&tr=${encodeURIComponent("ws://tracker4.example.org/announce")}` +
+    `&tr=${encodeURIComponent("wss://tracker5.example.org/announce")}`;
+  const multi = await resolveMagnetSources(multiTrackerMagnet, resolver);
+  assert.equal(multi.trackers.length, 5);
+  assert.ok(multi.trackers.includes("udp://8.8.8.8:6969/announce"));
+  assert.ok(multi.trackers.includes("http://tracker2.example.org/announce"));
+  assert.ok(multi.trackers.includes("https://tracker3.example.org/announce"));
+  assert.ok(multi.trackers.includes("ws://tracker4.example.org/announce"));
+  assert.ok(multi.trackers.includes("wss://tracker5.example.org/announce"));
+
+  // Trackerless magnet (info hash only + optional dn/xl/fc) is accepted for DHT/PEX discovery.
+  const trackerless = await resolveMagnetSources(`magnet:?xt=urn:btih:${hash}&dn=Sem+Tracker&fc=2`);
+  assert.equal(trackerless.infoHash, hash);
+  assert.deepEqual(trackerless.trackers, []);
+  assert.deepEqual(trackerless.peers, []);
 });
 
 void test("fetchSafeMetadata blocks SSRF redirects, non-HTTPS, oversized bodies and pins DNS", async () => {
@@ -525,8 +539,11 @@ void test("exact test magnet link with xl and malformed trackers parses cleanly 
   assert.equal(parsed.magnet.includes("udptracker."), false);
   assert.equal(parsed.magnet.includes("xl=3784908073"), true);
 
-  // Without any valid tracker or peer, resolution fails with a clear diagnostic about malformed trackers.
-  await assert.rejects(resolveMagnetSources(malformedTrackersMagnet), /malformados ou inválidos/);
+  // Malformed trackers are discarded individually; magnet still proceeds to DHT/PEX discovery.
+  const fallback = await resolveMagnetSources(malformedTrackersMagnet);
+  assert.equal(fallback.infoHash, "d9d861b34ba077a28451c0bd7359b68ca19cec53");
+  assert.deepEqual(fallback.trackers, []);
+  assert.equal(fallback.discarded.length, 3);
 
   // When a valid UDP tracker is also present, malformed trackers are discarded individually and resolution succeeds.
   const resolver = (async () => [
