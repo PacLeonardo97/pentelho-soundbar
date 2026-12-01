@@ -7,6 +7,8 @@ import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 
 const workspace=fileURLToPath(new URL("../",import.meta.url));
+const fixture=process.argv[2]??"torrent-form";
+const global="run"+fixture.replace(/(^|[-_])(\w)/g,(_match,_separator,letter)=>letter.toUpperCase())+"Checks";
 const candidates=["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","/usr/bin/chromium","/usr/bin/google-chrome"];
 let browserPath;
 

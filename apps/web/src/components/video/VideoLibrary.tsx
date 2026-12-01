@@ -6,6 +6,7 @@ import { useVideoLibrary } from "../../features/video/hooks";
 import { useAppForm } from "../../forms/form";
 import type { VideoItem } from "../../types/video";
 import { videoResolution, videoSize, videoTime } from "../../types/video";
+import { Modal } from "../Modal";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { field, labelText } from "../ui-styles";
 import { VideoActions } from "./VideoActions";
@@ -119,47 +120,44 @@ export function VideoLibrary() {
         <VideoPagination meta={data?.meta} onPage={model.setPage} />
       </Panel>
       {editing && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="edit-video-title"
+        <Modal
+          title="Editar vídeo"
+          onClose={() => setEditing(null)}
+          closeDisabled={model.busy}
+          className="max-w-lg"
         >
-          <Panel className="w-full max-w-lg">
-            <SectionHeading id="edit-video-title" title="Editar vídeo" />
-            <div className="grid gap-4">
-              <label htmlFor="edit-title" className="grid gap-2">
-                <span className={labelText}>Nome</span>
-                <form.AppField name="title">
-                  {(input) => <input.TextInput id="edit-title" className={field} />}
-                </form.AppField>
-              </label>
-              <label htmlFor="edit-description" className="grid gap-2">
-                <span className={labelText}>Descrição</span>
-                <form.AppField name="description">
-                  {(input) => (
-                    <input.TextArea id="edit-description" className={`${field} min-h-28 py-3`} />
-                  )}
-                </form.AppField>
-              </label>
-              <div className="flex justify-end gap-2">
-                <Button variant="subtle" onClick={() => setEditing(null)}>
-                  Cancelar
-                </Button>
-                <form.Subscribe selector={(state) => state.values.title}>
-                  {(title) => (
-                    <Button
-                      disabled={!title.trim() || model.busy}
-                      onClick={() => void form.handleSubmit()}
-                    >
-                      Salvar alterações
-                    </Button>
-                  )}
-                </form.Subscribe>
-              </div>
+          <div className="grid gap-4">
+            <label htmlFor="edit-title" className="grid gap-2">
+              <span className={labelText}>Nome</span>
+              <form.AppField name="title">
+                {(input) => <input.TextInput id="edit-title" className={field} />}
+              </form.AppField>
+            </label>
+            <label htmlFor="edit-description" className="grid gap-2">
+              <span className={labelText}>Descrição</span>
+              <form.AppField name="description">
+                {(input) => (
+                  <input.TextArea id="edit-description" className={`${field} min-h-28 py-3`} />
+                )}
+              </form.AppField>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="subtle" onClick={() => setEditing(null)}>
+                Cancelar
+              </Button>
+              <form.Subscribe selector={(state) => state.values.title}>
+                {(title) => (
+                  <Button
+                    disabled={!title.trim() || model.busy}
+                    onClick={() => void form.handleSubmit()}
+                  >
+                    Salvar alterações
+                  </Button>
+                )}
+              </form.Subscribe>
             </div>
-          </Panel>
-        </div>
+          </div>
+        </Modal>
       )}
     </>
   );
