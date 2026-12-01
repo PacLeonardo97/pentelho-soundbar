@@ -409,6 +409,13 @@ test("frontend magnet validation accepts conventional magnet links with optional
   assert.equal(isValidMagnetLink(`${bbb}&unknown_param=1&x.pe=8.8.8.8:6881`), true);
   assert.equal(isValidMagnetLink("magnet:?xt=urn:btih:3WBFL3G4PSRV7MF3QEJSHW6QMW5B63I4"), true);
 
+  const malformedTrackers =
+    "magnet:?xt=urn:btih:d9d861b34ba077a28451c0bd7359b68ca19cec53&dn=Homem-AranhaUmNovoDia.2026.1080p.WEB-DL.x264.DUAL.5.1&xl=3784908073&tr=udptracker.openbittorrent.com80announce&tr=udptracker.opentrackr.org1337announce&tr=udptracker.btzoo.eu80announce";
+  const parsedMalformed = parseMagnetLink(malformedTrackers);
+  assert.equal(parsedMalformed?.infoHash, "d9d861b34ba077a28451c0bd7359b68ca19cec53");
+  assert.equal(parsedMalformed?.name, "Homem-AranhaUmNovoDia.2026.1080p.WEB-DL.x264.DUAL.5.1");
+  assert.equal(isValidMagnetLink(malformedTrackers), true);
+
   for (const invalid of [
     "",
     "https://example.org/video.mp4",

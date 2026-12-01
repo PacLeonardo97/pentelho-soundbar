@@ -13,7 +13,9 @@ import { publicVideo, VideoRepository } from "./repositories/video-repository.js
 import { VideoLibraryService } from "./services/video-library-service.js";
 import { VideoPlaybackService } from "./services/video-playback-service.js";
 import { VideoStreamService } from "./services/video-stream-service.js";
+import { TorrentEngine } from "./torrent/engine.js";
 import { TorrentVideoProvider } from "./torrent/provider.js";
+import { secureClient } from "./torrent/sdk.js";
 import { TorrentSourceRepository } from "./torrent/source-repository.js";
 
 const videoInput = z.union([
@@ -47,7 +49,13 @@ export async function registerVideoModule(
       throw Object.assign(new Error("Biblioteca de vídeos desativada"), { statusCode: 503 });
   };
 
-  const torrent = torrentProvider ?? new TorrentVideoProvider(new TorrentSourceRepository(db));
+  const torrent =
+    torrentProvider ??
+    new TorrentVideoProvider(
+      new TorrentSourceRepository(db),
+      new TorrentEngine(secureClient, undefined, app.log),
+      app.log,
+    );
   await torrent.initialize();
 
   const collections = new VideoCollectionsRepository(db);

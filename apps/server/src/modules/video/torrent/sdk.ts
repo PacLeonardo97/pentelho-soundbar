@@ -24,6 +24,8 @@ export type ClientFactory = (
   client: Client;
   magnet: string;
   metadataSources?: VerifiedMetadataSource[];
+  trackers?: string[];
+  peers?: string[];
 }>;
 export const secureClient: ClientFactory = async (input, signal) => {
   const resolved = await resolveMagnetSources(input);
@@ -46,7 +48,13 @@ export const secureClient: ClientFactory = async (input, signal) => {
   });
   client.blocked = { contains: (address: string) => !publicAddress(address) };
 
-  return { client, magnet: resolved.magnet, metadataSources: resolved.metadataSources };
+  return {
+    client,
+    magnet: resolved.magnet,
+    metadataSources: resolved.metadataSources,
+    trackers: resolved.trackers,
+    peers: resolved.peers,
+  };
 };
 
 /** Pinned WebTorrent 3.0.21 adapter: its bitfield must forget LRU-evicted pieces. */

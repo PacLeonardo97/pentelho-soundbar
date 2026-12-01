@@ -39,6 +39,8 @@ const hash = "a".repeat(40);
 const magnet = `magnet:?xt=urn:btih:${hash}&tr=${encodeURIComponent("udp://tracker.example.org:6969/announce")}`;
 const bigBuckBunnyMagnet =
   "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fbig-buck-bunny.torrent";
+const malformedTrackersMagnet =
+  "magnet:?xt=urn:btih:d9d861b34ba077a28451c0bd7359b68ca19cec53&dn=Homem-AranhaUmNovoDia.2026.1080p.WEB-DL.x264.DUAL.5.1&xl=3784908073&tr=udptracker.openbittorrent.com80announce&tr=udptracker.opentrackr.org1337announce&tr=udptracker.btzoo.eu80announce";
 
 void test("magnet validation parses official parameters, ignores unknown params and rejects invalid hashes", async () => {
   const parsed = await validateMagnet(bigBuckBunnyMagnet);
@@ -409,8 +411,9 @@ void test("restart cleanup removes dead marked sessions, preserves live sessions
   await assert.rejects(new TorrentRegistry(symlink).create(), /inseguro/);
 });
 
-void test("metadata limits reject excessive files, oversized pieces and unsafe lengths before allocation", async () => {
-  const { validateTorrentMetadata } = await import("../src/modules/video/torrent/metadata.js");
+void test("metadata limits allow multi-GB videos larger than RAM cache and report specific causes", async () => {
+  const { guardMetadata, validateTorrentMetadata } =
+    await import("../src/modules/video/torrent/metadata.js");
   const base = {
     infoHash: hash,
     announce: [],
@@ -422,12 +425,119 @@ void test("metadata limits reject excessive files, oversized pieces and unsafe l
   };
   assert.equal(validateTorrentMetadata(base, hash, 128 * 1024).infoHash, hash);
 
-  for (const value of [
-    { ...base, pieceLength: 1024 ** 3 },
-    { ...base, length: -1 },
-    { ...base, files: Array.from({ length: 1001 }, () => base.files[0]!) },
-    { ...base, files: [{ ...base.files[0]!, length: Number.MAX_SAFE_INTEGER + 1 }] },
-    { ...base, files: [{ ...base.files[0]!, path: "../video.mp4" }] },
-  ])
-    assert.throws(() => validateTorrentMetadata(value, hash, 128 * 1024));
+  // Total video size (3.78 GB) must NEVER be capped to the temporary RAM cache (256 MB).
+  const multiGb = {
+    ...base,
+    length: 3_784_908_073,
+    pieceLength: 16 * 1024 ** 2,
+    files: [{ name: "movie.mkv", path: "movie.mkv", length: 3_784_908_073, offset: 0 }],
+    pieces: Array(226).fill("0".repeat(40)),
+  };
+  assert.equal(validateTorrentMetadata(multiGb, hash, 256 * 1024 ** 2).length, 3_784_908_073);
+
+  assert.throws(
+    () => validateTorrentMetadata({ ...base, infoHash: "b".repeat(40) }, hash, 128 * 1024),
+    /diverge/,
+  );
+  assert.throws(
+    () => validateTorrentMetadata({ ...base, pieceLength: 1024 ** 3 }, hash, 128 * 1024),
+    /Tamanho de piece/,
+  );
+  assert.throws(
+    () => validateTorrentMetadata({ ...base, length: -1 }, hash, 128 * 1024),
+    /Tamanho total inválido/,
+  );
+  assert.throws(
+    () =>
+      validateTorrentMetadata(
+        { ...base, files: Array.from({ length: 1001 }, () => base.files[0]!) },
+        hash,
+        128 * 1024,
+      ),
+    /limite de 1000 arquivos/,
+  );
+  assert.throws(
+    () =>
+      validateTorrentMetadata(
+        { ...base, files: [{ ...base.files[0]!, length: Number.MAX_SAFE_INTEGER + 1 }] },
+        hash,
+        128 * 1024,
+      ),
+    /tamanho ou offset inválido/,
+  );
+  assert.throws(
+    () =>
+      validateTorrentMetadata(
+        { ...base, files: [{ ...base.files[0]!, path: "../video.mp4" }] },
+        hash,
+        128 * 1024,
+      ),
+    /Caminho de arquivo inseguro/,
+  );
+
+  // Verify guardMetadata uses public `metadata` event, logs original error, and surfaces real cause.
+  const warnings: Array<{ bindings: Record<string, unknown>; message: string }> = [];
+  let destroyed = false;
+  let capturedError: Error | undefined;
+  const fakeTorrent = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    infoHash: hash,
+    metadata: Buffer.alloc(64),
+    length: 1024,
+    pieceLength: 16384,
+    pieces: ["0".repeat(40)],
+    files: [{ name: "evil.mp4", path: "../evil.mp4", length: 1024, offset: 0 }],
+    destroy: (_opts: unknown, cb?: () => void) => {
+      destroyed = true;
+      cb?.();
+    },
+  });
+  guardMetadata(
+    fakeTorrent as never,
+    hash,
+    128 * 1024,
+    (error) => {
+      capturedError = error;
+    },
+    {
+      warn: (bindings, message) => warnings.push({ bindings, message }),
+      error: () => {},
+    },
+  );
+  fakeTorrent.emit("metadata");
+  assert.equal(destroyed, true);
+  assert.match(capturedError?.message ?? "", /Caminho de arquivo inseguro/);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0]?.bindings.infoHash, hash);
+});
+
+void test("exact test magnet link with xl and malformed trackers parses cleanly and diagnoses trackers", async () => {
+  const parsed = await validateMagnet(malformedTrackersMagnet);
+  assert.equal(parsed.infoHash, "d9d861b34ba077a28451c0bd7359b68ca19cec53");
+  assert.equal(parsed.name, "Homem-AranhaUmNovoDia.2026.1080p.WEB-DL.x264.DUAL.5.1");
+  assert.equal(parsed.exactLength, 3_784_908_073);
+  assert.deepEqual(parsed.trackers, []);
+  assert.deepEqual(parsed.discarded, [
+    { param: "tr", reason: "invalid" },
+    { param: "tr", reason: "invalid" },
+    { param: "tr", reason: "invalid" },
+  ]);
+  assert.equal(parsed.magnet.includes("udptracker."), false);
+  assert.equal(parsed.magnet.includes("xl=3784908073"), true);
+
+  // Without any valid tracker or peer, resolution fails with a clear diagnostic about malformed trackers.
+  await assert.rejects(resolveMagnetSources(malformedTrackersMagnet), /malformados ou inválidos/);
+
+  // When a valid UDP tracker is also present, malformed trackers are discarded individually and resolution succeeds.
+  const resolver = (async () => [
+    { address: "93.184.216.34", family: 4 },
+  ]) as unknown as typeof Lookup;
+  const withValidTracker = `${malformedTrackersMagnet}&tr=${encodeURIComponent("udp://tracker.opentrackr.org:1337/announce")}`;
+  const resolved = await resolveMagnetSources(withValidTracker, resolver);
+  assert.equal(resolved.infoHash, "d9d861b34ba077a28451c0bd7359b68ca19cec53");
+  assert.deepEqual(resolved.trackers, ["udp://93.184.216.34:1337/announce"]);
+  assert.equal(
+    resolved.discarded.filter((item) => item.param === "tr" && item.reason === "invalid").length,
+    3,
+  );
 });

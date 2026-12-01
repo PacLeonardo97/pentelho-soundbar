@@ -8,6 +8,7 @@ import { settings } from "../../../config/settings.js";
 import { type PaginationHandler } from "../../../shared/pagination-handler.js";
 import { runMediaTool } from "../providers/local-video-provider.js";
 import { TorrentEngine } from "./engine.js";
+import { noopTorrentLogger, type TorrentLogger } from "./metadata.js";
 import { TorrentRegistry } from "./registry.js";
 import { torrentError, validateMagnet } from "./security.js";
 import { type TorrentSourceRepository, torrentVideo } from "./source-repository.js";
@@ -24,6 +25,7 @@ export class TorrentVideoProvider {
   constructor(
     private readonly repository: TorrentSourceRepository,
     private readonly engine: Pick<TorrentEngine, "metadata" | "open"> = new TorrentEngine(),
+    private readonly logger: TorrentLogger = noopTorrentLogger,
   ) {}
   async initialize() {
     if (settings.torrentEnabled) await new TorrentRegistry().cleanup();
@@ -37,33 +39,39 @@ export class TorrentVideoProvider {
     if (this.resolving) throw torrentError("Já existe uma resolução de torrent em andamento", 409);
     this.resolving = true;
     try {
-      const { magnet } = await validateMagnet(input);
-      const data = await this.engine.metadata(magnet, signal);
-      if (!data.files.length) throw torrentError("Torrent sem arquivos de vídeo compatíveis", 422);
+      const { magnet, infoHash } = await validateMagnet(input);
+      try {
+        const data = await this.engine.metadata(magnet, signal);
+        if (!data.files.length)
+          throw torrentError("Torrent sem arquivos de vídeo compatíveis", 422);
 
-      for (const [id, item] of this.resolutions)
-        if (item.expires < Date.now()) this.resolutions.delete(id);
-      if (this.resolutions.size >= TORRENT_LIMITS.maxResolutions)
-        this.resolutions.delete(this.resolutions.keys().next().value!);
+        for (const [id, item] of this.resolutions)
+          if (item.expires < Date.now()) this.resolutions.delete(id);
+        if (this.resolutions.size >= TORRENT_LIMITS.maxResolutions)
+          this.resolutions.delete(this.resolutions.keys().next().value!);
 
-      const resolutionId = randomUUID();
-      this.resolutions.set(resolutionId, {
-        ...data,
-        magnet,
-        expires: Date.now() + TORRENT_LIMITS.resolutionTtlMs,
-      });
+        const resolutionId = randomUUID();
+        this.resolutions.set(resolutionId, {
+          ...data,
+          magnet,
+          expires: Date.now() + TORRENT_LIMITS.resolutionTtlMs,
+        });
 
-      return {
-        resolutionId,
-        infoHash: data.infoHash,
-        name: data.name,
-        totalBytes: data.totalBytes,
-        peers: data.peers,
-        files: pagination.response(
-          data.files.slice(pagination.offset, pagination.offset + pagination.limit),
-          data.files.length,
-        ),
-      };
+        return {
+          resolutionId,
+          infoHash: data.infoHash,
+          name: data.name,
+          totalBytes: data.totalBytes,
+          peers: data.peers,
+          files: pagination.response(
+            data.files.slice(pagination.offset, pagination.offset + pagination.limit),
+            data.files.length,
+          ),
+        };
+      } catch (error) {
+        this.logger.warn({ err: error, infoHash }, "torrent metadata resolution failed");
+        throw error;
+      }
     } finally {
       this.resolving = false;
     }
@@ -205,6 +213,10 @@ export class TorrentVideoProvider {
         session,
       };
     } catch (error) {
+      this.logger.error(
+        { err: error, torrentId: id, infoHash: row.info_hash },
+        "torrent open failed",
+      );
       await session.close();
       this.active = undefined;
       throw error;

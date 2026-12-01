@@ -435,6 +435,27 @@ async function resolvePublicHost(
   return { ok: true, address: records[0]!.address, family: records[0]!.family as 4 | 6 };
 }
 
+function throwNoUsableSources(discarded: DiscardedSource[], hasAuxSources: boolean): never {
+  if (discarded.some((item) => item.reason === "blocked"))
+    throw torrentError(
+      "Nenhuma fonte segura e utilizável no Magnet Link: endereços privados, locais ou inseguros foram descartados",
+    );
+
+  if (discarded.some((item) => item.param === "tr" && item.reason === "invalid") && !hasAuxSources)
+    throw torrentError(
+      "Todos os trackers do Magnet Link estão malformados ou inválidos; inclua ao menos um tracker UDP público válido (ex.: udp://host:porta/announce) ou peer público válido",
+    );
+
+  if (discarded.length || hasAuxSources)
+    throw torrentError(
+      "Nenhuma fonte de peers utilizável no Magnet Link: inclua ao menos um tracker UDP público ou peer público válido (DHT e trackers HTTP/WebSocket estão desativados)",
+    );
+
+  throw torrentError(
+    "Inclua pelo menos um tracker UDP público ou peer público válido; DHT e trackers HTTP/WebSocket estão desativados",
+  );
+}
+
 /**
  * Resolve DNS and enforce SSRF protection for every external source in a Magnet Link.
  * Unsafe or unreachable sources are discarded individually; fails only when no usable source remains.
@@ -505,21 +526,8 @@ export async function resolveMagnetSources(
     webSeeds.push(url.href);
   }
 
-  if (!trackers.length && !peers.length) {
-    if (discarded.some((item) => item.reason === "blocked"))
-      throw torrentError(
-        "Nenhuma fonte segura e utilizável no Magnet Link: endereços privados, locais ou inseguros foram descartados",
-      );
-
-    if (discarded.length || metadataSources.length || webSeeds.length)
-      throw torrentError(
-        "Nenhuma fonte de peers utilizável no Magnet Link: inclua ao menos um tracker UDP público ou peer público válido (DHT e trackers HTTP/WebSocket estão desativados)",
-      );
-
-    throw torrentError(
-      "Inclua pelo menos um tracker UDP público ou peer público válido; DHT e trackers HTTP/WebSocket estão desativados",
-    );
-  }
+  if (!trackers.length && !peers.length)
+    throwNoUsableSources(discarded, Boolean(metadataSources.length || webSeeds.length));
 
   const runtime = new URL("magnet:");
   runtime.searchParams.set("xt", `urn:btih:${parsed.infoHash}`);

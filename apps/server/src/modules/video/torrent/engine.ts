@@ -1,9 +1,14 @@
-import parseTorrent from "parse-torrent";
+import parseTorrent, { type Instance } from "parse-torrent";
 import type { StoreOptions, TorrentOptions } from "webtorrent";
 
 import { TORRENT_LIMITS } from "../../../config/constants/torrent.constants.js";
 import { BoundedChunkStore } from "./chunk-store.js";
-import { guardMetadata, validateTorrentMetadata } from "./metadata.js";
+import {
+  guardMetadata,
+  noopTorrentLogger,
+  type TorrentLogger,
+  validateTorrentMetadata,
+} from "./metadata.js";
 import { TorrentRegistry } from "./registry.js";
 import {
   type ClientFactory,
@@ -13,8 +18,16 @@ import {
   secureClient,
   type Torrent,
 } from "./sdk.js";
-import { fetchSafeMetadata, safeVideoFile, torrentError, validateMagnet } from "./security.js";
+import {
+  fetchSafeMetadata,
+  safeVideoFile,
+  torrentError,
+  validateMagnet,
+  type VerifiedMetadataSource,
+} from "./security.js";
 import { TorrentSession } from "./session.js";
+
+const XS_PREFETCH_TIMEOUT_MS = 5_000;
 
 export class TorrentEngine {
   constructor(
@@ -27,7 +40,47 @@ export class TorrentEngine {
       stalledTimeoutMs: number;
       metadataTimeoutMs: number;
     } = TORRENT_LIMITS,
+    private readonly logger: TorrentLogger = noopTorrentLogger,
   ) {}
+
+  private async prefetchMetadata(
+    sources: VerifiedMetadataSource[],
+    expectedHash: string,
+    announce: string[],
+    peerAddresses: string[],
+    signal: AbortSignal,
+  ): Promise<Instance | undefined> {
+    for (const source of sources) {
+      if (signal.aborted) return undefined;
+      try {
+        const xsSignal = AbortSignal.any([signal, AbortSignal.timeout(XS_PREFETCH_TIMEOUT_MS)]);
+        const buffer = await fetchSafeMetadata(source.url, { signal: xsSignal });
+        const parsed = validateTorrentMetadata(
+          await parseTorrent(buffer),
+          expectedHash,
+          this.limits.cacheBytes,
+        );
+        Object.assign(parsed, {
+          announce: [...announce],
+          urlList: [],
+          peerAddresses: [...peerAddresses],
+        });
+        delete parsed.xs;
+        delete (parsed as Record<string, unknown>).as;
+        delete (parsed as Record<string, unknown>).ws;
+
+        return parsed;
+      } catch (error) {
+        this.logger.warn(
+          { err: error, infoHash: expectedHash },
+          "torrent xs metadata source discarded; falling back to remaining sources",
+        );
+      }
+    }
+
+    return undefined;
+  }
+
   async connect(input: string, signal?: AbortSignal) {
     const parsed = await validateMagnet(input);
     const operation = AbortSignal.any([
@@ -39,11 +92,15 @@ export class TorrentEngine {
     try {
       bundle = await this.factory(parsed.magnet, operation);
     } catch (error) {
+      this.logger.warn(
+        { err: error, infoHash: parsed.infoHash },
+        "torrent client initialization failed",
+      );
       await registration.close();
       throw error;
     }
 
-    const { client, magnet, metadataSources = [] } = bundle;
+    const { client, magnet, metadataSources = [], trackers = [], peers = [] } = bundle;
     let cache: BoundedChunkStore | undefined;
     const limits = this.limits;
     class SessionStore extends BoundedChunkStore {
@@ -56,21 +113,44 @@ export class TorrentEngine {
         cache = this;
       }
     }
+
     try {
+      const prefetched = metadataSources.length
+        ? await this.prefetchMetadata(metadataSources, parsed.infoHash, trackers, peers, operation)
+        : undefined;
+      const torrentId = prefetched ?? magnet;
+
       const torrent = await new Promise<Torrent>((resolve, reject) => {
-        const xsController = new AbortController();
-        const abort = () => {
+        let settled = false;
+        const finishReject = (error: Error) => {
+          if (settled) return;
+          settled = true;
           cleanup();
-          reject(torrentError("Resolução de metadados cancelada ou expirou", 504));
+          reject(error);
         };
 
-        const failure = () => {
-          cleanup();
-          reject(torrentError("Não foi possível conectar ao torrent", 502));
+        const abort = () => {
+          const reason = signal?.aborted
+            ? torrentError("Resolução de metadados cancelada", 499)
+            : torrentError(
+                "Tempo limite excedido ao resolver metadados do torrent (sem resposta de peers)",
+                504,
+              );
+          this.logger.warn(
+            { err: reason, infoHash: parsed.infoHash },
+            "torrent metadata resolution aborted or timed out",
+          );
+          finishReject(reason);
+        };
+
+        const failure = (error: unknown) => {
+          const cause =
+            error instanceof Error ? error : new Error("Não foi possível conectar ao torrent");
+          this.logger.error({ err: cause, infoHash: parsed.infoHash }, "torrent client error");
+          finishReject(torrentError(cause.message || "Não foi possível conectar ao torrent", 502));
         };
 
         function cleanup() {
-          xsController.abort();
           operation.removeEventListener("abort", abort);
           client.removeListener("error", failure);
         }
@@ -79,62 +159,56 @@ export class TorrentEngine {
         operation.addEventListener("abort", abort, { once: true });
 
         const active = client.add(
-          magnet,
+          torrentId,
           {
             store: SessionStore as unknown as NonNullable<TorrentOptions["store"]>,
             storeCacheSlots: 0,
             deselect: true,
             destroyStoreOnDestroy: true,
           },
-          (torrent) => {
+          (readyTorrent) => {
+            if (settled) return;
+            settled = true;
             cleanup();
-            resolve(torrent as Torrent);
+            resolve(readyTorrent as Torrent);
           },
         ) as Torrent;
-        guardMetadata(active, this.limits.cacheBytes, () => {
-          cleanup();
-          reject(torrentError("Metadados inseguros ou incompatíveis", 422));
+
+        active.on("error", failure);
+        active.on("warning", (warning) => {
+          this.logger.debug?.({ err: warning, infoHash: parsed.infoHash }, "torrent warning");
         });
+        guardMetadata(
+          active,
+          parsed.infoHash,
+          this.limits.cacheBytes,
+          (validationError) => finishReject(validationError),
+          this.logger,
+        );
         limitMetadata(active);
-
-        if (metadataSources.length) {
-          const xsSignal = AbortSignal.any([operation, xsController.signal]);
-          void (async () => {
-            for (const source of metadataSources) {
-              if (xsSignal.aborted || active.destroyed || active.metadata) return;
-              try {
-                const buffer = await fetchSafeMetadata(source.url, { signal: xsSignal });
-                const validated = validateTorrentMetadata(
-                  await parseTorrent(buffer),
-                  parsed.infoHash,
-                  this.limits.cacheBytes,
-                );
-                if (xsSignal.aborted || active.destroyed || active.metadata) return;
-
-                const onMetadata = Reflect.get(active, "_onMetadata") as
-                  ((value: unknown) => Promise<void>) | undefined;
-                if (onMetadata) await onMetadata.call(active, validated);
-                if (active.metadata) return;
-              } catch {
-                /* Discard unsafe/unavailable xs source and fall back to remaining mechanisms. */
-              }
-            }
-          })();
-        }
-
         if (operation.aborted) abort();
       });
-      client.on("error", () => {});
-      if (
-        torrent.infoHash !== parsed.infoHash ||
-        !cache ||
-        !torrent.metadata ||
-        torrent.metadata.byteLength > TORRENT_LIMITS.metadataBytes ||
-        torrent.files.length > TORRENT_LIMITS.maxFiles ||
-        torrent.pieces.length > TORRENT_LIMITS.maxPieces ||
-        torrent.pieceLength > Math.min(this.limits.cacheBytes, TORRENT_LIMITS.maxPieceBytes)
-      )
-        throw torrentError("Metadados do torrent excedem os limites permitidos");
+
+      client.on("error", (error) => {
+        this.logger.error(
+          { err: error, infoHash: parsed.infoHash },
+          "torrent runtime client error",
+        );
+      });
+
+      if (!cache) throw torrentError("Armazenamento temporário de chunks não inicializado", 500);
+
+      validateTorrentMetadata(
+        {
+          infoHash: torrent.infoHash,
+          length: torrent.length,
+          pieceLength: torrent.pieceLength,
+          pieces: torrent.pieces,
+          files: torrent.files,
+        },
+        parsed.infoHash,
+        this.limits.cacheBytes,
+      );
 
       return { client, torrent, cache, registration };
     } catch (error) {
@@ -143,6 +217,7 @@ export class TorrentEngine {
       throw error;
     }
   }
+
   async metadata(magnet: string, signal?: AbortSignal) {
     const connection = await this.connect(magnet, signal);
     try {
@@ -165,6 +240,7 @@ export class TorrentEngine {
       await connection.registration.close();
     }
   }
+
   async open(
     magnet: string,
     index: number,
