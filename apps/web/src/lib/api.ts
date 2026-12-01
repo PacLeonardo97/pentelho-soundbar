@@ -1,4 +1,4 @@
-import { mayUseMock } from "./api-policy";
+import { mayMockRequest, mayUseMock } from "./api-policy";
 
 export const DEBUG =
   import.meta.env?.DEV === true && String(import.meta.env?.DEBUG).toLowerCase() === "true";
@@ -35,7 +35,7 @@ export async function api<T>(
       options?.signal?.aborted ||
       cause instanceof BackendError ||
       !mayUseMock(DEBUG, status) ||
-      method !== "GET"
+      !mayMockRequest(path, method)
     )
       throw cause;
     console.warn(`[DEBUG] usando mock para ${method} ${path}`);

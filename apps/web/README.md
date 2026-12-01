@@ -12,7 +12,7 @@ React + Vite, com contratos HTTP e WebSocket existentes. As classes Tailwind e a
 
 `useState` permanece para interações locais: abrir modais, drag-over, filtros locais e valores de sliders durante o ajuste. Paginação e filtros de pesquisa de vídeo ficam na URL. Atualizações externas não reinicializam o formulário de canais; resets de edição e criação são explícitos.
 
-Mocks são carregados somente em desenvolvimento, com `DEBUG=true`, para leituras quando o backend está indisponível. Falhas de escrita e uploads não são repetidos contra mocks. Respostas 4xx nunca usam fallback.
+Mocks são carregados somente em desenvolvimento, com `DEBUG=true`, para leituras e autenticação quando o backend está indisponível. As demais escritas e uploads não são repetidos contra mocks. Respostas 4xx nunca usam fallback.
 
 Execute na raiz:
 

@@ -1,5 +1,12 @@
 # Roadmap — TeamSpeak Soundbot
 
+## Ajustes atuais — mocks e envio de vídeos
+
+- [x] Permitir login e logout pelo mock com `DEBUG=TRUE`, sem liberar outras escritas.
+- [x] Ocultar Magnet Link quando `torrentEnabled` for falso.
+- [x] Criar abas reutilizáveis no estilo MUI, com acessibilidade e teclado.
+- [x] Testar login, visibilidade das abas e qualidade do frontend; commitar ao final.
+
 ## Concluído
 
 - [x] Ler os requisitos e pesquisar os três projetos de referência, suas licenças e abordagem de cliente de voz.

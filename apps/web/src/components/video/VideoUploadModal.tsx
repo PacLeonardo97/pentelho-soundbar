@@ -6,8 +6,9 @@ import { z } from "zod";
 import { useVideoUpload } from "../../features/video/hooks";
 import { useUploadProgress } from "../../features/video/upload";
 import { useAppForm } from "../../forms/form";
+import { useApi } from "../../hooks/useApi";
 import { videoSize } from "../../types/video";
-import { Button, Panel, SectionHeading } from "../ui";
+import { Button, Panel, SectionHeading, Tabs } from "../ui";
 import { field, labelText } from "../ui-styles";
 import { TorrentForm } from "./TorrentForm";
 
@@ -15,7 +16,12 @@ const acceptedVideoTypes = ".mp4,.mkv,.webm,.mov,.avi";
 
 export function VideoUploadModal({ onClose }: { onClose: () => void }) {
   const model = useVideoUpload();
+  const { data: torrentEnabled = false } = useApi<{ torrentEnabled?: boolean }, boolean>(
+    "/settings",
+    (settings) => settings.torrentEnabled === true,
+  );
   const [tab, setTab] = useState<"file" | "torrent">("file");
+  const activeTab = torrentEnabled ? tab : "file";
   const input = useRef<HTMLInputElement>(null);
   const form = useAppForm({
     defaultValues: { file: null as File | null, title: "", description: "" },
@@ -62,37 +68,35 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
             <X size={18} />
           </Button>
         </SectionHeading>
-        <div className="mb-5 flex gap-2" role="tablist" aria-label="Origem do vídeo">
-          <Button
-            id="video-upload-tab"
-            type="button"
-            role="tab"
-            aria-selected={tab === "file"}
-            aria-controls="video-upload-panel"
-            disabled={model.uploading}
-            variant={tab === "file" ? "primary" : "secondary"}
-            onClick={() => setTab("file")}
-          >
-            Enviar arquivo
-          </Button>
-          <Button
-            id="video-torrent-tab"
-            type="button"
-            role="tab"
-            aria-selected={tab === "torrent"}
-            aria-controls="video-torrent-panel"
-            disabled={model.uploading}
-            variant={tab === "torrent" ? "primary" : "secondary"}
-            onClick={() => setTab("torrent")}
-          >
-            Magnet Link
-          </Button>
-        </div>
+        <Tabs
+          value={activeTab}
+          onChange={setTab}
+          label="Origem do vídeo"
+          disabled={model.uploading}
+          items={[
+            {
+              value: "file",
+              label: "Enviar arquivo",
+              id: "video-upload-tab",
+              panelId: "video-upload-panel",
+            },
+            ...(torrentEnabled
+              ? [
+                  {
+                    value: "torrent" as const,
+                    label: "Magnet Link",
+                    id: "video-torrent-tab",
+                    panelId: "video-torrent-panel",
+                  },
+                ]
+              : []),
+          ]}
+        />
         <div
           id="video-upload-panel"
           role="tabpanel"
           aria-labelledby="video-upload-tab"
-          hidden={tab !== "file"}
+          hidden={activeTab !== "file"}
         >
           <button
             type="button"
@@ -190,14 +194,16 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
             )}
           </div>
         </div>
-        <div
-          id="video-torrent-panel"
-          role="tabpanel"
-          aria-labelledby="video-torrent-tab"
-          hidden={tab !== "torrent"}
-        >
-          <TorrentForm onQueued={onClose} />
-        </div>
+        {torrentEnabled && (
+          <div
+            id="video-torrent-panel"
+            role="tabpanel"
+            aria-labelledby="video-torrent-tab"
+            hidden={activeTab !== "torrent"}
+          >
+            <TorrentForm onQueued={onClose} />
+          </div>
+        )}
       </Panel>
     </div>
   );

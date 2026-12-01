@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { api } from "../src/lib/api.ts";
+import { mayMockRequest } from "../src/lib/api-policy.ts";
 import { applyPlaybackMessage } from "../src/lib/playback-events.ts";
 import { affectedResources, queryKeys } from "../src/lib/query-keys.ts";
 import { connectRealtime } from "../src/lib/realtime.ts";
@@ -148,6 +149,14 @@ test("one WebSocket per client, controlled reconnect, active-only resync and cle
   globalThis.WebSocket = originalSocket;
   if (originalLocation === undefined) delete globalThis.location;
   else globalThis.location = originalLocation;
+});
+
+test("mock fallback allows authentication writes but not other mutations", () => {
+  assert.equal(mayMockRequest("/auth/login", "POST"), true);
+  assert.equal(mayMockRequest("/auth/logout", "POST"), true);
+  assert.equal(mayMockRequest("/settings", "GET"), true);
+  assert.equal(mayMockRequest("/music/queue", "POST"), false);
+  assert.equal(mayMockRequest("/auto-channel/settings", "PATCH"), false);
 });
 
 test("failed writes are never replayed and abort signals reach fetch", async () => {
