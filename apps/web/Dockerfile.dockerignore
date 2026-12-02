@@ -1,0 +1,28 @@
+# Git
+.git
+
+# Node.js
+**/node_modules
+**/dist
+**/coverage
+**/.npm
+**/.vite
+
+# Rust
+apps/server-rust
+**/target
+
+# Environment
+**/.env
+**/.env.*
+
+# Logs
+**/*.log
+
+# IDE
+**/.idea
+**/.vscode
+
+# Operating system
+**/.DS_Store
+**/Thumbs.db
