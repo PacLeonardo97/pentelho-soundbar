@@ -5,16 +5,15 @@ use rusqlite::Connection;
 
 use crate::shared::error::AppResult;
 
-const MIGRATION_001: &str = include_str!("../../../server/migrations/001_initial.sql");
-const MIGRATION_002: &str = include_str!("../../../server/migrations/002_music.sql");
-const MIGRATION_003: &str =
-    include_str!("../../../server/migrations/003_music_history_requests.sql");
-const MIGRATION_004: &str = include_str!("../../../server/migrations/004_video_library.sql");
-const MIGRATION_005: &str = include_str!("../../../server/migrations/005_video_collections.sql");
-const MIGRATION_006: &str = include_str!("../../../server/migrations/006_history.sql");
-const MIGRATION_007: &str = include_str!("../../../server/migrations/007_torrent_sources.sql");
-const MIGRATION_008: &str = include_str!("../../../server/migrations/008_unified_queue.sql");
-const MIGRATION_009: &str = include_str!("../../../server/migrations/009_dht_nodes.sql");
+const MIGRATION_001: &str = include_str!("../../migrations/001_initial.sql");
+const MIGRATION_002: &str = include_str!("../../migrations/002_music.sql");
+const MIGRATION_003: &str = include_str!("../../migrations/003_music_history_requests.sql");
+const MIGRATION_004: &str = include_str!("../../migrations/004_video_library.sql");
+const MIGRATION_005: &str = include_str!("../../migrations/005_video_collections.sql");
+const MIGRATION_006: &str = include_str!("../../migrations/006_history.sql");
+const MIGRATION_007: &str = include_str!("../../migrations/007_torrent_sources.sql");
+const MIGRATION_008: &str = include_str!("../../migrations/008_unified_queue.sql");
+const MIGRATION_009: &str = include_str!("../../migrations/009_dht_nodes.sql");
 
 #[derive(Debug, Clone)]
 pub struct Database {

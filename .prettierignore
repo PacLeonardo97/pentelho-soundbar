@@ -7,7 +7,7 @@
 **/.vite/**
 **/.turbo/**
 **/*.tsbuildinfo
-vendor/
+apps/server-rust/target/
 data/
 logs/
 tmp/

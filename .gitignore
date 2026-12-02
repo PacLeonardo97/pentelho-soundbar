@@ -36,10 +36,6 @@ dist/
 .cache/
 *.tsbuildinfo
 
-/apps/server/data/**
-!/apps/server/data/**/
-!/apps/server/data/**/.gitkeep
-
 # Rust backend (apps/server-rust)
 /apps/server-rust/target/
 **/target/

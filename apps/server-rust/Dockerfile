@@ -14,8 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy SQLite migrations (embedded at compile time via include_str!) and Rust crate
-COPY apps/server/migrations /build/apps/server/migrations
+# Copy Rust crate (including embedded SQLite migrations and bundled assets)
 COPY apps/server-rust /build/apps/server-rust
 
 WORKDIR /build/apps/server-rust

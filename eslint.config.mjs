@@ -19,8 +19,8 @@ export default [
       "**/.vite/**",
       "**/.turbo/**",
       "**/*.tsbuildinfo",
-      "vendor/**",
-      "apps/server/data/**",
+      "apps/server-rust/target/**",
+      "apps/server-rust/data/**",
       "logs/**",
       "tmp/**",
       "**/package-lock.json",
@@ -28,6 +28,6 @@ export default [
   },
   ...base,
   ...ts,
-  ...scope(node, ["apps/server/**/*.{ts,js}", "**/*.mjs", "apps/web/vite.config.ts"]),
+  ...scope(node, ["**/*.mjs", "apps/web/vite.config.ts"]),
   ...scope(react, ["apps/web/src/**/*.{ts,tsx}"]),
 ];
