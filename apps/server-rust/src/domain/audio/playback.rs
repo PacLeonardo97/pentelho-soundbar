@@ -16,7 +16,6 @@ use crate::app::AppState;
 use crate::domain::audio::clock::AudioFrameClock;
 use crate::domain::audio::ogg_opus::OggOpusReader;
 use crate::infrastructure::db::Database;
-use crate::infrastructure::music_provider::resolve_audio_stream_url;
 use crate::infrastructure::repositories::music::MusicRepository;
 use crate::infrastructure::repositories::queue::{
     MAX_UNIFIED_QUEUE_SIZE, MediaQueueRecord, MediaQueueRepository, MediaQueueRequestContext,
@@ -356,7 +355,7 @@ struct ResolvedAudio {
 
 #[allow(clippy::too_many_lines)]
 async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
-    let resolved = match resolve_record(state, &record).await {
+    let resolved = match resolve_record(state, &record) {
         Ok(r) => r,
         Err(err) => {
             tracing::warn!(error = %err, kind = %record.kind, id = %record.id, "failed to resolve audio item");
@@ -450,7 +449,7 @@ async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
     state.broadcast("queue.updated", json!({}));
 }
 
-async fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<ResolvedAudio> {
+fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<ResolvedAudio> {
     if record.kind == "sound" {
         let sound_id = record
             .payload
@@ -491,8 +490,6 @@ async fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResul
     let track = repo
         .get_track(music_id)?
         .ok_or_else(|| AppError::not_found("Faixa de música não encontrada"))?;
-    let timeout = state.settings.operational().music_stream_timeout_seconds;
-    let stream_url = resolve_audio_stream_url(&track.url, timeout).await?;
     let vol = state.playback.status().music_volume;
     Ok(ResolvedAudio {
         item: PlaybackItem {
@@ -505,13 +502,14 @@ async fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResul
             source: record.request.source.clone(),
             title: Some(track.title),
         },
-        input_source: stream_url,
+        input_source: track.url,
         duration_ms: u64::try_from(track.duration_ms.unwrap_or(0).max(0)).unwrap_or(0),
         volume_percent: vol,
         is_music: true,
     })
 }
 
+#[allow(clippy::too_many_lines)]
 async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> AppResult<()> {
     if !state.teamspeak.status().connected {
         return Err(AppError::conflict(
@@ -520,38 +518,83 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
     }
 
     let vol_gain = f64::from(audio.volume_percent) / 100.0;
+    let use_ytdlp_pipe = audio.is_music
+        && (audio.input_source.starts_with("http://")
+            || audio.input_source.starts_with("https://"));
+
+    let mut ytdlp_child = if use_ytdlp_pipe {
+        let child = Command::new("yt-dlp")
+            .args([
+                "--no-playlist",
+                "--no-warnings",
+                "--quiet",
+                "-f",
+                "bestaudio/best",
+                "-o",
+                "-",
+                &audio.input_source,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    AppError::service_unavailable("yt-dlp não encontrado no servidor")
+                } else {
+                    AppError::service_unavailable(format!("Falha ao iniciar yt-dlp: {err}"))
+                }
+            })?;
+        Some(child)
+    } else {
+        None
+    };
+
+    let ffmpeg_input = if use_ytdlp_pipe {
+        "pipe:0".to_owned()
+    } else {
+        audio.input_source.clone()
+    };
+
+    let args: Vec<String> = vec![
+        "-hide_banner".to_owned(),
+        "-loglevel".to_owned(),
+        "error".to_owned(),
+        "-i".to_owned(),
+        ffmpeg_input,
+        "-vn".to_owned(),
+        "-ar".to_owned(),
+        "48000".to_owned(),
+        "-ac".to_owned(),
+        "2".to_owned(),
+        "-af".to_owned(),
+        format!("volume={vol_gain:.3}"),
+        "-c:a".to_owned(),
+        "libopus".to_owned(),
+        "-b:a".to_owned(),
+        "96k".to_owned(),
+        "-frame_duration".to_owned(),
+        "20".to_owned(),
+        "-application".to_owned(),
+        "audio".to_owned(),
+        "-vbr".to_owned(),
+        "off".to_owned(),
+        "-f".to_owned(),
+        "ogg".to_owned(),
+        "pipe:1".to_owned(),
+    ];
+
     let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        &audio.input_source,
-        "-vn",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-af",
-        &format!("volume={vol_gain:.3}"),
-        "-c:a",
-        "libopus",
-        "-b:a",
-        "96k",
-        "-frame_duration",
-        "20",
-        "-application",
-        "audio",
-        "-vbr",
-        "off",
-        "-f",
-        "ogg",
-        "pipe:1",
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
+    cmd.args(&args)
+        .stdin(if use_ytdlp_pipe {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     let mut child = cmd.spawn().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
@@ -561,18 +604,31 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         }
     })?;
 
+    if let Some(ref mut yt) = ytdlp_child
+        && let (Some(mut yt_out), Some(mut ff_in)) = (yt.stdout.take(), child.stdin.take())
+    {
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut yt_out, &mut ff_in).await;
+        });
+    }
+
     let stdout = child
         .stdout
         .take()
         .ok_or_else(|| AppError::internal("stdout do ffmpeg indisponível"))?;
+    let mut stderr_pipe = child.stderr.take();
     let mut reader = OggOpusReader::new(stdout);
     let mut clock = AudioFrameClock::new();
     let mut elapsed_ms = 0u64;
+    let mut frames_sent = 0u64;
     let mut last_broadcast = Instant::now();
 
     loop {
         if state.playback.stop_flag.load(Ordering::SeqCst) {
             let _ = child.kill().await;
+            if let Some(ref mut yt) = ytdlp_child {
+                let _ = yt.kill().await;
+            }
             break;
         }
 
@@ -590,14 +646,21 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
 
         if state.playback.stop_flag.load(Ordering::SeqCst) {
             let _ = child.kill().await;
+            if let Some(ref mut yt) = ytdlp_child {
+                let _ = yt.kill().await;
+            }
             break;
         }
 
         if let Err(err) = state.teamspeak.send_voice_opus(frame).await {
             let _ = child.kill().await;
+            if let Some(ref mut yt) = ytdlp_child {
+                let _ = yt.kill().await;
+            }
             return Err(err);
         }
 
+        frames_sent = frames_sent.saturating_add(1);
         elapsed_ms = elapsed_ms.saturating_add(20);
         {
             let mut guard = state
@@ -620,7 +683,30 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         }
     }
 
-    let _ = child.wait().await;
+    let exit_status = child.wait().await;
+    if let Some(ref mut yt) = ytdlp_child {
+        let _ = yt.kill().await;
+        let _ = yt.wait().await;
+    }
+    if frames_sent == 0 && !state.playback.stop_flag.load(Ordering::SeqCst) {
+        let mut err_buf = String::new();
+        if let Some(ref mut stderr) = stderr_pipe {
+            use tokio::io::AsyncReadExt;
+            let _ = stderr.read_to_string(&mut err_buf).await;
+        }
+        let detail = err_buf.trim();
+        tracing::warn!(
+            ?exit_status,
+            stderr = detail,
+            is_music = audio.is_music,
+            "ffmpeg produced 0 Opus frames"
+        );
+        return Err(AppError::service_unavailable(if detail.is_empty() {
+            "Falha ao decodificar áudio com ffmpeg".to_owned()
+        } else {
+            format!("Falha no ffmpeg: {detail}")
+        }));
+    }
     Ok(())
 }
 
@@ -632,14 +718,27 @@ fn record_audio_history(
 ) {
     if audio.is_music {
         if let Some(track_id) = audio.item.music_id {
-            let _ = state.db.with_conn(|conn| {
+            let source = match audio.item.source.as_str() {
+                "teamspeak" | "web" | "api" | "event" => audio.item.source.as_str(),
+                _ => "web",
+            };
+            if let Err(err) = state.db.with_conn(|conn| {
                 conn.execute(
-                    "INSERT INTO music_history(track_id, requested_by, status, error_message) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![track_id, audio.item.requested_by, status, error],
+                    "INSERT INTO music_history(track_id, requested_by, requested_name, source, status, error_message) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        track_id,
+                        audio.item.requested_by,
+                        audio.item.requested_name,
+                        source,
+                        status,
+                        error
+                    ],
                 )?;
                 Ok(())
-            });
+            }) {
+                tracing::warn!(error = %err, "failed to record music playback history");
+            }
         }
     } else if audio.item.sound_id > 0 {
         let source = match audio.item.source.as_str() {

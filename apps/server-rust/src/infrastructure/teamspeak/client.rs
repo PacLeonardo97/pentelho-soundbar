@@ -99,6 +99,27 @@ impl TeamSpeakManager {
         guard.handle.as_ref().and_then(TsConnectionHandle::own_uid)
     }
 
+    pub fn client_id(&self) -> u16 {
+        self.inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .client_id
+    }
+
+    pub async fn exec_raw_command(&self, cmd: String) -> AppResult<()> {
+        let handle = {
+            let guard = self
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .handle
+                .clone()
+                .ok_or_else(|| AppError::conflict("Bot desconectado"))?
+        };
+        handle.exec_command(cmd).await
+    }
+
     pub fn mark_disconnected(&self, error: Option<String>) -> BotStatus {
         let mut guard = self
             .inner

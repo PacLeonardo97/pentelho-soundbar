@@ -238,7 +238,7 @@ async fn video_player_torrent_and_openapi_endpoints_work() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(vhist["meta"]["total"], 0);
+    assert_eq!(vhist["meta"]["total"], 1);
 
     let (s, _, openapi) = send(&app, Method::GET, "/docs/json", None, None).await;
     assert_eq!(s, StatusCode::OK);

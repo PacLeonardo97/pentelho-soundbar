@@ -37,6 +37,12 @@ pub fn spawn_teamspeak_event_dispatcher(state: AppState) {
                         }
                     }
                 }
+                TsLiveEvent::StreamNotification(notif) => {
+                    state
+                        .video_player
+                        .handle_stream_notification(&state, notif)
+                        .await;
+                }
                 TsLiveEvent::TextMessage {
                     invoker_id,
                     invoker_uid,

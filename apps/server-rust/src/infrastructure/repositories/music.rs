@@ -69,6 +69,12 @@ impl MusicRepository {
     }
 
     pub fn save_track(&self, input: &NewMusicTrack) -> AppResult<MusicTrack> {
+        let artist = input
+            .artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Desconhecido");
         self.db.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO music_tracks(provider, provider_id, title, artist, album, \
@@ -81,7 +87,7 @@ impl MusicRepository {
                     input.provider,
                     input.provider_id,
                     input.title,
-                    input.artist,
+                    artist,
                     input.album,
                     input.duration_ms,
                     input.thumbnail,

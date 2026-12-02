@@ -1,14 +1,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::Mutex;
 use webrtc::api::APIBuilder;
 use webrtc::api::media_engine::{MIME_TYPE_OPUS, MIME_TYPE_VP8, MediaEngine};
+use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+use webrtc::rtp_transceiver::rtp_codec::{
+    RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType,
+};
+use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::track::track_local::track_local_static_rtp::TrackLocalStaticRTP;
 use webrtc::track::track_local::{TrackLocal, TrackLocalWriter};
 
@@ -54,6 +60,9 @@ impl IceConfig {
         servers
     }
 }
+
+pub type IceCandidateSender =
+    tokio::sync::mpsc::UnboundedSender<(u64, String, Option<String>, Option<u16>)>;
 
 struct ViewerPeer {
     pc: Arc<RTCPeerConnection>,
@@ -105,6 +114,15 @@ impl WebRtcPublisher {
     }
 
     pub async fn create_offer_for_viewer(&self, viewer_id: u64) -> AppResult<String> {
+        self.create_offer_for_viewer_with_ice(viewer_id, None).await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn create_offer_for_viewer_with_ice(
+        &self,
+        viewer_id: u64,
+        ice_tx: Option<IceCandidateSender>,
+    ) -> AppResult<String> {
         let mut viewers = self.viewers.lock().await;
         if viewers.len() >= MAX_WEBRTC_VIEWERS && !viewers.contains_key(&viewer_id) {
             return Err(AppError::conflict(
@@ -113,9 +131,39 @@ impl WebRtcPublisher {
         }
 
         let mut media_engine = MediaEngine::default();
-        media_engine.register_default_codecs().map_err(|err| {
-            AppError::internal(format!("Falha ao registrar codecs WebRTC: {err}"))
-        })?;
+        media_engine
+            .register_codec(
+                RTCRtpCodecParameters {
+                    capability: RTCRtpCodecCapability {
+                        mime_type: MIME_TYPE_OPUS.to_owned(),
+                        clock_rate: 48_000,
+                        channels: 2,
+                        sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(),
+                        rtcp_feedback: Vec::new(),
+                    },
+                    payload_type: 111,
+                    ..Default::default()
+                },
+                RTPCodecType::Audio,
+            )
+            .map_err(|err| AppError::internal(format!("Falha ao registrar codec Opus: {err}")))?;
+        media_engine
+            .register_codec(
+                RTCRtpCodecParameters {
+                    capability: RTCRtpCodecCapability {
+                        mime_type: MIME_TYPE_VP8.to_owned(),
+                        clock_rate: 90_000,
+                        channels: 0,
+                        sdp_fmtp_line: String::new(),
+                        rtcp_feedback: Vec::new(),
+                    },
+                    payload_type: 96,
+                    ..Default::default()
+                },
+                RTPCodecType::Video,
+            )
+            .map_err(|err| AppError::internal(format!("Falha ao registrar codec VP8: {err}")))?;
+
         let api = APIBuilder::new().with_media_engine(media_engine).build();
         let pc = Arc::new(
             api.new_peer_connection(RTCConfiguration {
@@ -126,13 +174,52 @@ impl WebRtcPublisher {
             .map_err(|err| AppError::internal(format!("Falha ao criar PeerConnection: {err}")))?,
         );
 
-        pc.add_track(Arc::clone(&self.video_track) as Arc<dyn TrackLocal + Send + Sync>)
-            .await
-            .map_err(|err| AppError::internal(format!("Falha ao anexar faixa de vídeo: {err}")))?;
-        pc.add_track(Arc::clone(&self.audio_track) as Arc<dyn TrackLocal + Send + Sync>)
-            .await
-            .map_err(|err| AppError::internal(format!("Falha ao anexar faixa de áudio: {err}")))?;
+        pc.on_ice_connection_state_change(Box::new(move |state| {
+            Box::pin(async move {
+                tracing::info!(viewer_id, ?state, "WebRTC viewer ICE connection state");
+            })
+        }));
 
+        if let Some(tx) = ice_tx {
+            pc.on_ice_candidate(Box::new(move |cand| {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    if let Some(c) = cand
+                        && let Ok(init) = c.to_json()
+                    {
+                        let _ = tx.send((
+                            viewer_id,
+                            init.candidate,
+                            init.sdp_mid,
+                            init.sdp_mline_index,
+                        ));
+                    }
+                })
+            }));
+        }
+
+        // Match TeamSpeak 6 viewer expectations: audio (PT 111, sendonly) then video (PT 96, sendonly).
+        pc.add_transceiver_from_track(
+            Arc::clone(&self.audio_track) as Arc<dyn TrackLocal + Send + Sync>,
+            Some(RTCRtpTransceiverInit {
+                direction: RTCRtpTransceiverDirection::Sendonly,
+                send_encodings: Vec::new(),
+            }),
+        )
+        .await
+        .map_err(|err| AppError::internal(format!("Falha ao anexar faixa de áudio: {err}")))?;
+
+        pc.add_transceiver_from_track(
+            Arc::clone(&self.video_track) as Arc<dyn TrackLocal + Send + Sync>,
+            Some(RTCRtpTransceiverInit {
+                direction: RTCRtpTransceiverDirection::Sendonly,
+                send_encodings: Vec::new(),
+            }),
+        )
+        .await
+        .map_err(|err| AppError::internal(format!("Falha ao anexar faixa de vídeo: {err}")))?;
+
+        let mut gather_complete = pc.gathering_complete_promise().await;
         let offer = pc
             .create_offer(None)
             .await
@@ -141,10 +228,42 @@ impl WebRtcPublisher {
             .await
             .map_err(|err| AppError::internal(format!("Falha ao definir local SDP: {err}")))?;
 
+        // Wait briefly for host/srflx ICE candidates so they are embedded in the SDP offer.
+        let _ = tokio::time::timeout(Duration::from_millis(1200), gather_complete.recv()).await;
+        let final_sdp = pc
+            .local_description()
+            .await
+            .map_or(offer.sdp, |desc| desc.sdp);
+
         if let Some(old) = viewers.insert(viewer_id, ViewerPeer { pc }) {
             let _ = old.pc.close().await;
         }
-        Ok(offer.sdp)
+        Ok(final_sdp)
+    }
+
+    pub async fn add_ice_candidate(
+        &self,
+        viewer_id: u64,
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_mline_index: Option<u16>,
+    ) -> AppResult<()> {
+        let pc = {
+            let viewers = self.viewers.lock().await;
+            viewers
+                .get(&viewer_id)
+                .map(|v| Arc::clone(&v.pc))
+                .ok_or_else(|| AppError::not_found("Espectador WebRTC não encontrado"))?
+        };
+        pc.add_ice_candidate(RTCIceCandidateInit {
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+            username_fragment: None,
+        })
+        .await
+        .map_err(|err| AppError::bad_request(format!("Falha ao adicionar ICE candidate: {err}")))?;
+        Ok(())
     }
 
     pub async fn set_remote_answer(&self, viewer_id: u64, answer_sdp: String) -> AppResult<()> {

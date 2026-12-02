@@ -15,6 +15,9 @@ use crate::infrastructure::teamspeak::protocol::crypt::{INIT1_PACKET_TYPE, TsCry
 use crate::infrastructure::teamspeak::protocol::identity::TsIdentity;
 use crate::infrastructure::teamspeak::protocol::license::generate_temporary_key;
 use crate::infrastructure::teamspeak::protocol::quicklz;
+use crate::infrastructure::teamspeak::stream_signaling::{
+    StreamNotification, parse_stream_notification,
+};
 use crate::shared::error::{AppError, AppResult};
 
 const INIT_VERSION: u32 = 1_566_914_096; // 3.5.0 [Stable]
@@ -64,6 +67,7 @@ pub enum TsLiveEvent {
         message: String,
         target_mode: u8,
     },
+    StreamNotification(StreamNotification),
     Disconnected,
 }
 
@@ -909,6 +913,18 @@ impl SessionState {
                             target_mode,
                         });
                     }
+                }
+            }
+            "notifystreamstarted"
+            | "notifystreaminfo"
+            | "notifystreamstopped"
+            | "notifyjoinstreamrequest"
+            | "notifystreamsignaling"
+            | "notifystreamclientleft" => {
+                if let Some(notif) = parse_stream_notification(trimmed)
+                    && let Some(ref tx) = self.events_tx
+                {
+                    let _ = tx.send(TsLiveEvent::StreamNotification(notif));
                 }
             }
             "error" => {

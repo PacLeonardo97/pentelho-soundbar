@@ -312,6 +312,36 @@ pub async fn resolve_audio_stream_url(url: &str, timeout_secs: u32) -> AppResult
         .ok_or_else(|| AppError::service_unavailable("Não foi possível obter URL de áudio"))
 }
 
+/// Resolves direct video (+ optional separate audio) stream URLs from `YouTube` via `yt-dlp`.
+pub async fn resolve_youtube_video_stream_urls(
+    url: &str,
+    timeout_secs: u32,
+) -> AppResult<(String, Option<String>)> {
+    let (_id, canonical) = normalize_youtube_video_url(url)?;
+    let out = run_ytdlp(
+        &[
+            "-f",
+            "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+            "--get-url",
+            "--no-playlist",
+            "--no-warnings",
+            &canonical,
+        ],
+        timeout_secs,
+    )
+    .await?;
+    let mut urls = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("https://") || l.starts_with("http://"))
+        .map(ToOwned::to_owned);
+    let video_url = urls
+        .next()
+        .ok_or_else(|| AppError::service_unavailable("Não foi possível obter URL de vídeo"))?;
+    let audio_url = urls.next();
+    Ok((video_url, audio_url))
+}
+
 fn map_ytdlp_video_entry(entry: YtDlpEntry) -> Option<VideoItem> {
     let id = entry.id?;
     if id.len() != 11

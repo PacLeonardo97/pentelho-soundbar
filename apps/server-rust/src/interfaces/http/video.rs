@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -12,6 +13,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::app::AppState;
+use crate::config::env::NodeEnv;
 use crate::domain::audio::playback::RepeatMode;
 use crate::domain::torrent::engine::{TorrentFileEntry, TorrentResolutionResponse};
 use crate::domain::video::player::VideoPlaybackStatus;
@@ -42,7 +44,9 @@ pub struct PlayVideoRequest {
     pub video_id: Option<Uuid>,
     pub source_url: Option<String>,
     pub resolution_id: Option<Uuid>,
+    pub file_index: Option<i64>,
     pub title: Option<String>,
+    pub description: Option<String>,
 }
 
 fn default_local() -> String {
@@ -338,8 +342,7 @@ pub async fn play_video(
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
     let item = resolve_video_item(&state, &body).await?;
-    let status = state.video_player.start(item);
-    state.broadcast("video:state", json!(status));
+    let status = state.video_player.start_broadcast(&state, item).await?;
     Ok(Json(status))
 }
 
@@ -367,9 +370,7 @@ pub async fn video_volume(
 
 #[utoipa::path(post, path = "/api/videos/player/stop", responses((status = 200, body = VideoPlaybackStatus)))]
 pub async fn stop_video(State(state): State<AppState>) -> Json<VideoPlaybackStatus> {
-    let status = state.video_player.stop();
-    state.broadcast("video:stopped", json!(status));
-    Json(status)
+    Json(state.video_player.stop_broadcast(&state).await)
 }
 
 #[utoipa::path(post, path = "/api/videos/player/pause", responses((status = 200, body = VideoPlaybackStatus)))]
@@ -422,11 +423,17 @@ pub async fn resolve_torrent(
     Json(body): Json<TorrentResolveRequest>,
 ) -> AppResult<Json<TorrentResolutionResponse>> {
     let pagination = Pagination::from_query(&query)?;
-    Ok(Json(
+    let result = if state.env.node_env == NodeEnv::Test {
         state
             .torrent
-            .resolve_opportunistic(&body.magnet, pagination)?,
-    ))
+            .resolve_opportunistic(&body.magnet, pagination)?
+    } else {
+        state
+            .torrent
+            .resolve_magnet_live(&body.magnet, pagination, Duration::from_secs(12))
+            .await?
+    };
+    Ok(Json(result))
 }
 
 #[utoipa::path(
@@ -473,6 +480,53 @@ async fn resolve_video_item(state: &AppState, body: &PlayVideoRequest) -> AppRes
             .ok_or_else(|| AppError::bad_request("sourceUrl obrigatório para vídeo do YouTube"))?;
         let timeout = state.settings.operational().music_stream_timeout_seconds;
         return resolve_youtube_video_with_ytdlp(url, timeout).await;
+    }
+
+    if body.provider == "torrent" {
+        if let Some(res_id) = body.resolution_id {
+            let source = state.torrent.register_source(
+                &res_id.to_string(),
+                body.file_index,
+                body.title.as_deref(),
+                body.description.as_deref(),
+            )?;
+            return Ok(VideoItem {
+                id: source.id,
+                title: source.title,
+                description: source.description,
+                provider: "torrent".to_owned(),
+                mime_type: "video/mp4".to_owned(),
+                duration: 0.0,
+                size_bytes: source.file_size,
+                width: 1280,
+                height: 720,
+                fps: 24.0,
+                thumbnail_url: String::new(),
+                created_at: source.created_at,
+                source_url: Some(source.magnet),
+            });
+        }
+        if let Some(vid) = body.video_id {
+            let source = state
+                .torrent
+                .get_source(&vid.to_string())?
+                .ok_or_else(|| AppError::not_found("Fonte de torrent não encontrada"))?;
+            return Ok(VideoItem {
+                id: source.id,
+                title: source.title,
+                description: source.description,
+                provider: "torrent".to_owned(),
+                mime_type: "video/mp4".to_owned(),
+                duration: 0.0,
+                size_bytes: source.file_size,
+                width: 1280,
+                height: 720,
+                fps: 24.0,
+                thumbnail_url: String::new(),
+                created_at: source.created_at,
+                source_url: Some(source.magnet),
+            });
+        }
     }
 
     let id = body

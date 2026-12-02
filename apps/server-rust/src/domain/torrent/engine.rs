@@ -1,8 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::SeekFrom;
 use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
+use librqbit::{
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ManagedTorrent, Session,
+    SessionOptions,
+};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -21,6 +33,11 @@ pub const DHT_BOOTSTRAP_NODES: &[(&str, u16)] = &[
     ("router.bittorrent.com", 6881),
     ("router.utorrent.com", 6881),
     ("dht.transmissionbt.com", 6881),
+    ("dht.aelitis.com", 6881),
+];
+
+const VIDEO_EXTENSIONS: &[&str] = &[
+    ".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".flv", ".wmv",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -43,6 +60,19 @@ pub struct TorrentResolutionResponse {
     pub files: PaginatedResponse<TorrentFileEntry>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentSourceRecord {
+    pub id: String,
+    pub info_hash: String,
+    pub file_index: i64,
+    pub magnet: String,
+    pub file_path: String,
+    pub file_size: i64,
+    pub title: String,
+    pub description: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DhtMetrics {
@@ -55,26 +85,45 @@ pub struct DhtMetrics {
 
 #[derive(Debug, Clone)]
 struct StoredResolution {
+    magnet: String,
+    info_hash: String,
+    title: String,
     files: Vec<TorrentFileEntry>,
+}
+
+/// Active localhost HTTP Range stream backed by a live `librqbit::FileStream`.
+pub struct TorrentHttpStream {
+    pub url: String,
+    pub file_name: String,
+    pub file_size: u64,
+    pub info_hash: String,
+    pub stop_flag: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
 pub struct TorrentEngine {
+    db: Database,
     dht_repo: DhtNodeRepository,
     resolutions: Arc<RwLock<HashMap<String, StoredResolution>>>,
     metrics: Arc<RwLock<DhtMetrics>>,
+    session: Arc<Mutex<Option<Arc<Session>>>>,
+    download_dir: PathBuf,
 }
 
 impl TorrentEngine {
     pub fn new(db: Database) -> Self {
+        let download_dir = std::env::temp_dir().join("soundbot-torrents");
         Self {
-            dht_repo: DhtNodeRepository::new(db),
+            dht_repo: DhtNodeRepository::new(db.clone()),
+            db,
             resolutions: Arc::new(RwLock::new(HashMap::new())),
             metrics: Arc::new(RwLock::new(DhtMetrics::default())),
+            session: Arc::new(Mutex::new(None)),
+            download_dir,
         }
     }
 
-    /// Restores valid public DHT nodes from SQLite (Tixati strategy), pruning expired/failing nodes.
+    /// Restores valid public DHT nodes from SQLite (`dht_nodes`), pruning expired/failing nodes.
     pub fn restore_dht_nodes(&self) -> AppResult<Vec<DhtNodeRow>> {
         let discarded = self
             .dht_repo
@@ -106,6 +155,33 @@ impl TorrentEngine {
         Ok(valid)
     }
 
+    /// Builds the combined DHT bootstrap list: persisted SQLite `dht_nodes` + standard public DHT routers.
+    pub fn build_bootstrap_addrs(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut addrs = Vec::new();
+
+        if let Ok(restored) = self.restore_dht_nodes() {
+            for row in restored {
+                let formatted = if row.host.contains(':') {
+                    format!("[{}]:{}", row.host, row.port)
+                } else {
+                    format!("{}:{}", row.host, row.port)
+                };
+                if seen.insert(formatted.clone()) {
+                    addrs.push(formatted);
+                }
+            }
+        }
+
+        for &(host, port) in DHT_BOOTSTRAP_NODES {
+            let formatted = format!("{host}:{port}");
+            if seen.insert(formatted.clone()) {
+                addrs.push(formatted);
+            }
+        }
+        addrs
+    }
+
     /// Persists a discovered DHT node after validating it is a public (non-private/reserved) IP.
     pub fn record_dht_node(&self, host: &str, port: u16, source: &str) -> AppResult<bool> {
         if !is_valid_dht_node(host, port) {
@@ -134,9 +210,80 @@ impl TorrentEngine {
             .clone()
     }
 
-    /// Opportunistic non-blocking magnet registration:
-    /// validates magnet structure & infoHash, and immediately permits registration
-    /// with `declared` metadata even when zero peers/trackers are available.
+    /// Lazily initializes the persistent `librqbit::Session` bootstrapped with SQLite `dht_nodes`
+    /// plus the standard public DHT routers.
+    pub async fn ensure_session(&self) -> AppResult<Arc<Session>> {
+        let mut guard = self.session.lock().await;
+        if let Some(ref existing) = *guard {
+            return Ok(Arc::clone(existing));
+        }
+
+        std::fs::create_dir_all(&self.download_dir)?;
+        let bootstrap_addrs = self.build_bootstrap_addrs();
+        tracing::info!(
+            bootstrap_count = bootstrap_addrs.len(),
+            dir = %self.download_dir.display(),
+            "initializing librqbit BitTorrent session with SQLite + standard DHT bootstrap nodes"
+        );
+
+        let opts = SessionOptions {
+            dht: Some(DhtSessionConfig {
+                bootstrap_addrs: Some(bootstrap_addrs),
+                port: None,
+                persistence: None,
+            }),
+            persistence: None,
+            fastresume: false,
+            disable_trackers: false,
+            ..Default::default()
+        };
+
+        let session = Session::new_with_opts(self.download_dir.clone(), opts)
+            .await
+            .map_err(|err| {
+                AppError::service_unavailable(format!("Falha ao iniciar sessão BitTorrent: {err}"))
+            })?;
+
+        *guard = Some(Arc::clone(&session));
+        drop(guard);
+
+        // Periodically sync discovered public DHT routing table nodes back to SQLite `dht_nodes`.
+        let engine_clone = self.clone();
+        let sess_clone = Arc::clone(&session);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                engine_clone.sync_session_dht_to_sqlite(&sess_clone);
+            }
+        });
+
+        Ok(session)
+    }
+
+    /// Copies live public DHT routing table nodes from `librqbit` into SQLite `dht_nodes`.
+    pub fn sync_session_dht_to_sqlite(&self, session: &Session) -> usize {
+        let Some(dht) = session.get_dht() else {
+            return 0;
+        };
+        let addrs: Vec<(String, u16)> = dht.with_routing_tables(|v4, v6| {
+            v4.iter()
+                .chain(v6.iter())
+                .map(|node| {
+                    let addr = node.addr();
+                    (addr.ip().to_string(), addr.port())
+                })
+                .collect()
+        });
+        let mut saved = 0usize;
+        for (ip, port) in addrs.into_iter().take(DHT_MAX_PERSISTED_NODES) {
+            if self.record_dht_node(&ip, port, "dht").unwrap_or(false) {
+                saved += 1;
+            }
+        }
+        saved
+    }
+
+    /// Opportunistic offline magnet registration (used in fast unit tests & offline fallback).
     pub fn resolve_opportunistic(
         &self,
         raw_magnet: &str,
@@ -149,7 +296,12 @@ impl TorrentEngine {
             .clone()
             .unwrap_or_else(|| parsed.info_hash.clone());
 
-        let stored = StoredResolution { files: Vec::new() };
+        let stored = StoredResolution {
+            magnet: raw_magnet.trim().to_owned(),
+            info_hash: parsed.info_hash.clone(),
+            title: title.clone(),
+            files: Vec::new(),
+        };
         self.resolutions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -163,6 +315,136 @@ impl TorrentEngine {
             declared_size_bytes: parsed.exact_length,
             files: pagination.response(Vec::new(), 0),
         })
+    }
+
+    /// Live opportunistic magnet resolution via `librqbit` (DHT + UDP/HTTP trackers).
+    /// Attempts to fetch real metadata and file list within `timeout`; if no peers respond in time,
+    /// falls back cleanly to `"declared"` metadata so registration is never blocked.
+    #[allow(clippy::too_many_lines)]
+    pub async fn resolve_magnet_live(
+        &self,
+        raw_magnet: &str,
+        pagination: Pagination,
+        timeout: Duration,
+    ) -> AppResult<TorrentResolutionResponse> {
+        let parsed = parse_magnet(raw_magnet)?;
+        let resolution_id = Uuid::new_v4().to_string();
+        let fallback_title = parsed
+            .display_name
+            .clone()
+            .unwrap_or_else(|| parsed.info_hash.clone());
+
+        let session = match self.ensure_session().await {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::warn!(error = %err, "BitTorrent session unavailable; falling back to declared metadata");
+                return self.resolve_opportunistic(raw_magnet, pagination);
+            }
+        };
+
+        let opts = AddTorrentOptions {
+            list_only: true,
+            ..Default::default()
+        };
+
+        let live_result = tokio::time::timeout(
+            timeout,
+            session.add_torrent(AddTorrent::from_url(raw_magnet.trim()), Some(opts)),
+        )
+        .await;
+
+        // Always persist any DHT nodes discovered during lookup.
+        let persisted_dht = self.sync_session_dht_to_sqlite(&session);
+
+        match live_result {
+            Ok(Ok(AddTorrentResponse::ListOnly(list))) => {
+                let mut all_files = Vec::new();
+                for (idx, details) in list.info.iter_file_details().enumerate() {
+                    let path = details.filename.to_string();
+                    let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                    all_files.push(TorrentFileEntry {
+                        index: idx,
+                        name,
+                        path,
+                        size_bytes: details.len,
+                    });
+                }
+
+                let video_files: Vec<TorrentFileEntry> = all_files
+                    .iter()
+                    .filter(|f| is_video_filename(&f.name))
+                    .cloned()
+                    .collect();
+                let selected_files = if video_files.is_empty() {
+                    all_files
+                } else {
+                    video_files
+                };
+
+                let total_size: u64 = selected_files.iter().map(|f| f.size_bytes).sum();
+                let resolved_title = list
+                    .info
+                    .name()
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or(fallback_title, ToOwned::to_owned);
+
+                tracing::info!(
+                    info_hash = %parsed.info_hash,
+                    files = selected_files.len(),
+                    persisted_dht,
+                    "resolved live torrent metadata"
+                );
+
+                let total = selected_files.len() as u64;
+                let start = usize::try_from(pagination.offset).unwrap_or(usize::MAX);
+                let limit = usize::try_from(pagination.limit).unwrap_or(20);
+                let page_files = selected_files
+                    .iter()
+                    .skip(start)
+                    .take(limit)
+                    .cloned()
+                    .collect();
+
+                self.resolutions
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        resolution_id.clone(),
+                        StoredResolution {
+                            magnet: raw_magnet.trim().to_owned(),
+                            info_hash: parsed.info_hash.clone(),
+                            title: resolved_title.clone(),
+                            files: selected_files,
+                        },
+                    );
+
+                Ok(TorrentResolutionResponse {
+                    resolution_id,
+                    info_hash: parsed.info_hash,
+                    title: resolved_title,
+                    metadata_status: "resolved".to_owned(),
+                    declared_size_bytes: Some(total_size)
+                        .filter(|&s| s > 0)
+                        .or(parsed.exact_length),
+                    files: pagination.response(page_files, total),
+                })
+            }
+            Ok(Ok(_)) => self.resolve_opportunistic(raw_magnet, pagination),
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "live torrent metadata lookup failed; using declared metadata");
+                self.resolve_opportunistic(raw_magnet, pagination)
+            }
+            Err(_) => {
+                tracing::info!(
+                    info_hash = %parsed.info_hash,
+                    persisted_dht,
+                    "live torrent metadata timed out; registering with declared metadata"
+                );
+                self.resolve_opportunistic(raw_magnet, pagination)
+            }
+        }
     }
 
     pub fn list_resolution_files(
@@ -188,12 +470,327 @@ impl TorrentEngine {
         Ok(pagination.response(slice, total))
     }
 
+    /// Registers a resolved (or declared) torrent into SQLite `torrent_sources` for playback/queueing.
+    pub fn register_source(
+        &self,
+        resolution_id: &str,
+        file_index: Option<i64>,
+        title_override: Option<&str>,
+        description: Option<&str>,
+    ) -> AppResult<TorrentSourceRecord> {
+        let stored = {
+            let guard = self
+                .resolutions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.get(resolution_id).cloned().ok_or_else(|| {
+                AppError::not_found("Resolução de torrent expirada ou inexistente")
+            })?
+        };
+
+        let chosen_file = if let Some(idx) = file_index.filter(|&i| i >= 0) {
+            usize::try_from(idx)
+                .ok()
+                .and_then(|u| stored.files.iter().find(|f| f.index == u))
+                .cloned()
+        } else {
+            stored.files.iter().max_by_key(|f| f.size_bytes).cloned()
+        };
+
+        let (chosen_idx, file_path, file_size, default_title) = match chosen_file {
+            Some(f) => (
+                i64::try_from(f.index).unwrap_or(0),
+                f.path,
+                i64::try_from(f.size_bytes).unwrap_or(0),
+                f.name,
+            ),
+            None => (-1, String::new(), 0, stored.title.clone()),
+        };
+
+        let id = Uuid::new_v4().to_string();
+        let title = title_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&default_title)
+            .to_owned();
+        let desc = description.unwrap_or("").to_owned();
+
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO torrent_sources(id, info_hash, file_index, magnet, file_path, file_size, title, description) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    stored.info_hash,
+                    chosen_idx,
+                    stored.magnet,
+                    file_path,
+                    file_size,
+                    title,
+                    desc
+                ],
+            )?;
+            Ok(())
+        })?;
+
+        self.get_source(&id)?
+            .ok_or_else(|| AppError::internal("Falha ao carregar fonte de torrent criada"))
+    }
+
+    pub fn get_source(&self, id: &str) -> AppResult<Option<TorrentSourceRecord>> {
+        self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, info_hash, file_index, magnet, file_path, file_size, title, description, created_at \
+                 FROM torrent_sources WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(TorrentSourceRecord {
+                        id: row.get(0)?,
+                        info_hash: row.get(1)?,
+                        file_index: row.get(2)?,
+                        magnet: row.get(3)?,
+                        file_path: row.get(4)?,
+                        file_size: row.get(5)?,
+                        title: row.get(6)?,
+                        description: row.get(7)?,
+                        created_at: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Opens a live sequential `BitTorrent` stream via `librqbit` and exposes it on a
+    /// localhost HTTP Range endpoint (`http://127.0.0.1:<port>/video`) ready for `ffmpeg`.
+    #[allow(clippy::too_many_lines)]
+    pub async fn open_http_stream(
+        &self,
+        raw_magnet: &str,
+        preferred_file_index: Option<usize>,
+    ) -> AppResult<TorrentHttpStream> {
+        let parsed = parse_magnet(raw_magnet)?;
+        let session = self.ensure_session().await?;
+
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            only_files: preferred_file_index.map(|i| vec![i]),
+            ..Default::default()
+        };
+
+        let response = session
+            .add_torrent(AddTorrent::from_url(raw_magnet.trim()), Some(opts))
+            .await
+            .map_err(|err| {
+                AppError::service_unavailable(format!("Falha ao abrir torrent: {err}"))
+            })?;
+
+        let handle: Arc<ManagedTorrent> = match response {
+            AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
+            AddTorrentResponse::ListOnly(_) => {
+                return Err(AppError::internal(
+                    "Sessão retornou ListOnly inesperadamente",
+                ));
+            }
+        };
+
+        tokio::time::timeout(Duration::from_secs(45), handle.wait_until_initialized())
+            .await
+            .map_err(|_| {
+                AppError::service_unavailable(
+                    "Tempo limite excedido aguardando metadados/peers do torrent",
+                )
+            })?
+            .map_err(|err| {
+                AppError::service_unavailable(format!("Falha ao inicializar torrent: {err}"))
+            })?;
+
+        self.sync_session_dht_to_sqlite(&session);
+
+        let (chosen_idx, file_name, file_size) = handle
+            .with_metadata(|meta| {
+                if let Some(idx) = preferred_file_index
+                    && let Some(fi) = meta.file_infos.get(idx)
+                {
+                    let name = fi
+                        .relative_filename
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("video")
+                        .to_owned();
+                    return (idx, name, fi.len);
+                }
+
+                // Choose the largest video file, or largest file overall if none have video extensions.
+                let mut best_video: Option<(usize, String, u64)> = None;
+                let mut best_any: Option<(usize, String, u64)> = None;
+                for (idx, fi) in meta.file_infos.iter().enumerate() {
+                    let name = fi
+                        .relative_filename
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("video")
+                        .to_owned();
+                    if is_video_filename(&name) && best_video.as_ref().is_none_or(|b| fi.len > b.2)
+                    {
+                        best_video = Some((idx, name.clone(), fi.len));
+                    }
+                    if best_any.as_ref().is_none_or(|b| fi.len > b.2) {
+                        best_any = Some((idx, name, fi.len));
+                    }
+                }
+                best_video
+                    .or(best_any)
+                    .unwrap_or((0, "video".to_owned(), 0))
+            })
+            .map_err(|err| {
+                AppError::service_unavailable(format!("Metadados indisponíveis: {err}"))
+            })?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+
+        let server_stop = Arc::clone(&stop_flag);
+        let server_handle = Arc::clone(&handle);
+        tokio::spawn(async move {
+            loop {
+                if server_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let accept_res =
+                    tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accept_res else {
+                    continue;
+                };
+                let h = Arc::clone(&server_handle);
+                let s_stop = Arc::clone(&server_stop);
+                tokio::spawn(async move {
+                    let _ =
+                        serve_range_request(&mut socket, h, chosen_idx, file_size, &s_stop).await;
+                });
+            }
+        });
+
+        Ok(TorrentHttpStream {
+            url: format!("http://127.0.0.1:{port}/video"),
+            file_name,
+            file_size,
+            info_hash: parsed.info_hash,
+            stop_flag,
+        })
+    }
+
     /// Computes non-fatal inactivity watchdog recovery backoff (15s base, capped at 120s).
     pub const fn watchdog_backoff_ms(attempt: u32) -> u64 {
         let shift = if attempt > 3 { 3 } else { attempt };
         let ms = TORRENT_INACTIVITY_WATCHDOG_MS << shift;
         if ms > 120_000 { 120_000 } else { ms }
     }
+}
+
+async fn serve_range_request(
+    socket: &mut tokio::net::TcpStream,
+    handle: Arc<ManagedTorrent>,
+    file_idx: usize,
+    file_size: u64,
+    stop_flag: &AtomicBool,
+) -> std::io::Result<()> {
+    let mut req_buf = vec![0u8; 4096];
+    let n = socket.read(&mut req_buf).await?;
+    if n == 0 {
+        return Ok(());
+    }
+    let req_text = String::from_utf8_lossy(&req_buf[..n]);
+    let is_head = req_text.starts_with("HEAD ");
+    let range_header = req_text.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.eq_ignore_ascii_case("range") {
+            Some(v.trim().to_owned())
+        } else {
+            None
+        }
+    });
+
+    let (start, end, is_partial) = parse_byte_range(range_header.as_deref(), file_size);
+    let content_len = if file_size == 0 || start > end {
+        0
+    } else {
+        end - start + 1
+    };
+
+    let header = if is_partial {
+        format!(
+            "HTTP/1.1 206 Partial Content\r\n\
+             Content-Type: application/octet-stream\r\n\
+             Accept-Ranges: bytes\r\n\
+             Content-Range: bytes {start}-{end}/{file_size}\r\n\
+             Content-Length: {content_len}\r\n\
+             Connection: close\r\n\r\n"
+        )
+    } else {
+        format!(
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: application/octet-stream\r\n\
+             Accept-Ranges: bytes\r\n\
+             Content-Length: {content_len}\r\n\
+             Connection: close\r\n\r\n"
+        )
+    };
+    socket.write_all(header.as_bytes()).await?;
+    if is_head || content_len == 0 {
+        return Ok(());
+    }
+
+    let mut stream = handle
+        .stream(file_idx)
+        .await
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    if start > 0 {
+        stream.seek(SeekFrom::Start(start)).await?;
+    }
+
+    let mut remaining = content_len;
+    let mut chunk = vec![0u8; 64 * 1024];
+    while remaining > 0 && !stop_flag.load(Ordering::SeqCst) {
+        #[allow(clippy::cast_possible_truncation)]
+        let to_read = (remaining as usize).min(chunk.len());
+        let read_n = stream.read(&mut chunk[..to_read]).await?;
+        if read_n == 0 {
+            break;
+        }
+        socket.write_all(&chunk[..read_n]).await?;
+        remaining = remaining.saturating_sub(read_n as u64);
+    }
+    let _ = socket.shutdown().await;
+    Ok(())
+}
+
+fn parse_byte_range(header: Option<&str>, file_size: u64) -> (u64, u64, bool) {
+    if file_size == 0 {
+        return (0, 0, false);
+    }
+    let Some(raw) = header.and_then(|h| h.strip_prefix("bytes=")) else {
+        return (0, file_size - 1, false);
+    };
+    let Some((start_s, end_s)) = raw.split_once('-') else {
+        return (0, file_size - 1, false);
+    };
+    let start = start_s.parse::<u64>().unwrap_or(0).min(file_size - 1);
+    let end = end_s
+        .parse::<u64>()
+        .ok()
+        .map_or(file_size - 1, |e| e.min(file_size - 1));
+    if start > end {
+        (0, file_size - 1, false)
+    } else {
+        (start, end, true)
+    }
+}
+
+pub fn is_video_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    VIDEO_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }
 
 pub fn is_valid_dht_node(host: &str, port: u16) -> bool {
@@ -233,6 +830,11 @@ mod tests {
         let restored = engine.restore_dht_nodes().expect("restore");
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].host, "8.8.8.8");
+
+        let bootstrap = engine.build_bootstrap_addrs();
+        assert!(bootstrap.contains(&"8.8.8.8:6881".to_owned()));
+        assert!(bootstrap.contains(&"router.bittorrent.com:6881".to_owned()));
+        assert!(bootstrap.contains(&"dht.transmissionbt.com:6881".to_owned()));
 
         // Opportunistic registration succeeds without peers or trackers.
         let res = engine

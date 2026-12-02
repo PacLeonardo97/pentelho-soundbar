@@ -77,6 +77,21 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
         return;
     }
 
+    let video_status = state.video_player.status();
+    if let Ok(mut val) = serde_json::to_value(&video_status)
+        && let Some(obj) = val.as_object_mut()
+    {
+        if let Some(s) = obj.get("state").and_then(serde_json::Value::as_str) {
+            obj.insert("state".to_owned(), json!(s.to_ascii_lowercase()));
+        }
+        let initial_video = WsEnvelope::new("video:state", val);
+        if let Ok(text) = serde_json::to_string(&initial_video)
+            && socket.send(Message::Text(text.into())).await.is_err()
+        {
+            return;
+        }
+    }
+
     let mut rx = state.ws_tx.subscribe();
     loop {
         tokio::select! {

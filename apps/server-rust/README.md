@@ -42,6 +42,12 @@ mise exec -- cargo run
 docker compose -f apps/server-rust/docker-compose.rust.yml up --build -d
 ```
 
+## Run locally
+
+```bash
+cd apps/server-rust && set -a && source .env && set +a && mise exec -- cargo watch -w src -w Cargo.toml -x run
+```
+
 ## Documentação
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md)
