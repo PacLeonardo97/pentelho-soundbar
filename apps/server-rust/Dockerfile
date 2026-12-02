@@ -59,6 +59,7 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
         ca-certificates \
         curl \
         ffmpeg \
+        gosu \
         python3 \
     && curl -fsSL \
         https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
@@ -78,16 +79,18 @@ WORKDIR /app
 
 COPY --from=builder /out/soundbot-server /usr/local/bin/soundbot-server
 
-USER soundbot
+RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdir -p "$DATA"\nchown -R soundbot:soundbot "$DATA"\nexec gosu soundbot /usr/local/bin/soundbot-server "$@"\n' > /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV NODE_ENV=production \
     LOG_LEVEL=info \
     SERVER_PORT=3030 \
+    DATA_PATH=/app/data \
     DATA_DIR=/app/data
 
 EXPOSE 3030
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://127.0.0.1:3030/api/health || exit 1
 
-ENTRYPOINT ["/usr/local/bin/soundbot-server"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

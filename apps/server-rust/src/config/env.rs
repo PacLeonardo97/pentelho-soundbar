@@ -129,7 +129,10 @@ impl Environment {
         let ts_query_server_id =
             parse_positive_u64(source.get("TS_QUERY_SERVER_ID"), 1, "TS_QUERY_SERVER_ID")?;
         let cookie_secure = parse_bool_flag(source.get("COOKIE_SECURE"), "COOKIE_SECURE")?;
-        let data_root = resolve_data_root(source.get("DATA_PATH"), base_dir);
+        let data_root = resolve_data_root(
+            source.get("DATA_PATH").or_else(|| source.get("DATA_DIR")),
+            base_dir,
+        );
 
         let admin_username = non_empty(source.get("ADMIN_USERNAME"), "admin");
         let admin_password = get("ADMIN_PASSWORD");

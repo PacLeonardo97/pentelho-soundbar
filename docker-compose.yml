@@ -18,8 +18,9 @@ services:
           create_host_path: false
     healthcheck:
       test: [CMD, curl, -fsS, "http://127.0.0.1:3030/api/health"]
-      interval: 30s
+      interval: 10s
       timeout: 5s
+      start_period: 15s
       retries: 3
     logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
   teamspeak-soundbot-web:
