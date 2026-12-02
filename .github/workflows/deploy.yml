@@ -65,6 +65,7 @@ jobs:
     name: Deploy to Raspberry Pi
     needs: build
     runs-on: ubuntu-latest
+    environment: prod
 
     steps:
       - name: Normalize image names
