@@ -6,6 +6,7 @@ import { useState } from "react";
 import { z } from "zod";
 
 import { Action } from "../../components/Action";
+import { MediaHistory } from "../../components/history/MediaHistory";
 import { MusicPlayer } from "../../components/music/MusicPlayer";
 import { MediaQueue } from "../../components/queue/MediaQueue";
 import { Alert, Button, Empty, PageHeader, Panel, TextField } from "../../components/ui";
@@ -206,6 +207,9 @@ export function Sounds() {
                 </div>
               </Panel>
             ))}
+          </div>
+          <div className="mt-6">
+            <MediaHistory kind="sound" />
           </div>
         </div>
         <div className="grid min-w-0 gap-4 sm:gap-6">

@@ -215,6 +215,22 @@ db.history = [
   },
 ];
 
+db.history.push(
+  ...Array.from({ length: 24 }, (_, index) => ({
+    id: 100 + index,
+    kind: index % 2 ? "music" : "sound",
+    title: index % 2 ? `Faixa mock ${index}` : `Efeito mock ${index}`,
+    artist: index % 2 ? "Artista Mock" : null,
+    requested_by: index % 3 ? "admin" : "Caio",
+    requested_name: index % 3 ? null : "Caio",
+    source: index % 3 ? "web" : "teamspeak",
+    status: index % 7 === 0 ? "error" : "completed",
+    error_message: index % 7 === 0 ? "Falha simulada" : null,
+    played_at: new Date(Date.UTC(2026, 10, 28, 23, 59 - index)).toISOString(),
+    command_name: null,
+  })),
+);
+
 db.history.unshift({
   id: 4,
   kind: "video",
