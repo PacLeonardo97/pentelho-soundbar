@@ -10,6 +10,7 @@ use crate::config::env::Environment;
 use crate::domain::audio::playback::PlaybackManager;
 use crate::domain::auth::AuthService;
 use crate::domain::auto_channel::AutoChannelManager;
+use crate::domain::prefetch::MediaPrefetchService;
 use crate::domain::torrent::engine::TorrentEngine;
 use crate::domain::video::player::VideoPlayerService;
 use crate::infrastructure::db::Database;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub playback: PlaybackManager,
     pub video_player: VideoPlayerService,
     pub torrent: TorrentEngine,
+    pub prefetch: MediaPrefetchService,
     pub ws_tx: broadcast::Sender<WsEnvelope>,
 }
 
@@ -65,6 +67,7 @@ impl AppState {
         let video_player = VideoPlayerService::new(app_cfg.video_enabled, app_cfg.music_volume);
         let torrent = TorrentEngine::new(db.clone());
         let _ = torrent.restore_dht_nodes();
+        let prefetch = MediaPrefetchService::new();
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
         Ok(Self {
             failed_accelerators: Arc::default(),
@@ -78,6 +81,7 @@ impl AppState {
             playback,
             video_player,
             torrent,
+            prefetch,
             ws_tx,
         })
     }

@@ -114,4 +114,5 @@ fn broadcast_queue_updated(state: &AppState) {
     state.broadcast("queue.updated", json!({}));
     state.broadcast("video:queue", json!({}));
     state.broadcast("playback.queue.updated", json!({}));
+    state.prefetch.sync(state);
 }

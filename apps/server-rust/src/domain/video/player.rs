@@ -14,8 +14,10 @@ use crate::config::constants::{
     VIDEO_DEFAULT_BITRATE_KBPS, VIDEO_DEFAULT_FPS, VIDEO_DEFAULT_HEIGHT, VIDEO_DEFAULT_WIDTH,
 };
 use crate::domain::audio::playback::RepeatMode;
+use crate::domain::prefetch::{PrefetchedVideoMedia, video_prefetch_key};
 use crate::domain::torrent::engine::TorrentHttpStream;
 use crate::infrastructure::music_provider::normalize_youtube_video_url;
+use crate::infrastructure::repositories::queue::MediaQueueRepository;
 use crate::infrastructure::repositories::video::{VideoItem, VideoRepository};
 use crate::infrastructure::teamspeak::stream_signaling::{
     ParsedSignal, StreamNotification, build_respond_join_stream_cmd, build_setup_stream_cmd,
@@ -272,6 +274,7 @@ impl VideoPlayerService {
         );
         broadcast_video_state(state, &status);
         state.broadcast("video:started", json!(video));
+        state.prefetch.sync(state);
         Ok(status)
     }
 
@@ -610,10 +613,22 @@ impl VideoPlayerService {
                 .state = VideoPlayerState::Error;
             status.state = VideoPlayerState::Error;
             state.broadcast("video:error", json!({"error":error}));
+            broadcast_video_state(state, &status);
+            state.prefetch.sync(state);
         } else {
             state.broadcast("video:ended", json!(video));
+            broadcast_video_state(state, &status);
+            // Automatically advance to the next queued video (consuming any prefetched stream).
+            if let Ok(Some(next_record)) =
+                MediaQueueRepository::new(state.db.clone()).take_next_video()
+                && let Ok(next_item) = serde_json::from_value::<VideoItem>(next_record.payload)
+            {
+                state.broadcast("video:queue", json!({}));
+                spawn_next_queued_video(state.clone(), next_item);
+            } else {
+                state.prefetch.sync(state);
+            }
         }
-        broadcast_video_state(state, &status);
     }
 
     pub fn stop(&self) -> VideoPlaybackStatus {
@@ -640,6 +655,16 @@ impl VideoPlayerService {
     }
 }
 
+fn spawn_next_queued_video(state: AppState, next_item: VideoItem) {
+    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        Box::pin(async move {
+            if let Err(err) = state.video_player.start_broadcast(&state, next_item).await {
+                tracing::warn!(error = %err, "failed to auto-start next queued video");
+            }
+        });
+    tokio::spawn(fut);
+}
+
 pub(super) enum BroadcastMediaSource {
     LocalFile { path: String, codec: Option<String> },
     YouTubeUrl(String),
@@ -650,6 +675,33 @@ async fn resolve_broadcast_media(
     state: &AppState,
     video: &VideoItem,
 ) -> AppResult<BroadcastMediaSource> {
+    if let Some(prefetched) = state
+        .prefetch
+        .take_video_media(&video_prefetch_key(video))
+        .await
+    {
+        match prefetched {
+            PrefetchedVideoMedia::TorrentStream(stream) => {
+                tracing::info!(video_id = %video.id, "using pre-fetched torrent stream for instant playback");
+                return Ok(BroadcastMediaSource::TorrentStream(stream));
+            }
+            PrefetchedVideoMedia::LocalFile(path) => {
+                let codec = if state.capabilities.supports("software.ffprobe.version") {
+                    crate::infrastructure::video_probe::probe_video(std::path::Path::new(&path))
+                        .await
+                        .ok()
+                        .and_then(|info| info.codec)
+                } else {
+                    None
+                };
+                return Ok(BroadcastMediaSource::LocalFile { path, codec });
+            }
+            PrefetchedVideoMedia::YouTubePipe(mut pipe) => {
+                let _ = pipe.child.start_kill();
+            }
+        }
+    }
+
     match video.provider.as_str() {
         "local" => {
             let repo = VideoRepository::new(state.db.clone());

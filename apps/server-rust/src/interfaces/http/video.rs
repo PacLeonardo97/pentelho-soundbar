@@ -312,6 +312,7 @@ pub async fn enqueue_video(
         MAX_UNIFIED_QUEUE_SIZE,
     )?;
     state.broadcast("video:queue", json!({}));
+    state.prefetch.sync(&state);
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -323,6 +324,7 @@ pub async fn reorder_video_queue(
     let ids: Vec<String> = body.ids.into_iter().map(|i| i.to_string()).collect();
     MediaQueueRepository::new(state.db.clone()).reorder(&ids)?;
     state.broadcast("video:queue", json!({}));
+    state.prefetch.sync(&state);
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -333,6 +335,7 @@ pub async fn remove_video_queue_item(
 ) -> AppResult<Json<OkResponse>> {
     MediaQueueRepository::new(state.db.clone()).remove(&id.to_string())?;
     state.broadcast("video:queue", json!({}));
+    state.prefetch.sync(&state);
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -340,6 +343,7 @@ pub async fn remove_video_queue_item(
 pub async fn clear_video_queue(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
     MediaQueueRepository::new(state.db.clone()).clear()?;
     state.broadcast("video:queue", json!({}));
+    state.prefetch.sync(&state);
     Ok(Json(OkResponse { ok: true }))
 }
 

@@ -82,13 +82,14 @@ impl MediaQueueRepository {
 
     pub fn peek(&self) -> AppResult<Option<MediaQueueRecord>> {
         self.db.with_app_conn(|conn| {
-            conn.query_row(
-                "SELECT id, kind, payload_json, request_json FROM media_queue \
-                 ORDER BY position ASC, id ASC LIMIT 1",
-                [],
-                parse_queue_row,
-            )
-            .optional()
+            Ok(conn
+                .query_row(
+                    "SELECT id, kind, payload_json, request_json FROM media_queue \
+                     ORDER BY position ASC, id ASC LIMIT 1",
+                    [],
+                    parse_queue_row,
+                )
+                .optional()?)
         })
     }
 

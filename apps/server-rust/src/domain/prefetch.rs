@@ -43,9 +43,7 @@ pub struct PrefetchStateSnapshot {
 }
 
 enum PreparedPayload {
-    SoundWarm {
-        path: String,
-    },
+    SoundWarm,
     MusicPipe(Option<PrefetchedPipe>),
     VideoMedia {
         video_key: String,
@@ -62,14 +60,13 @@ struct PreparedEntry {
 }
 
 impl PreparedEntry {
-    fn dispose(mut self) {
+    fn dispose(self) {
         self.cancel.store(true, Ordering::SeqCst);
         match self.payload {
-            PreparedPayload::SoundWarm { .. } => {}
+            PreparedPayload::SoundWarm | PreparedPayload::MusicPipe(None) => {}
             PreparedPayload::MusicPipe(Some(mut pipe)) => {
                 let _ = pipe.child.start_kill();
             }
-            PreparedPayload::MusicPipe(None) => {}
             PreparedPayload::VideoMedia { media, .. } => {
                 tokio::spawn(async move {
                     let taken = media.lock().await.take();
@@ -108,7 +105,7 @@ impl MediaPrefetchService {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.as_ref().map(|entry| {
             let ready = match &entry.payload {
-                PreparedPayload::SoundWarm { .. } | PreparedPayload::MusicPipe(Some(_)) => true,
+                PreparedPayload::SoundWarm | PreparedPayload::MusicPipe(Some(_)) => true,
                 PreparedPayload::MusicPipe(None) => false,
                 PreparedPayload::VideoMedia { ready, .. } => ready.load(Ordering::SeqCst),
             };
@@ -164,10 +161,10 @@ impl MediaPrefetchService {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(ref existing) = *guard {
-                if existing.item_id == record.id {
-                    return;
-                }
+            if let Some(ref existing) = *guard
+                && existing.item_id == record.id
+            {
+                return;
             }
             if let Some(old) = guard.take() {
                 old.dispose();
@@ -254,7 +251,6 @@ impl MediaPrefetchService {
         if assert_scoped_path(&state.env.storage.sounds_dir, &path).is_err() {
             return;
         }
-        let path_str = path.to_string_lossy().into_owned();
         let cancel = Arc::new(AtomicBool::new(false));
         let warm_path = path.clone();
         tokio::spawn(async move {
@@ -271,7 +267,7 @@ impl MediaPrefetchService {
             item_id: record.id.clone(),
             kind: "sound".to_owned(),
             cancel,
-            payload: PreparedPayload::SoundWarm { path: path_str },
+            payload: PreparedPayload::SoundWarm,
         });
     }
 
@@ -289,7 +285,8 @@ impl MediaPrefetchService {
         if !track.url.starts_with("http://") && !track.url.starts_with("https://") {
             return;
         }
-        let Some(pipe) = spawn_ytdlp_prebuffer(&track.url, "bestaudio/best", AUDIO_PREBUFFER_CHUNKS)
+        let Some(pipe) =
+            spawn_ytdlp_prebuffer(&track.url, "bestaudio/best", AUDIO_PREBUFFER_CHUNKS)
         else {
             return;
         };
@@ -310,6 +307,7 @@ impl MediaPrefetchService {
         });
     }
 
+    #[allow(clippy::too_many_lines)]
     fn start_video_prefetch(
         &self,
         state: &AppState,
@@ -404,7 +402,8 @@ impl MediaPrefetchService {
                                 stream.stop_flag.store(true, Ordering::SeqCst);
                                 return;
                             }
-                            *media_bg.lock().await = Some(PrefetchedVideoMedia::TorrentStream(stream));
+                            *media_bg.lock().await =
+                                Some(PrefetchedVideoMedia::TorrentStream(stream));
                             ready_bg.store(true, Ordering::SeqCst);
                         }
                         Err(err) => {
@@ -435,10 +434,7 @@ impl MediaPrefetchService {
 
 pub fn video_prefetch_key(video: &VideoItem) -> String {
     if video.provider == "youtube" {
-        video
-            .source_url
-            .clone()
-            .unwrap_or_else(|| video.id.clone())
+        video.source_url.clone().unwrap_or_else(|| video.id.clone())
     } else {
         video.id.clone()
     }

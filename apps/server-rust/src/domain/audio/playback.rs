@@ -385,6 +385,7 @@ async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
         }),
     );
     state.broadcast("queue.updated", json!({}));
+    state.prefetch.sync(state);
 
     let result = stream_opus_to_teamspeak(state, &resolved).await;
     let was_stopped = state.playback.stop_flag.swap(false, Ordering::SeqCst);
@@ -522,7 +523,16 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         && (audio.input_source.starts_with("http://")
             || audio.input_source.starts_with("https://"));
 
-    let mut ytdlp_child = if use_ytdlp_pipe {
+    let prefetched_pipe = if use_ytdlp_pipe {
+        state.prefetch.take_music_pipe(&audio.item.id)
+    } else {
+        None
+    };
+
+    let (mut ytdlp_child, mut prefetched_rx) = if let Some(pipe) = prefetched_pipe {
+        tracing::info!(item_id = %audio.item.id, "using pre-buffered music pipe for instant start");
+        (Some(pipe.child), Some(pipe.rx))
+    } else if use_ytdlp_pipe {
         let child = Command::new("yt-dlp")
             .args([
                 "--no-playlist",
@@ -546,9 +556,9 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
                     AppError::service_unavailable(format!("Falha ao iniciar yt-dlp: {err}"))
                 }
             })?;
-        Some(child)
+        (Some(child), None)
     } else {
-        None
+        (None, None)
     };
 
     let ffmpeg_input = if use_ytdlp_pipe {
@@ -623,7 +633,18 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         }
     })?;
 
-    if let Some(ref mut yt) = ytdlp_child
+    if let Some(mut rx) = prefetched_rx.take()
+        && let Some(mut ff_in) = child.stdin.take()
+    {
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            while let Some(chunk) = rx.recv().await {
+                if ff_in.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+    } else if let Some(ref mut yt) = ytdlp_child
         && let (Some(mut yt_out), Some(mut ff_in)) = (yt.stdout.take(), child.stdin.take())
     {
         tokio::spawn(async move {

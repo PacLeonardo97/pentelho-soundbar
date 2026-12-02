@@ -133,6 +133,7 @@ pub async fn queue_music(
         "web".to_owned(),
     )?;
     state.broadcast("queue.updated", json!({}));
+    state.prefetch.sync(&state);
     Ok(Json(item))
 }
 
