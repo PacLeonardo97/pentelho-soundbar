@@ -1,0 +1,36 @@
+# Git
+.git
+
+# Rust
+**/target
+
+# Node.js
+**/node_modules
+**/dist
+**/coverage
+
+# Runtime data
+apps/server-rust/data
+
+# Frontend
+apps/web
+
+# Environment
+**/.env
+**/.env.*
+
+# Database
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+
+# Logs
+**/*.log
+
+# IDE
+**/.idea
+**/.vscode
+
+# Operating system
+**/.DS_Store
+**/Thumbs.db

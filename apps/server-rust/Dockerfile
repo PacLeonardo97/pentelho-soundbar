@@ -1,43 +1,81 @@
+
 # syntax=docker/dockerfile:1.7
-# Multi-stage Dockerfile for SoundBot Rust Backend (ARM64 / Raspberry Pi 5 + AMD64)
+
+# ============================================================
+# BUILD
+# ============================================================
 
 FROM rust:1.100-slim-bookworm AS builder
 
+ARG TARGETARCH
+
 WORKDIR /build
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    ca-certificates \
-    cmake \
-    curl \
-    pkg-config \
-    libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy Rust crate (including embedded SQLite migrations and bundled assets)
-COPY apps/server-rust /build/apps/server-rust
+RUN --mount=type=cache,id=rust-apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=rust-apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        cmake \
+        curl \
+        pkg-config \
+        libssl-dev
 
 WORKDIR /build/apps/server-rust
-RUN cargo build --release --locked
+
+# Download and cache Rust dependencies
+COPY apps/server-rust/Cargo.toml apps/server-rust/Cargo.lock ./
+
+RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    cargo fetch --locked
+
+# Copy application source code, migrations and assets
+COPY apps/server-rust ./
+
+# Compile using persistent Cargo caches
+RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=soundbot-cargo-target-${TARGETARCH},target=/build/apps/server-rust/target,sharing=locked \
+    cargo build --release --locked \
+    && install -Dm755 target/release/soundbot-server /out/soundbot-server
+
+# ============================================================
+# RUNTIME
+# ============================================================
 
 FROM debian:bookworm-slim AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    curl \
-    ffmpeg \
-    python3 \
-    && curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-    && chmod a+rx /usr/local/bin/yt-dlp \
-    && rm -rf /var/lib/apt/lists/*
+ARG TARGETARCH
+
+RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=runtime-apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        ffmpeg \
+        python3 \
+    && curl -fsSL \
+        https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
+        -o /usr/local/bin/yt-dlp \
+    && chmod a+rx /usr/local/bin/yt-dlp
 
 RUN groupadd --system soundbot \
-    && useradd --system --gid soundbot --home-dir /app --shell /usr/sbin/nologin soundbot \
+    && useradd --system \
+        --gid soundbot \
+        --home-dir /app \
+        --shell /usr/sbin/nologin \
+        soundbot \
     && mkdir -p /app/data \
     && chown -R soundbot:soundbot /app
 
 WORKDIR /app
-COPY --from=builder /build/apps/server-rust/target/release/soundbot-server /usr/local/bin/soundbot-server
+
+COPY --from=builder /out/soundbot-server /usr/local/bin/soundbot-server
 
 USER soundbot
 
