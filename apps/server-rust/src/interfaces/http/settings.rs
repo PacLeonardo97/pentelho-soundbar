@@ -101,7 +101,18 @@ pub async fn patch_settings(
 ) -> AppResult<Json<SettingsSnapshot>> {
     let mut next = state.settings.application();
     apply_app_patch(&mut next, &patch);
+    let next_volume = next.volume;
+    let next_music_volume = next.music_volume;
     state.settings.update_application(next)?;
+
+    if patch.volume.is_some() {
+        let volume = state.playback.set_volume(next_volume);
+        state.broadcast("playback.volume.changed", serde_json::json!(volume));
+    }
+    if patch.music_volume.is_some() {
+        let volume = state.playback.set_music_volume(next_music_volume);
+        state.broadcast("playback.music_volume.changed", serde_json::json!(volume));
+    }
 
     if patch.max_upload_mb.is_some() || patch.max_duration_seconds.is_some() {
         state

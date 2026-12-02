@@ -345,12 +345,59 @@ impl PlaybackManager {
     }
 }
 
-struct ResolvedAudio {
-    item: PlaybackItem,
-    input_source: String,
-    duration_ms: u64,
-    volume_percent: u8,
-    is_music: bool,
+#[derive(Debug, Clone)]
+pub struct ResolvedAudio {
+    pub item: PlaybackItem,
+    pub input_source: String,
+    pub duration_ms: u64,
+    pub volume_gain: f64,
+    pub is_music: bool,
+}
+
+/// Computes the linear `FFmpeg` volume gain (`0.0..=1.0`) for a soundboard sound
+/// by combining the global soundboard volume (`0..=100`) and the individual
+/// sound's configured volume (`0..=100`).
+#[must_use]
+pub fn effective_sound_gain(global_volume: u8, sound_volume: i64) -> f64 {
+    let global = f64::from(global_volume.min(100)) / 100.0;
+    let sound = f64::from(u8::try_from(sound_volume.clamp(0, 100)).unwrap_or(0)) / 100.0;
+    global * sound
+}
+
+/// Builds the `FFmpeg` arguments used to transcode audio into 20ms Ogg/Opus frames
+/// with the requested linear volume gain (`0.0..=1.0`).
+#[must_use]
+pub fn build_ffmpeg_opus_args(ffmpeg_input: &str, threads: usize, vol_gain: f64) -> Vec<String> {
+    let clamped_gain = vol_gain.clamp(0.0, 1.0);
+    vec![
+        "-hide_banner".to_owned(),
+        "-loglevel".to_owned(),
+        "error".to_owned(),
+        "-i".to_owned(),
+        ffmpeg_input.to_owned(),
+        "-threads".to_owned(),
+        threads.clamp(1, 2).to_string(),
+        "-vn".to_owned(),
+        "-ar".to_owned(),
+        "48000".to_owned(),
+        "-ac".to_owned(),
+        "2".to_owned(),
+        "-af".to_owned(),
+        format!("volume={clamped_gain:.3}"),
+        "-c:a".to_owned(),
+        "libopus".to_owned(),
+        "-b:a".to_owned(),
+        "96k".to_owned(),
+        "-frame_duration".to_owned(),
+        "20".to_owned(),
+        "-application".to_owned(),
+        "audio".to_owned(),
+        "-vbr".to_owned(),
+        "off".to_owned(),
+        "-f".to_owned(),
+        "ogg".to_owned(),
+        "pipe:1".to_owned(),
+    ]
 }
 
 #[allow(clippy::too_many_lines)]
@@ -450,7 +497,7 @@ async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
     state.broadcast("queue.updated", json!({}));
 }
 
-fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<ResolvedAudio> {
+pub fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<ResolvedAudio> {
     if record.kind == "sound" {
         let sound_id = record
             .payload
@@ -463,7 +510,16 @@ fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<Reso
             .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
         let path = state.env.storage.sounds_dir.join(&sound.stored_filename);
         assert_scoped_path(&state.env.storage.sounds_dir, &path)?;
-        let vol = state.playback.status().volume;
+        let global_vol = state.playback.status().volume;
+        let volume_gain = effective_sound_gain(global_vol, sound.volume);
+        tracing::info!(
+            sound_id = sound.id,
+            sound_name = %sound.name,
+            sound_volume = sound.volume,
+            global_volume = global_vol,
+            effective_gain = volume_gain,
+            "resolved soundboard item volume for TeamSpeak playback"
+        );
         return Ok(ResolvedAudio {
             item: PlaybackItem {
                 id: record.id.clone(),
@@ -477,7 +533,7 @@ fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<Reso
             },
             input_source: path.to_string_lossy().into_owned(),
             duration_ms: u64::try_from(sound.duration_ms.unwrap_or(0).max(0)).unwrap_or(0),
-            volume_percent: vol,
+            volume_gain,
             is_music: false,
         });
     }
@@ -492,6 +548,7 @@ fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<Reso
         .get_track(music_id)?
         .ok_or_else(|| AppError::not_found("Faixa de música não encontrada"))?;
     let vol = state.playback.status().music_volume;
+    let volume_gain = f64::from(vol.min(100)) / 100.0;
     Ok(ResolvedAudio {
         item: PlaybackItem {
             id: record.id.clone(),
@@ -505,7 +562,7 @@ fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<Reso
         },
         input_source: track.url,
         duration_ms: u64::try_from(track.duration_ms.unwrap_or(0).max(0)).unwrap_or(0),
-        volume_percent: vol,
+        volume_gain,
         is_music: true,
     })
 }
@@ -518,7 +575,7 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         ));
     }
 
-    let vol_gain = f64::from(audio.volume_percent) / 100.0;
+    let vol_gain = audio.volume_gain;
     let use_ytdlp_pipe = audio.is_music
         && (audio.input_source.starts_with("http://")
             || audio.input_source.starts_with("https://"));
@@ -579,40 +636,11 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
             "Encoder Opus indisponível no snapshot de capacidades; atualize as capacidades após corrigir o FFmpeg",
         ));
     }
-    let args: Vec<String> = vec![
-        "-hide_banner".to_owned(),
-        "-loglevel".to_owned(),
-        "error".to_owned(),
-        "-i".to_owned(),
-        ffmpeg_input,
-        "-threads".to_owned(),
-        state
-            .capabilities
-            .get::<usize>("cpu.available_threads")?
-            .unwrap_or(2)
-            .clamp(1, 2)
-            .to_string(),
-        "-vn".to_owned(),
-        "-ar".to_owned(),
-        "48000".to_owned(),
-        "-ac".to_owned(),
-        "2".to_owned(),
-        "-af".to_owned(),
-        format!("volume={vol_gain:.3}"),
-        "-c:a".to_owned(),
-        "libopus".to_owned(),
-        "-b:a".to_owned(),
-        "96k".to_owned(),
-        "-frame_duration".to_owned(),
-        "20".to_owned(),
-        "-application".to_owned(),
-        "audio".to_owned(),
-        "-vbr".to_owned(),
-        "off".to_owned(),
-        "-f".to_owned(),
-        "ogg".to_owned(),
-        "pipe:1".to_owned(),
-    ];
+    let threads = state
+        .capabilities
+        .get::<usize>("cpu.available_threads")?
+        .unwrap_or(2);
+    let args = build_ffmpeg_opus_args(&ffmpeg_input, threads, vol_gain);
 
     let mut cmd = Command::new("ffmpeg");
     cmd.args(&args)
