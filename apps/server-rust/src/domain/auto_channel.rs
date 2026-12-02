@@ -66,6 +66,7 @@ pub struct AutoChannelStatusSnapshot {
 struct InnerState {
     state: AutoChannelState,
     manual: bool,
+    pinned_channel_id: Option<String>,
     retry_seconds: u64,
     generation: u64,
     snapshot: QuerySnapshot,
@@ -95,6 +96,7 @@ impl AutoChannelManager {
             inner: Arc::new(RwLock::new(InnerState {
                 state,
                 manual: false,
+                pinned_channel_id: None,
                 retry_seconds: 0,
                 generation: 0,
                 snapshot: QuerySnapshot::default(),
@@ -124,12 +126,31 @@ impl AutoChannelManager {
         self.wake.notify_one();
     }
 
+    /// Pins the bot to a channel manually chosen from the frontend.
+    /// Priority rule: while at least 1 user remains in this channel, the bot stays here
+    /// even if another channel has more users.
+    pub fn manual_join_channel(&self, channel_id: &str) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.pinned_channel_id = Some(channel_id.to_owned());
+        guard.manual = false;
+        guard.retry_seconds = 0;
+        clear_timers(&mut guard);
+        guard.state = AutoChannelState::Connected;
+        guard.last_reason = Some("Canal fixado manualmente pelo painel".to_owned());
+        drop(guard);
+        self.wake.notify_one();
+    }
+
     pub fn manual_disconnect(&self) {
         let mut guard = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.manual = true;
+        guard.pinned_channel_id = None;
         clear_timers(&mut guard);
         guard.state = AutoChannelState::ManuallyDisconnected;
         guard.last_reason = Some("Desconexão manual".to_owned());
@@ -144,6 +165,7 @@ impl AutoChannelManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         clear_timers(&mut guard);
         guard.retry_seconds = 0;
+        guard.pinned_channel_id = None;
         if cfg.enabled {
             guard.manual = false;
             guard.state = if bot_connected {
@@ -255,6 +277,81 @@ fn build_status(
         next_target: guard.next_target.clone(),
         last_reason: guard.last_reason.clone(),
     }
+}
+
+fn count_server_users(
+    snapshot: &QuerySnapshot,
+    cfg: &AutoChannelSettings,
+    own_uid: Option<&str>,
+) -> usize {
+    snapshot
+        .users
+        .iter()
+        .filter(|u| {
+            Some(u.uid.as_str()) != own_uid && !cfg.ignored_uids.iter().any(|ig| ig == &u.uid)
+        })
+        .count()
+}
+
+/// Decision for a connected bot evaluated on each Auto-Channel tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectedDecision {
+    /// Stay in the current channel (either pinned manually or still optimal).
+    StayConnected,
+    /// Move immediately to a strictly more populated channel (only when NOT manually pinned).
+    MoveToMorePopulated { id: String, name: String },
+    /// Current channel is empty, but other channels have users: schedule channel switch (NEVER disconnect).
+    ScheduleChannelSwitch { next_target: String },
+    /// Entire server is empty (0 users in all channels): schedule disconnect after idle timeout.
+    ScheduleServerEmptyDisconnect,
+}
+
+/// Evaluates the Auto-Channel priority rules for a connected bot:
+/// 1. Priority: if the channel was manually pinned from the frontend and still has users, stay here.
+/// 2. If the current channel has users (not pinned): stay unless `MostUsers` sees a strictly busier channel.
+/// 3. If the current channel is empty and another channel has users: schedule channel switch (never disconnect).
+/// 4. Only when `server_users == 0` (nobody in any channel): schedule the disconnect timer.
+pub fn evaluate_connected_policy(
+    snapshot: &QuerySnapshot,
+    cfg: &AutoChannelSettings,
+    current_channel_id: &str,
+    own_uid: Option<&str>,
+    pinned_channel_id: Option<&str>,
+) -> ConnectedDecision {
+    let count_here = count_in_channel(snapshot, cfg, current_channel_id, own_uid);
+    let server_users = count_server_users(snapshot, cfg, own_uid);
+    let targets = ranked_targets(snapshot, cfg, own_uid);
+
+    if count_here > 0 {
+        if pinned_channel_id == Some(current_channel_id) {
+            return ConnectedDecision::StayConnected;
+        }
+        if cfg.selection_strategy == SelectionStrategy::MostUsers
+            && let Some((best_ch, best_count)) =
+                targets.iter().find(|(ch, _)| ch.id != current_channel_id)
+            && *best_count > count_here
+        {
+            return ConnectedDecision::MoveToMorePopulated {
+                id: best_ch.id.clone(),
+                name: best_ch.name.clone(),
+            };
+        }
+        return ConnectedDecision::StayConnected;
+    }
+
+    if server_users > 0
+        && let Some((next_ch, _)) = targets.iter().find(|(ch, _)| ch.id != current_channel_id)
+    {
+        return ConnectedDecision::ScheduleChannelSwitch {
+            next_target: next_ch.name.clone(),
+        };
+    }
+
+    if server_users == 0 {
+        return ConnectedDecision::ScheduleServerEmptyDisconnect;
+    }
+
+    ConnectedDecision::StayConnected
 }
 
 fn count_in_channel(
@@ -463,15 +560,40 @@ async fn run_tick(state: &AppState) {
 
     let bot = state.teamspeak.status();
     if bot.connected {
-        let current = bot.channel_id.unwrap_or_else(|| "0".to_owned());
-        let count_here = count_in_channel(&snapshot, &cfg, &current, own_uid.as_deref());
-        let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
-        let next_other = targets
-            .iter()
-            .find(|(ch, _)| ch.id != current)
-            .map(|(ch, _)| ch.name.clone());
+        let current = bot
+            .channel_id
+            .filter(|cid| !cid.is_empty() && cid != "0")
+            .or_else(|| {
+                own_uid.as_deref().and_then(|uid| {
+                    snapshot
+                        .users
+                        .iter()
+                        .find(|u| u.uid == uid)
+                        .map(|u| u.channel_id.clone())
+                })
+            })
+            .unwrap_or_else(|| "0".to_owned());
+
+        let pinned_channel = {
+            state
+                .auto_channel
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pinned_channel_id
+                .clone()
+        };
+
+        let decision = evaluate_connected_policy(
+            &snapshot,
+            &cfg,
+            &current,
+            own_uid.as_deref(),
+            pinned_channel.as_deref(),
+        );
 
         let mut emit_kind: Option<(&str, &str)> = None;
+        let mut move_immediately: Option<(String, String)> = None;
         {
             let mut guard = state
                 .auto_channel
@@ -480,30 +602,99 @@ async fn run_tick(state: &AppState) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.join_deadline = None;
             guard.reconnect_at = None;
-            if count_here > 0 {
-                if guard.idle_deadline.take().is_some() {
+
+            match decision {
+                ConnectedDecision::StayConnected => {
+                    if guard.idle_deadline.take().is_some()
+                        || guard.disconnect_at.is_some()
+                        || guard.channel_change_at.is_some()
+                    {
+                        guard.channel_change_at = None;
+                        guard.disconnect_at = None;
+                        guard.next_target = None;
+                        emit_kind =
+                            Some(("auto_channel.idle_cancelled", "Usuários presentes no canal"));
+                    }
+                    guard.state = AutoChannelState::Connected;
+                }
+                ConnectedDecision::MoveToMorePopulated { id, name } => {
+                    guard.idle_deadline = None;
                     guard.channel_change_at = None;
                     guard.disconnect_at = None;
+                    guard.state = AutoChannelState::MovingChannel;
+                    guard.next_target = Some(name.clone());
+                    move_immediately = Some((id, name));
+                }
+                ConnectedDecision::ScheduleChannelSwitch { next_target } => {
+                    // Pinned channel is now empty; release manual pin.
+                    if guard.pinned_channel_id.as_deref() == Some(current.as_str()) {
+                        guard.pinned_channel_id = None;
+                    }
+                    // Other channels have users: NEVER schedule disconnect!
+                    guard.disconnect_at = None;
+                    if guard.idle_deadline.is_none() {
+                        guard.state = AutoChannelState::WaitingIdleTimeout;
+                        let secs = u64::from(cfg.idle_timeout_seconds);
+                        guard.idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
+                        guard.channel_change_at = Some(deadline_iso(secs));
+                        guard.next_target = Some(next_target);
+                        emit_kind = Some((
+                            "auto_channel.idle_started",
+                            "Canal vazio; aguardando troca para canal ocupado",
+                        ));
+                    } else {
+                        guard.next_target = Some(next_target);
+                    }
+                }
+                ConnectedDecision::ScheduleServerEmptyDisconnect => {
+                    if guard.pinned_channel_id.as_deref() == Some(current.as_str()) {
+                        guard.pinned_channel_id = None;
+                    }
                     guard.next_target = None;
-                    emit_kind = Some(("auto_channel.idle_cancelled", "Usuário voltou ao canal"));
+                    if guard.idle_deadline.is_none() {
+                        guard.state = AutoChannelState::WaitingIdleTimeout;
+                        let secs = u64::from(cfg.idle_timeout_seconds);
+                        guard.idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
+                        let iso = deadline_iso(secs);
+                        guard.channel_change_at = Some(iso.clone());
+                        if cfg.disconnect_when_empty {
+                            guard.disconnect_at = Some(iso);
+                        }
+                        emit_kind = Some((
+                            "auto_channel.idle_started",
+                            "Nenhum usuário em nenhum canal",
+                        ));
+                    } else if cfg.disconnect_when_empty && guard.disconnect_at.is_none() {
+                        let secs = u64::from(cfg.idle_timeout_seconds);
+                        guard.disconnect_at = Some(deadline_iso(secs));
+                    }
                 }
-                guard.state = AutoChannelState::Connected;
-            } else if guard.idle_deadline.is_none() {
-                guard.state = AutoChannelState::WaitingIdleTimeout;
-                let secs = u64::from(cfg.idle_timeout_seconds);
-                guard.idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
-                let iso = deadline_iso(secs);
-                guard.channel_change_at = Some(iso.clone());
-                if cfg.disconnect_when_empty {
-                    guard.disconnect_at = Some(iso);
-                }
-                guard.next_target = next_other;
-                emit_kind = Some(("auto_channel.idle_started", "Canal do bot vazio"));
-            } else {
-                guard.next_target = next_other;
             }
         }
-        if let Some((ev, reason)) = emit_kind {
+
+        if let Some((target_id, _target_name)) = move_immediately {
+            if let Ok(status) = state.teamspeak.join_channel(&target_id).await {
+                if let Ok(val) = serde_json::to_value(&status) {
+                    state.broadcast("bot.channel.changed", val);
+                }
+                {
+                    let mut guard = state
+                        .auto_channel
+                        .inner
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.state = AutoChannelState::Connected;
+                    guard.next_target = None;
+                }
+                emit_auto_event(
+                    state,
+                    "auto_channel.channel_changed",
+                    "Bot movido para canal com mais usuários",
+                    Some(&current),
+                    Some(&target_id),
+                );
+            }
+        } else if let Some((ev, reason)) = emit_kind {
             emit_auto_event(state, ev, reason, Some(&current), None);
         } else {
             broadcast_status_only(state);
@@ -833,7 +1024,8 @@ async fn handle_idle_expired(state: &AppState, generation: u64) {
         }
     }
 
-    if targets.is_empty() && cfg.disconnect_when_empty {
+    let server_users = count_server_users(&snapshot, &cfg, own_uid.as_deref());
+    if server_users == 0 && targets.is_empty() && cfg.disconnect_when_empty {
         {
             let mut guard = state
                 .auto_channel
@@ -950,5 +1142,96 @@ mod tests {
             select_target_channel(&snapshot, &cfg, Some("bot")).expect("channel");
         assert_eq!(selected.id, "3");
         assert_eq!(users, 2);
+    }
+
+    #[test]
+    fn enforces_manual_pin_priority_and_disconnects_only_when_server_is_empty() {
+        let channels = vec![
+            QueryChannel {
+                id: "1".to_owned(),
+                name: "Sala A".to_owned(),
+            },
+            QueryChannel {
+                id: "2".to_owned(),
+                name: "Sala B".to_owned(),
+            },
+        ];
+        let cfg = AutoChannelSettings::default();
+
+        // Channel 1 has 1 user, Channel 2 has 3 users.
+        let busy_other = QuerySnapshot {
+            channels: channels.clone(),
+            users: vec![
+                QueryUser {
+                    uid: "u1".to_owned(),
+                    channel_id: "1".to_owned(),
+                },
+                QueryUser {
+                    uid: "u2".to_owned(),
+                    channel_id: "2".to_owned(),
+                },
+                QueryUser {
+                    uid: "u3".to_owned(),
+                    channel_id: "2".to_owned(),
+                },
+                QueryUser {
+                    uid: "u4".to_owned(),
+                    channel_id: "2".to_owned(),
+                },
+                QueryUser {
+                    uid: "bot".to_owned(),
+                    channel_id: "1".to_owned(),
+                },
+            ],
+        };
+
+        // Priority rule: manually pinned channel from frontend stays even when another channel has more users.
+        assert_eq!(
+            evaluate_connected_policy(&busy_other, &cfg, "1", Some("bot"), Some("1")),
+            ConnectedDecision::StayConnected
+        );
+
+        // Normal rule (not pinned): moves to channel with more users (never disconnects).
+        assert_eq!(
+            evaluate_connected_policy(&busy_other, &cfg, "1", Some("bot"), None),
+            ConnectedDecision::MoveToMorePopulated {
+                id: "2".to_owned(),
+                name: "Sala B".to_owned(),
+            }
+        );
+
+        // Current channel empty, another channel still occupied: schedule channel switch (NEVER disconnect).
+        let current_empty_other_busy = QuerySnapshot {
+            channels: channels.clone(),
+            users: vec![
+                QueryUser {
+                    uid: "u2".to_owned(),
+                    channel_id: "2".to_owned(),
+                },
+                QueryUser {
+                    uid: "bot".to_owned(),
+                    channel_id: "1".to_owned(),
+                },
+            ],
+        };
+        assert_eq!(
+            evaluate_connected_policy(&current_empty_other_busy, &cfg, "1", Some("bot"), Some("1")),
+            ConnectedDecision::ScheduleChannelSwitch {
+                next_target: "Sala B".to_owned(),
+            }
+        );
+
+        // Entire server empty (0 users in all channels): only now schedule 5-min disconnect.
+        let server_empty = QuerySnapshot {
+            channels,
+            users: vec![QueryUser {
+                uid: "bot".to_owned(),
+                channel_id: "1".to_owned(),
+            }],
+        };
+        assert_eq!(
+            evaluate_connected_policy(&server_empty, &cfg, "1", Some("bot"), None),
+            ConnectedDecision::ScheduleServerEmptyDisconnect
+        );
     }
 }

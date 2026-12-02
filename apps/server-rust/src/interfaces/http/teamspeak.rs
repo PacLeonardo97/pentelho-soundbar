@@ -115,6 +115,7 @@ pub async fn bot_join(
         return Err(AppError::bad_request("channelId deve ser numérico"));
     }
     let status = state.teamspeak.join_channel(&body.channel_id).await?;
+    state.auto_channel.manual_join_channel(&body.channel_id);
     state.broadcast("bot.channel.changed", json!(status));
     broadcast_auto_channel_status(&state);
     Ok(Json(status))

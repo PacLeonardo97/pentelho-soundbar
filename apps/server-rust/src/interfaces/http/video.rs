@@ -16,7 +16,7 @@ use crate::app::AppState;
 use crate::config::env::NodeEnv;
 use crate::domain::audio::playback::RepeatMode;
 use crate::domain::torrent::engine::{TorrentFileEntry, TorrentResolutionResponse};
-use crate::domain::video::player::VideoPlaybackStatus;
+use crate::domain::video::player::{VideoPlaybackStatus, VideoPlayerState};
 use crate::infrastructure::music_provider::{
     resolve_youtube_video_with_ytdlp, search_youtube_videos_with_ytdlp,
 };
@@ -271,6 +271,29 @@ pub async fn enqueue_video(
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<OkResponse>> {
     let item = resolve_video_item(&state, &body).await?;
+    let current_state = state.video_player.status().state;
+    let is_idle = matches!(
+        current_state,
+        VideoPlayerState::Idle | VideoPlayerState::Stopped | VideoPlayerState::Error
+    );
+
+    if is_idle {
+        let state_bg = state.clone();
+        let item_bg = item;
+        tokio::spawn(async move {
+            if let Err(err) = state_bg
+                .video_player
+                .start_broadcast(&state_bg, item_bg)
+                .await
+            {
+                tracing::warn!(error = %err, "auto-start queued video/torrent failed");
+                state_bg.broadcast("video:error", json!({ "error": err.to_string() }));
+            }
+        });
+        state.broadcast("video:queue", json!({}));
+        return Ok(Json(OkResponse { ok: true }));
+    }
+
     let repo = MediaQueueRepository::new(state.db.clone());
     repo.add(
         &MediaQueueRecord {
@@ -386,8 +409,20 @@ pub async fn resume_video(State(state): State<AppState>) -> AppResult<Json<Video
 }
 
 #[utoipa::path(post, path = "/api/videos/player/next", responses((status = 200, body = VideoPlaybackStatus)))]
-pub async fn next_video(State(state): State<AppState>) -> Json<VideoPlaybackStatus> {
-    Json(state.video_player.stop())
+pub async fn next_video(State(state): State<AppState>) -> AppResult<Json<VideoPlaybackStatus>> {
+    let _ = state.video_player.stop_broadcast(&state).await;
+    let repo = MediaQueueRepository::new(state.db.clone());
+    if let Some(next_record) = repo.take_next_video()?
+        && let Ok(next_item) = serde_json::from_value::<VideoItem>(next_record.payload)
+    {
+        state.broadcast("video:queue", json!({}));
+        let status = state
+            .video_player
+            .start_broadcast(&state, next_item)
+            .await?;
+        return Ok(Json(status));
+    }
+    Ok(Json(state.video_player.status()))
 }
 
 #[utoipa::path(post, path = "/api/videos/player/previous", responses((status = 200, body = VideoPlaybackStatus)))]
