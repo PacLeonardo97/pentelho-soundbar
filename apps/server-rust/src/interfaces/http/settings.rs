@@ -203,10 +203,13 @@ pub async fn patch_auto_channel_settings(
     let bot = state.teamspeak.status();
     state.auto_channel.apply_settings(&updated, bot.connected);
     let own_uid = state.teamspeak.own_uid();
-    let snapshot =
-        state
-            .auto_channel
-            .status(&updated, bot.connected, bot.channel_id, own_uid.as_deref());
+    let snapshot = state.auto_channel.status_with_client_id(
+        &updated,
+        bot.connected,
+        bot.channel_id,
+        own_uid.as_deref(),
+        state.teamspeak.client_id(),
+    );
     if let Ok(val) = serde_json::to_value(&snapshot) {
         state.broadcast("auto_channel.status", val);
     }
@@ -224,9 +227,11 @@ pub async fn get_auto_channel_status(
     let cfg = state.settings.auto_channel();
     let bot = state.teamspeak.status();
     let own_uid = state.teamspeak.own_uid();
-    Json(
-        state
-            .auto_channel
-            .status(&cfg, bot.connected, bot.channel_id, own_uid.as_deref()),
-    )
+    Json(state.auto_channel.status_with_client_id(
+        &cfg,
+        bot.connected,
+        bot.channel_id,
+        own_uid.as_deref(),
+        state.teamspeak.client_id(),
+    ))
 }

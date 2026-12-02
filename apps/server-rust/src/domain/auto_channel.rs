@@ -399,6 +399,31 @@ pub fn evaluate_connected_policy(
     )
 }
 
+fn is_channel_ignored(ch: &QueryChannel, ignored_channels: &[String]) -> bool {
+    let ch_id = ch.id.trim();
+    let ch_name_lower = ch.name.trim().to_lowercase();
+    ignored_channels.iter().any(|raw| {
+        let ig = raw.trim();
+        !ig.is_empty() && (ig == ch_id || ig.to_lowercase() == ch_name_lower)
+    })
+}
+
+fn is_channel_id_ignored(
+    snapshot: &QuerySnapshot,
+    cfg: &AutoChannelSettings,
+    channel_id: &str,
+) -> bool {
+    let cid = channel_id.trim();
+    if cfg.ignored_channels.iter().any(|ig| ig.trim() == cid) {
+        return true;
+    }
+    snapshot
+        .channels
+        .iter()
+        .find(|ch| ch.id == cid)
+        .is_some_and(|ch| is_channel_ignored(ch, &cfg.ignored_channels))
+}
+
 pub fn evaluate_connected_policy_with_client_id(
     snapshot: &QuerySnapshot,
     cfg: &AutoChannelSettings,
@@ -410,34 +435,37 @@ pub fn evaluate_connected_policy_with_client_id(
     let count_here = count_in_channel(snapshot, cfg, current_channel_id, own_uid, bot_client_id);
     let server_users = count_server_users(snapshot, cfg, own_uid, bot_client_id);
     let targets = ranked_targets_with_client_id(snapshot, cfg, own_uid, bot_client_id);
+    let current_ignored = is_channel_id_ignored(snapshot, cfg, current_channel_id);
 
     if count_here > 0 {
         if pinned_channel_id == Some(current_channel_id) {
             return ConnectedDecision::StayConnected;
         }
-        if cfg.selection_strategy == SelectionStrategy::MostUsers
-            && let Some((best_ch, best_count)) =
-                targets.iter().find(|(ch, _)| ch.id != current_channel_id)
-            && *best_count > count_here
-        {
-            return ConnectedDecision::MoveToMorePopulated {
-                id: best_ch.id.clone(),
-                name: best_ch.name.clone(),
-            };
+        if !current_ignored {
+            if cfg.selection_strategy == SelectionStrategy::MostUsers
+                && let Some((best_ch, best_count)) =
+                    targets.iter().find(|(ch, _)| ch.id != current_channel_id)
+                && *best_count > count_here
+            {
+                return ConnectedDecision::MoveToMorePopulated {
+                    id: best_ch.id.clone(),
+                    name: best_ch.name.clone(),
+                };
+            }
+            return ConnectedDecision::StayConnected;
         }
-        return ConnectedDecision::StayConnected;
     }
 
-    if server_users > 0
-        && let Some((next_ch, _)) = targets.iter().find(|(ch, _)| ch.id != current_channel_id)
-    {
+    if let Some((next_ch, _)) = targets.iter().find(|(ch, _)| ch.id != current_channel_id) {
         return ConnectedDecision::MoveToMorePopulated {
             id: next_ch.id.clone(),
             name: next_ch.name.clone(),
         };
     }
 
-    if server_users == 0 {
+    // No eligible (non-ignored) channel has users anywhere on the server
+    // (either server_users == 0 or all remaining users are in ignored channels such as AFK).
+    if server_users == 0 || targets.is_empty() {
         return ConnectedDecision::ScheduleServerEmptyDisconnect;
     }
 
@@ -475,11 +503,7 @@ pub fn ranked_targets_with_client_id(
     let mut list: Vec<(QueryChannel, usize)> = snapshot
         .channels
         .iter()
-        .filter(|ch| {
-            !cfg.ignored_channels
-                .iter()
-                .any(|ig| ig == &ch.id || ig.eq_ignore_ascii_case(&ch.name))
-        })
+        .filter(|ch| !is_channel_ignored(ch, &cfg.ignored_channels))
         .map(|ch| {
             (
                 ch.clone(),
@@ -762,18 +786,18 @@ async fn run_tick(state: &AppState) {
                         guard.pinned_channel_id = None;
                     }
                     guard.next_target = None;
+                    guard.channel_change_at = None;
                     if guard.idle_deadline.is_none() {
                         guard.state = AutoChannelState::WaitingIdleTimeout;
                         let secs = u64::from(cfg.idle_timeout_seconds);
                         guard.idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
                         let iso = deadline_iso(secs);
-                        guard.channel_change_at = Some(iso.clone());
                         if cfg.disconnect_when_empty {
                             guard.disconnect_at = Some(iso);
                         }
                         emit_kind = Some((
                             "auto_channel.idle_started",
-                            "Nenhum usuário em nenhum canal",
+                            "Nenhum canal elegível com usuários",
                         ));
                     } else if cfg.disconnect_when_empty && guard.disconnect_at.is_none() {
                         let secs = u64::from(cfg.idle_timeout_seconds);
@@ -1079,7 +1103,9 @@ async fn handle_idle_expired(state: &AppState, generation: u64) {
     let own_uid = state.teamspeak.own_uid();
     let bot_client_id = state.teamspeak.client_id();
     let from = resolve_bot_channel_id(&snapshot, bot.channel_id, own_uid.as_deref(), bot_client_id);
-    if count_in_channel(&snapshot, &cfg, &from, own_uid.as_deref(), bot_client_id) > 0 {
+    if !is_channel_id_ignored(&snapshot, &cfg, &from)
+        && count_in_channel(&snapshot, &cfg, &from, own_uid.as_deref(), bot_client_id) > 0
+    {
         return;
     }
     emit_auto_event(
@@ -1137,8 +1163,7 @@ async fn handle_idle_expired(state: &AppState, generation: u64) {
         }
     }
 
-    let server_users = count_server_users(&snapshot, &cfg, own_uid.as_deref(), bot_client_id);
-    if server_users == 0 && targets.is_empty() && cfg.disconnect_when_empty {
+    if targets.is_empty() && cfg.disconnect_when_empty {
         {
             let mut guard = state
                 .auto_channel
@@ -1349,6 +1374,81 @@ mod tests {
                 id: "2".to_owned(),
                 name: "Sala B".to_owned(),
             }
+        );
+
+        // Bot (clid=42) alone in Sala A while the only real user is in an ignored AFK channel:
+        // no eligible channel exists, so disconnect timer must be scheduled.
+        let only_afk_user = QuerySnapshot {
+            channels: vec![
+                QueryChannel {
+                    id: "1".to_owned(),
+                    name: "Sala A".to_owned(),
+                },
+                QueryChannel {
+                    id: "9".to_owned(),
+                    name: "AFK".to_owned(),
+                },
+            ],
+            users: vec![user(42, "ts6-sha256-uid", "1"), user(7, "real-user", "9")],
+        };
+        let cfg_with_afk = AutoChannelSettings {
+            ignored_channels: vec!["AFK".to_owned()],
+            ..AutoChannelSettings::default()
+        };
+        assert_eq!(
+            evaluate_connected_policy_with_client_id(
+                &only_afk_user,
+                &cfg_with_afk,
+                "1",
+                None,
+                42,
+                None
+            ),
+            ConnectedDecision::ScheduleServerEmptyDisconnect
+        );
+
+        // Unicode / accented ignored channel name (e.g. "Reunião" vs "reunião"):
+        // bot must NOT follow the user into it, and if already inside it (unpinned), must disconnect.
+        let accented_ignored = QuerySnapshot {
+            channels: vec![
+                QueryChannel {
+                    id: "1".to_owned(),
+                    name: "Sala A".to_owned(),
+                },
+                QueryChannel {
+                    id: "10".to_owned(),
+                    name: "Reunião Privada".to_owned(),
+                },
+            ],
+            users: vec![user(42, "ts6-sha256-uid", "1"), user(7, "real-user", "10")],
+        };
+        let cfg_accented = AutoChannelSettings {
+            ignored_channels: vec!["reunião privada".to_owned()],
+            ..AutoChannelSettings::default()
+        };
+        assert_eq!(
+            evaluate_connected_policy_with_client_id(
+                &accented_ignored,
+                &cfg_accented,
+                "1",
+                None,
+                42,
+                None
+            ),
+            ConnectedDecision::ScheduleServerEmptyDisconnect
+        );
+        // Even if bot is currently inside the ignored channel with the user (not manually pinned),
+        // it must not stay there — it schedules disconnect when no eligible channel exists.
+        assert_eq!(
+            evaluate_connected_policy_with_client_id(
+                &accented_ignored,
+                &cfg_accented,
+                "10",
+                None,
+                42,
+                None
+            ),
+            ConnectedDecision::ScheduleServerEmptyDisconnect
         );
     }
 }
