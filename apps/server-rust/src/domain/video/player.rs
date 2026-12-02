@@ -500,7 +500,7 @@ impl VideoPlayerService {
 }
 
 enum BroadcastMediaSource {
-    LocalFile(String),
+    LocalFile { path: String, codec: Option<String> },
     YouTubeUrl(String),
     TorrentStream(TorrentHttpStream),
 }
@@ -517,9 +517,18 @@ async fn resolve_broadcast_media(
                 .ok_or_else(|| AppError::not_found("Vídeo local não encontrado"))?;
             let path = state.env.storage.videos_dir.join(&stored.stored_filename);
             assert_scoped_path(&state.env.storage.videos_dir, &path)?;
-            Ok(BroadcastMediaSource::LocalFile(
-                path.to_string_lossy().into_owned(),
-            ))
+            let codec = if state.capabilities.supports("software.ffprobe.version") {
+                crate::infrastructure::video_probe::probe_video(&path)
+                    .await
+                    .ok()
+                    .and_then(|info| info.codec)
+            } else {
+                None
+            };
+            Ok(BroadcastMediaSource::LocalFile {
+                path: path.to_string_lossy().into_owned(),
+                codec,
+            })
         }
         "youtube" => {
             let url = video
@@ -546,6 +555,50 @@ async fn resolve_broadcast_media(
     }
 }
 
+fn collect_ffmpeg_stderr(mut pipe: tokio::process::ChildStderr) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut output = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        while let Ok(count) = pipe.read(&mut buffer).await {
+            if count == 0 {
+                break;
+            }
+            let remaining = 16_384_usize.saturating_sub(output.len());
+            output.extend_from_slice(&buffer[..count.min(remaining)]);
+        }
+        String::from_utf8_lossy(&output).into_owned()
+    })
+}
+
+fn select_hardware_decoder(
+    capabilities: &crate::infrastructure::hardware::capabilities::HardwareCapabilities,
+    failed: &std::collections::HashSet<String>,
+    codec: &str,
+) -> Option<(&'static str, &'static str)> {
+    [
+        ("videotoolbox", "videotoolbox_vld"),
+        ("qsv", "qsv"),
+        ("vaapi", "vaapi"),
+        ("cuda", "cuda"),
+    ]
+    .into_iter()
+    .find(|(accelerator, _)| {
+        capabilities.supports(&format!("media.decoding.{codec}.{accelerator}"))
+            && !failed.contains(&format!("decoder.{accelerator}"))
+    })
+}
+
+fn can_use_vp8_hardware(
+    capabilities: &crate::infrastructure::hardware::capabilities::HardwareCapabilities,
+    failed: &std::collections::HashSet<String>,
+    replayable: bool,
+) -> bool {
+    replayable
+        && capabilities.supports("media.encoding.vp8_v4l2m2m")
+        && !failed.contains("vp8_v4l2m2m")
+}
+
 #[allow(clippy::too_many_lines)]
 async fn spawn_ffmpeg_rtp_pipeline(
     state: AppState,
@@ -563,10 +616,10 @@ async fn spawn_ffmpeg_rtp_pipeline(
     let vol_gain = f64::from(volume_percent) / 100.0;
     let maxrate = (VIDEO_DEFAULT_BITRATE_KBPS * 5) / 4;
 
-    let (use_pipe, ffmpeg_input, mut ytdlp_child, torrent_stop) = match media {
-        BroadcastMediaSource::LocalFile(path) => (false, path, None, None),
+    let (use_pipe, ffmpeg_input, mut ytdlp_child, torrent_stop, input_codec) = match media {
+        BroadcastMediaSource::LocalFile { path, codec } => (false, path, None, None, codec),
         BroadcastMediaSource::TorrentStream(stream) => {
-            (false, stream.url, None, Some(stream.stop_flag))
+            (false, stream.url, None, Some(stream.stop_flag), None)
         }
         BroadcastMediaSource::YouTubeUrl(url) => {
             let yt = Command::new("yt-dlp")
@@ -588,10 +641,29 @@ async fn spawn_ffmpeg_rtp_pipeline(
                 .map_err(|err| {
                     AppError::service_unavailable(format!("Falha ao iniciar yt-dlp vídeo: {err}"))
                 })?;
-            (true, "pipe:0".to_owned(), Some(yt), None)
+            (true, "pipe:0".to_owned(), Some(yt), None, None)
         }
     };
 
+    // Piped sources cannot be replayed safely; retain the software pipeline there.
+    let mut hardware_encoder = can_use_vp8_hardware(
+        &state.capabilities,
+        &state
+            .failed_accelerators
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        !use_pipe,
+    );
+    let mut hardware_decoder = input_codec.as_deref().and_then(|codec| {
+        select_hardware_decoder(
+            &state.capabilities,
+            &state
+                .failed_accelerators
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            codec,
+        )
+    });
     let mut args: Vec<String> = vec![
         "-hide_banner".to_owned(),
         "-loglevel".to_owned(),
@@ -612,13 +684,13 @@ async fn spawn_ffmpeg_rtp_pipeline(
             "scale={VIDEO_DEFAULT_WIDTH}:{VIDEO_DEFAULT_HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2,fps={VIDEO_DEFAULT_FPS}"
         ),
         "-c:v".to_owned(),
-        "libvpx".to_owned(),
+        if hardware_encoder { "vp8_v4l2m2m" } else { "libvpx" }.to_owned(),
         "-deadline".to_owned(),
         "realtime".to_owned(),
         "-cpu-used".to_owned(),
         "8".to_owned(),
         "-threads".to_owned(),
-        "2".to_owned(),
+        state.capabilities.get::<usize>("cpu.available_threads")?.unwrap_or(2).clamp(1, 2).to_string(),
         "-lag-in-frames".to_owned(),
         "0".to_owned(),
         "-auto-alt-ref".to_owned(),
@@ -664,6 +736,39 @@ async fn spawn_ffmpeg_rtp_pipeline(
         format!("rtp://127.0.0.1:{audio_port}?pkt_size=1200"),
     ]);
 
+    let mut software_args = args.clone();
+    if let Some(index) = software_args.iter().position(|arg| arg == "vp8_v4l2m2m") {
+        "libvpx".clone_into(&mut software_args[index]);
+    }
+    if hardware_encoder {
+        for option in [
+            "-deadline",
+            "-cpu-used",
+            "-lag-in-frames",
+            "-auto-alt-ref",
+            "-error-resilient",
+        ] {
+            if let Some(index) = args.iter().position(|arg| arg == option) {
+                args.drain(index..=index + 1);
+            }
+        }
+    }
+    if let Some((accelerator, format)) = hardware_decoder {
+        if let Some(index) = args.iter().position(|arg| arg == "-i") {
+            args.splice(
+                index..index,
+                [
+                    "-hwaccel".into(),
+                    accelerator.into(),
+                    "-hwaccel_output_format".into(),
+                    format.into(),
+                ],
+            );
+        }
+        if let Some(index) = args.iter().position(|arg| arg == "-vf") {
+            args[index + 1] = format!("hwdownload,format=nv12,{}", args[index + 1]);
+        }
+    }
     let mut child = Command::new("ffmpeg")
         .args(&args)
         .stdin(if use_pipe {
@@ -687,7 +792,7 @@ async fn spawn_ffmpeg_rtp_pipeline(
         });
     }
 
-    let mut ff_stderr = child.stderr.take();
+    let mut ff_stderr = child.stderr.take().map(collect_ffmpeg_stderr);
 
     // Forward video RTP packets to WebRTC publisher.
     let v_pub = Arc::clone(&publisher);
@@ -740,6 +845,49 @@ async fn spawn_ffmpeg_rtp_pipeline(
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    if !status.success() && (hardware_encoder || hardware_decoder.is_some()) {
+                        if let Some((accelerator, _)) = hardware_decoder.take() {
+                            state
+                                .failed_accelerators
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(format!("decoder.{accelerator}"));
+                        }
+                        if hardware_encoder {
+                            state
+                                .failed_accelerators
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert("vp8_v4l2m2m".into());
+                        }
+                        hardware_encoder = false;
+                        let reason = match ff_stderr.take() {
+                            Some(task) => task.await.unwrap_or_default(),
+                            None => String::new(),
+                        };
+                        tracing::warn!(
+                            ?status,
+                            reason,
+                            "Hardware media pipeline failed; retrying VP8 in software and disabling accelerators for this session"
+                        );
+                        match Command::new("ffmpeg")
+                            .args(&software_args)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::piped())
+                            .kill_on_drop(true)
+                            .spawn()
+                        {
+                            Ok(replacement) => {
+                                child = replacement;
+                                ff_stderr = child.stderr.take().map(collect_ffmpeg_stderr);
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "Software fallback could not start");
+                            }
+                        }
+                    }
                     stop_flag.store(true, Ordering::SeqCst);
                     if let Some(ref t_stop) = torrent_stop {
                         t_stop.store(true, Ordering::SeqCst);
@@ -751,11 +899,10 @@ async fn spawn_ffmpeg_rtp_pipeline(
                     if status.success() {
                         finish_video_history(&state, &history_id, "completed", None);
                     } else {
-                        let mut err_buf = String::new();
-                        if let Some(ref mut stderr) = ff_stderr {
-                            use tokio::io::AsyncReadExt;
-                            let _ = stderr.read_to_string(&mut err_buf).await;
-                        }
+                        let err_buf = match ff_stderr.take() {
+                            Some(task) => task.await.unwrap_or_default(),
+                            None => String::new(),
+                        };
                         let detail = err_buf.trim();
                         tracing::warn!(?status, stderr = detail, "video ffmpeg exited with error");
                         finish_video_history(
@@ -841,4 +988,53 @@ fn finish_video_history(state: &AppState, id: &str, status: &str, error: Option<
         )?;
         Ok(())
     });
+}
+
+#[cfg(test)]
+mod capability_selection_tests {
+    use super::can_use_vp8_hardware;
+    use crate::infrastructure::hardware::capabilities::HardwareCapabilities;
+    #[test]
+    fn mandatory_vp8_never_selects_h264_acceleration() {
+        let registry = HardwareCapabilities::test_fixture(&[("media.encoding.h264_nvenc", true)]);
+        assert!(!can_use_vp8_hardware(
+            &registry,
+            &std::collections::HashSet::new(),
+            true
+        ));
+    }
+    #[test]
+    fn unavailable_failed_and_non_replayable_sources_use_software() {
+        let registry = HardwareCapabilities::test_fixture(&[("media.encoding.vp8_v4l2m2m", true)]);
+        let mut failed = std::collections::HashSet::new();
+        assert!(can_use_vp8_hardware(&registry, &failed, true));
+        assert!(!can_use_vp8_hardware(&registry, &failed, false));
+        failed.insert("vp8_v4l2m2m".into());
+        assert!(!can_use_vp8_hardware(&registry, &failed, true));
+        let unavailable =
+            HardwareCapabilities::test_fixture(&[("media.encoding.vp8_v4l2m2m", false)]);
+        assert!(!can_use_vp8_hardware(
+            &unavailable,
+            &std::collections::HashSet::new(),
+            true
+        ));
+    }
+    #[test]
+    fn hardware_decoder_matches_input_codec_and_session_failures() {
+        let registry = HardwareCapabilities::test_fixture(&[("media.decoding.h264.cuda", true)]);
+        let mut failed = std::collections::HashSet::new();
+        assert_eq!(
+            super::select_hardware_decoder(&registry, &failed, "h264"),
+            Some(("cuda", "cuda"))
+        );
+        assert_eq!(
+            super::select_hardware_decoder(&registry, &failed, "vp8"),
+            None
+        );
+        failed.insert("decoder.cuda".into());
+        assert_eq!(
+            super::select_hardware_decoder(&registry, &failed, "h264"),
+            None
+        );
+    }
 }

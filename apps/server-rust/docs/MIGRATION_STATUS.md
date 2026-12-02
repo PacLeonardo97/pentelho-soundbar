@@ -24,3 +24,7 @@ Para transparência total (sem alegar validação não executada):
 2. **Swarm BitTorrent ao vivo (UDP/uTP + HTTP Range streaming)**: O parser de magnets, `BoundedChunkStore` (512 MB LRU), persistência DHT estilo Tixati no SQLite, validação SSRF e registro oportunista estão implementados e testados; a conexão de rede P2P ao vivo (via `librqbit` com storage customizado em RAM) e teste de reprodução contínua de vídeo torrent em rede real devem ser validados na próxima etapa de integração de rede.
 3. **Execução em hardware Raspberry Pi 5 e Docker build real**: O `Dockerfile` e `docker-compose.rust.yml` foram estruturados para ARM64/AMD64, mas o `docker build` e benchmarks comparativos de CPU/RAM em Raspberry Pi 5 físico não foram executados neste ambiente.
 4. **Ferramentas opcionais (`cargo llvm-cov`, `cargo audit`, `cargo deny`)**: Não estão instaladas no `mise` local; apenas `cargo fmt`, `cargo clippy -D warnings`, `cargo test` e `cargo build --release --locked` foram executados.
+
+## Hardware Capabilities Registry
+
+Registry de capacidades adicionado ao startup Rust, com migration local 010, snapshot transacional, atualização explícita e consultas em memória. Pipeline VP8/Opus preservado, seleção de aceleração validada e fallback de sessão. Veja README para limites de plataforma e uso.

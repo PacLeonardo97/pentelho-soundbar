@@ -26,6 +26,8 @@ const WS_CHANNEL_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub failed_accelerators: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    pub capabilities: Arc<crate::infrastructure::hardware::capabilities::HardwareCapabilities>,
     pub env: Arc<Environment>,
     pub db: Database,
     pub auth: AuthService,
@@ -40,6 +42,18 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(env: Environment, db: Database) -> AppResult<Self> {
+        let capabilities = Arc::new(
+            crate::infrastructure::hardware::capabilities::HardwareCapabilities::load(&db)?
+                .unwrap_or_default(),
+        );
+        Self::with_capabilities(env, db, capabilities)
+    }
+
+    pub fn with_capabilities(
+        env: Environment,
+        db: Database,
+        capabilities: Arc<crate::infrastructure::hardware::capabilities::HardwareCapabilities>,
+    ) -> AppResult<Self> {
         env.storage.ensure_dirs()?;
         let auth = AuthService::initialize(db.clone(), &env)?;
         let settings = SettingsService::initialize(db.clone())?;
@@ -52,6 +66,8 @@ impl AppState {
         let _ = torrent.restore_dht_nodes();
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
         Ok(Self {
+            failed_accelerators: Arc::default(),
+            capabilities,
             env: Arc::new(env),
             db,
             auth,

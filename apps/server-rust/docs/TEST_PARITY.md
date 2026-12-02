@@ -36,3 +36,7 @@ Total original TypeScript tests inventoried: **110 tests** across **32 test file
 | `video-webrtc.test.ts`       |         5 | Legacy identity compatibility, Opus+VP8 WebRTC real peer, volume+seek, dynamic volume, A/V sync <= 40ms                                                           | `tests/e2e/video_webrtc.rs`               | Pending |
 | `voice-address.test.ts`      |         3 | IPv4/IPv6 voice address formatting & validation                                                                                                                   | `tests/unit/voice_address.rs`             | Pending |
 | `youtube-video.test.ts`      |         5 | URL canonicalization, SSRF rejection, cached search, DRM/live rejection, cancellation                                                                             | `tests/integration/youtube_video.rs`      | Pending |
+
+## Hardware Capabilities Registry
+
+Fixtures cobrem inicialização/cache, snapshot incompleto, falha de detecção, rollback por trigger SQLite, atualização e preservação, JSON tipado, concorrência, encoder compilado sem driver, dependências ausentes, limites cgroup, timeout e saída de processos. Testes da política de vídeo cobrem VP8 obrigatório, fontes em pipe, encoder indisponível, bloqueio após falha e correspondência do codec de entrada ao decoder. Testes existentes de RTP e SDP continuam preservados; testes live exigem serviços externos e permanecem ignorados por suas condições originais.

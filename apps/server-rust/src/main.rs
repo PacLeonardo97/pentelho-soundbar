@@ -22,8 +22,16 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let db = Database::open(&env.storage.database_file)?;
+    let refresh = std::env::args().any(|arg| arg == "--refresh-capabilities");
+    let capabilities =
+        soundbot_server::infrastructure::hardware::capabilities::HardwareCapabilities::initialize(
+            &db,
+            refresh,
+            &env.storage,
+        )
+        .await?;
     let port = env.server_port;
-    let state = AppState::new(env, db)?;
+    let state = AppState::with_capabilities(env, db, std::sync::Arc::new(capabilities))?;
 
     // Start live TeamSpeak event dispatcher (directory updates, disconnects, chat commands).
     spawn_teamspeak_event_dispatcher(state.clone());

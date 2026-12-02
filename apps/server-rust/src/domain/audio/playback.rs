@@ -557,12 +557,31 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         audio.input_source.clone()
     };
 
+    if matches!(
+        state.capabilities.status("media.encoding.libopus"),
+        Some(crate::infrastructure::hardware::capabilities::CapabilityStatus::Unavailable)
+    ) {
+        if let Some(ref mut yt) = ytdlp_child {
+            let _ = yt.kill().await;
+            let _ = yt.wait().await;
+        }
+        return Err(AppError::service_unavailable(
+            "Encoder Opus indisponível no snapshot de capacidades; atualize as capacidades após corrigir o FFmpeg",
+        ));
+    }
     let args: Vec<String> = vec![
         "-hide_banner".to_owned(),
         "-loglevel".to_owned(),
         "error".to_owned(),
         "-i".to_owned(),
         ffmpeg_input,
+        "-threads".to_owned(),
+        state
+            .capabilities
+            .get::<usize>("cpu.available_threads")?
+            .unwrap_or(2)
+            .clamp(1, 2)
+            .to_string(),
         "-vn".to_owned(),
         "-ar".to_owned(),
         "48000".to_owned(),
