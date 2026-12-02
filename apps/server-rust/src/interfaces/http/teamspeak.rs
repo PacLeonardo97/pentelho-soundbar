@@ -54,17 +54,22 @@ pub async fn bot_status(State(state): State<AppState>) -> Json<BotStatusResponse
 )]
 pub async fn bot_connect(State(state): State<AppState>) -> AppResult<Json<BotStatus>> {
     let conn = state.settings.connection();
+    let app_cfg = state.settings.application();
     let host = conn
         .host
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| state.env.ts_host.clone());
     let port = conn.port.unwrap_or(state.env.ts_port);
 
-    let status = state.teamspeak.connect(&state.env, &host, port).await?;
+    let status = state
+        .teamspeak
+        .connect(&state.env, &host, port, &app_cfg.bot_name, &app_cfg.channel)
+        .await?;
     state.auto_channel.manual_connect();
     if let Ok(val) = serde_json::to_value(&status) {
         state.broadcast("bot.connected", val);
     }
+    broadcast_auto_channel_status(&state);
     Ok(Json(status))
 }
 
@@ -75,10 +80,11 @@ pub async fn bot_connect(State(state): State<AppState>) -> AppResult<Json<BotSta
 )]
 pub async fn bot_disconnect(State(state): State<AppState>) -> Json<BotStatus> {
     state.auto_channel.manual_disconnect();
-    let status = state.teamspeak.disconnect();
+    let status = state.teamspeak.disconnect().await;
     if let Ok(val) = serde_json::to_value(&status) {
         state.broadcast("bot.disconnected", val);
     }
+    broadcast_auto_channel_status(&state);
     Json(status)
 }
 
@@ -88,7 +94,7 @@ pub async fn bot_disconnect(State(state): State<AppState>) -> Json<BotStatus> {
     responses((status = 200, body = BotStatus))
 )]
 pub async fn bot_reconnect(State(state): State<AppState>) -> AppResult<Json<BotStatus>> {
-    let _ = state.teamspeak.disconnect();
+    let _ = state.teamspeak.disconnect().await;
     bot_connect(State(state)).await
 }
 
@@ -108,8 +114,9 @@ pub async fn bot_join(
     if body.channel_id.is_empty() || !body.channel_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(AppError::bad_request("channelId deve ser numérico"));
     }
-    let status = state.teamspeak.join_channel(&body.channel_id)?;
+    let status = state.teamspeak.join_channel(&body.channel_id).await?;
     state.broadcast("bot.channel.changed", json!(status));
+    broadcast_auto_channel_status(&state);
     Ok(Json(status))
 }
 
@@ -129,8 +136,9 @@ pub async fn bot_leave(State(state): State<AppState>) -> AppResult<Json<BotStatu
         .into_iter()
         .find(|ch| ch.name == default_channel)
         .ok_or_else(|| AppError::conflict("Canal padrão indisponível"))?;
-    let status = state.teamspeak.join_channel(&home.id)?;
+    let status = state.teamspeak.join_channel(&home.id).await?;
     state.broadcast("bot.channel.changed", json!(status));
+    broadcast_auto_channel_status(&state);
     Ok(Json(status))
 }
 
@@ -150,4 +158,17 @@ pub async fn list_channels(State(state): State<AppState>) -> Json<Vec<TsChannel>
 )]
 pub async fn list_users(State(state): State<AppState>) -> Json<Vec<TsUser>> {
     Json(state.teamspeak.users())
+}
+
+fn broadcast_auto_channel_status(state: &AppState) {
+    let cfg = state.settings.auto_channel();
+    let bot = state.teamspeak.status();
+    let own_uid = state.teamspeak.own_uid();
+    let snapshot =
+        state
+            .auto_channel
+            .status(&cfg, bot.connected, bot.channel_id, own_uid.as_deref());
+    if let Ok(val) = serde_json::to_value(&snapshot) {
+        state.broadcast("auto_channel.status", val);
+    }
 }

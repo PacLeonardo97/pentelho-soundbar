@@ -46,17 +46,6 @@ pub struct SettingsPatchRequest {
     pub max_duration_seconds: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoChannelStatus {
-    pub enabled: bool,
-    pub running: bool,
-    pub state: String,
-    pub target_channel_id: Option<String>,
-    pub target_channel_name: Option<String>,
-    pub active_users: usize,
-}
-
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/settings", get(get_settings).patch(patch_settings))
@@ -211,7 +200,16 @@ pub async fn patch_auto_channel_settings(
     Json(input): Json<AutoChannelSettings>,
 ) -> AppResult<Json<AutoChannelSettings>> {
     let updated = state.settings.update_auto_channel(input)?;
-    state.auto_channel.apply_settings(&updated);
+    let bot = state.teamspeak.status();
+    state.auto_channel.apply_settings(&updated, bot.connected);
+    let own_uid = state.teamspeak.own_uid();
+    let snapshot =
+        state
+            .auto_channel
+            .status(&updated, bot.connected, bot.channel_id, own_uid.as_deref());
+    if let Ok(val) = serde_json::to_value(&snapshot) {
+        state.broadcast("auto_channel.status", val);
+    }
     Ok(Json(updated))
 }
 
@@ -224,5 +222,11 @@ pub async fn get_auto_channel_status(
     State(state): State<AppState>,
 ) -> Json<crate::domain::auto_channel::AutoChannelStatusSnapshot> {
     let cfg = state.settings.auto_channel();
-    Json(state.auto_channel.status(&cfg))
+    let bot = state.teamspeak.status();
+    let own_uid = state.teamspeak.own_uid();
+    Json(
+        state
+            .auto_channel
+            .status(&cfg, bot.connected, bot.channel_id, own_uid.as_deref()),
+    )
 }

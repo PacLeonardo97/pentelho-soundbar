@@ -1,9 +1,16 @@
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde_json::json;
+use tokio::sync::Notify;
 use utoipa::ToSchema;
 
+use crate::app::AppState;
 use crate::config::settings::{AutoChannelSettings, SelectionStrategy};
+use crate::infrastructure::teamspeak::query::{QueryConfig, fetch_server_query_snapshot};
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -38,31 +45,43 @@ pub struct QuerySnapshot {
     pub channels: Vec<QueryChannel>,
 }
 
+/// Exact parity with `AutoChannelManager.status()` in `apps/server/src/auto-channel.ts`.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoChannelStatusSnapshot {
     pub enabled: bool,
-    pub running: bool,
     pub state: AutoChannelState,
-    pub target_channel_id: Option<String>,
-    pub target_channel_name: Option<String>,
-    pub active_users: usize,
-    pub last_error: Option<String>,
+    pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
+    pub channel_users: usize,
+    pub server_users: usize,
+    pub channel_change_at: Option<String>,
+    pub disconnect_at: Option<String>,
+    pub reconnect_at: Option<String>,
+    pub next_target: Option<String>,
+    pub last_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 struct InnerState {
     state: AutoChannelState,
-    running: bool,
-    target_channel_id: Option<String>,
-    target_channel_name: Option<String>,
-    active_users: usize,
-    last_error: Option<String>,
+    manual: bool,
+    retry_seconds: u64,
+    generation: u64,
+    snapshot: QuerySnapshot,
+    channel_change_at: Option<String>,
+    disconnect_at: Option<String>,
+    reconnect_at: Option<String>,
+    next_target: Option<String>,
+    last_reason: Option<String>,
+    idle_deadline: Option<Instant>,
+    join_deadline: Option<Instant>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AutoChannelManager {
     inner: Arc<RwLock<InnerState>>,
+    wake: Arc<Notify>,
 }
 
 impl AutoChannelManager {
@@ -75,12 +94,19 @@ impl AutoChannelManager {
         Self {
             inner: Arc::new(RwLock::new(InnerState {
                 state,
-                running: false,
-                target_channel_id: None,
-                target_channel_name: None,
-                active_users: 0,
-                last_error: None,
+                manual: false,
+                retry_seconds: 0,
+                generation: 0,
+                snapshot: QuerySnapshot::default(),
+                channel_change_at: None,
+                disconnect_at: None,
+                reconnect_at: None,
+                next_target: None,
+                last_reason: None,
+                idle_deadline: None,
+                join_deadline: None,
             })),
+            wake: Arc::new(Notify::new()),
         }
     }
 
@@ -89,8 +115,13 @@ impl AutoChannelManager {
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.manual = false;
+        guard.retry_seconds = 0;
+        clear_timers(&mut guard);
         guard.state = AutoChannelState::Connected;
-        guard.last_error = None;
+        guard.last_reason = Some("Conexão manual".to_owned());
+        drop(guard);
+        self.wake.notify_one();
     }
 
     pub fn manual_disconnect(&self) {
@@ -98,50 +129,157 @@ impl AutoChannelManager {
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.manual = true;
+        clear_timers(&mut guard);
         guard.state = AutoChannelState::ManuallyDisconnected;
-        guard.target_channel_id = None;
-        guard.target_channel_name = None;
-        guard.active_users = 0;
+        guard.last_reason = Some("Desconexão manual".to_owned());
+        drop(guard);
+        self.wake.notify_one();
     }
 
-    pub fn apply_settings(&self, cfg: &AutoChannelSettings) {
+    pub fn apply_settings(&self, cfg: &AutoChannelSettings, bot_connected: bool) {
         let mut guard = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !cfg.enabled {
+        clear_timers(&mut guard);
+        guard.retry_seconds = 0;
+        if cfg.enabled {
+            guard.manual = false;
+            guard.state = if bot_connected {
+                AutoChannelState::Connected
+            } else {
+                AutoChannelState::WaitingForUsers
+            };
+        } else {
             guard.state = AutoChannelState::Disabled;
-        } else if guard.state == AutoChannelState::Disabled {
-            guard.state = AutoChannelState::WaitingForUsers;
         }
+        drop(guard);
+        self.wake.notify_one();
     }
 
-    pub fn status(&self, cfg: &AutoChannelSettings) -> AutoChannelStatusSnapshot {
+    pub fn status(
+        &self,
+        cfg: &AutoChannelSettings,
+        bot_connected: bool,
+        bot_channel_id: Option<String>,
+        own_uid: Option<&str>,
+    ) -> AutoChannelStatusSnapshot {
         let guard = self
             .inner
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        AutoChannelStatusSnapshot {
-            enabled: cfg.enabled,
-            running: guard.running,
-            state: guard.state,
-            target_channel_id: guard.target_channel_id.clone(),
-            target_channel_name: guard.target_channel_name.clone(),
-            active_users: guard.active_users,
-            last_error: guard.last_error.clone(),
-        }
+        build_status(&guard, cfg, bot_connected, bot_channel_id, own_uid)
+    }
+
+    /// Spawns the background polling & timer loop matching `AutoChannelManager.start()`.
+    pub fn spawn_loop(state: AppState) {
+        tokio::spawn(async move {
+            let mut last_poll = Instant::now()
+                .checked_sub(Duration::from_secs(3600))
+                .unwrap_or_else(Instant::now);
+
+            loop {
+                let cfg = state.settings.auto_channel();
+                let poll_interval =
+                    Duration::from_secs(u64::from(cfg.poll_interval_seconds.max(1)));
+
+                if last_poll.elapsed() >= poll_interval {
+                    run_tick(&state).await;
+                    last_poll = Instant::now();
+                }
+
+                check_deadlines(&state).await;
+
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    () = state.auto_channel.wake.notified() => {
+                        last_poll = Instant::now()
+                            .checked_sub(Duration::from_secs(3600))
+                            .unwrap_or_else(Instant::now);
+                    }
+                }
+            }
+        });
     }
 }
 
-/// Pure channel selection algorithm matching `auto-channel.ts`:
-/// filters ignored UIDs and ignored channels, then picks either the channel
-/// with the most active users or the first available channel.
-pub fn select_target_channel(
+fn clear_timers(guard: &mut InnerState) {
+    guard.generation = guard.generation.wrapping_add(1);
+    guard.idle_deadline = None;
+    guard.join_deadline = None;
+    guard.channel_change_at = None;
+    guard.disconnect_at = None;
+    guard.reconnect_at = None;
+    guard.next_target = None;
+}
+
+fn build_status(
+    guard: &InnerState,
+    cfg: &AutoChannelSettings,
+    bot_connected: bool,
+    bot_channel_id: Option<String>,
+    own_uid: Option<&str>,
+) -> AutoChannelStatusSnapshot {
+    let channel_id = if bot_connected { bot_channel_id } else { None };
+    let channel_name = channel_id.as_deref().and_then(|cid| {
+        guard
+            .snapshot
+            .channels
+            .iter()
+            .find(|c| c.id == cid)
+            .map(|c| c.name.clone())
+    });
+    let channel_users = channel_id.as_deref().map_or(0, |cid| {
+        count_in_channel(&guard.snapshot, cfg, cid, own_uid)
+    });
+    let server_users = guard
+        .snapshot
+        .users
+        .iter()
+        .filter(|u| {
+            Some(u.uid.as_str()) != own_uid && !cfg.ignored_uids.iter().any(|ig| ig == &u.uid)
+        })
+        .count();
+
+    AutoChannelStatusSnapshot {
+        enabled: cfg.enabled,
+        state: guard.state,
+        channel_id,
+        channel_name,
+        channel_users,
+        server_users,
+        channel_change_at: guard.channel_change_at.clone(),
+        disconnect_at: guard.disconnect_at.clone(),
+        reconnect_at: guard.reconnect_at.clone(),
+        next_target: guard.next_target.clone(),
+        last_reason: guard.last_reason.clone(),
+    }
+}
+
+fn count_in_channel(
     snapshot: &QuerySnapshot,
     cfg: &AutoChannelSettings,
-    bot_uid: Option<&str>,
-) -> Option<(QueryChannel, usize)> {
-    let mut counts: Vec<(QueryChannel, usize)> = snapshot
+    channel_id: &str,
+    own_uid: Option<&str>,
+) -> usize {
+    snapshot
+        .users
+        .iter()
+        .filter(|u| {
+            u.channel_id == channel_id
+                && Some(u.uid.as_str()) != own_uid
+                && !cfg.ignored_uids.iter().any(|ig| ig == &u.uid)
+        })
+        .count()
+}
+
+pub fn ranked_targets(
+    snapshot: &QuerySnapshot,
+    cfg: &AutoChannelSettings,
+    own_uid: Option<&str>,
+) -> Vec<(QueryChannel, usize)> {
+    let mut list: Vec<(QueryChannel, usize)> = snapshot
         .channels
         .iter()
         .filter(|ch| {
@@ -149,32 +287,610 @@ pub fn select_target_channel(
                 .iter()
                 .any(|ig| ig == &ch.id || ig.eq_ignore_ascii_case(&ch.name))
         })
-        .map(|ch| {
-            let count = snapshot
-                .users
-                .iter()
-                .filter(|u| {
-                    u.channel_id == ch.id
-                        && Some(u.uid.as_str()) != bot_uid
-                        && !cfg.ignored_uids.iter().any(|ig| ig == &u.uid)
-                })
-                .count();
-            (ch.clone(), count)
-        })
+        .map(|ch| (ch.clone(), count_in_channel(snapshot, cfg, &ch.id, own_uid)))
         .filter(|(_, count)| *count > 0)
         .collect();
 
-    if counts.is_empty() {
-        return None;
-    }
-
     match cfg.selection_strategy {
         SelectionStrategy::MostUsers => {
-            counts.sort_by_key(|a| std::cmp::Reverse(a.1));
-            counts.into_iter().next()
+            list.sort_by(|(ca, na), (cb, nb)| {
+                nb.cmp(na).then_with(|| numeric_id_cmp(&ca.id, &cb.id))
+            });
         }
-        SelectionStrategy::FirstAvailable => counts.into_iter().next(),
+        SelectionStrategy::FirstAvailable => {
+            list.sort_by(|(ca, _), (cb, _)| numeric_id_cmp(&ca.id, &cb.id));
+        }
     }
+    list
+}
+
+fn numeric_id_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(na), Ok(nb)) => na.cmp(&nb),
+        _ => a.cmp(b),
+    }
+}
+
+/// Pure channel selection helper returning the top target channel.
+pub fn select_target_channel(
+    snapshot: &QuerySnapshot,
+    cfg: &AutoChannelSettings,
+    bot_uid: Option<&str>,
+) -> Option<(QueryChannel, usize)> {
+    ranked_targets(snapshot, cfg, bot_uid).into_iter().next()
+}
+
+async fn fetch_snapshot(state: &AppState) -> Result<QuerySnapshot, String> {
+    match QueryConfig::from_env(&state.env) {
+        Ok(cfg) => fetch_server_query_snapshot(&cfg)
+            .await
+            .map_err(|e| e.to_string()),
+        Err(err) => {
+            // If ServerQuery is not configured, fall back to live UDP directory when connected.
+            if state.teamspeak.status().connected {
+                let channels = state
+                    .teamspeak
+                    .channels()
+                    .into_iter()
+                    .map(|c| QueryChannel {
+                        id: c.id,
+                        name: c.name,
+                    })
+                    .collect();
+                let users = state
+                    .teamspeak
+                    .users()
+                    .into_iter()
+                    .map(|u| QueryUser {
+                        uid: u.uid,
+                        channel_id: u.channel_id,
+                    })
+                    .collect();
+                Ok(QuerySnapshot { users, channels })
+            } else {
+                Err(err.to_string())
+            }
+        }
+    }
+}
+
+fn emit_auto_event(
+    state: &AppState,
+    event_type: &str,
+    reason: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) {
+    let cfg = state.settings.auto_channel();
+    let bot = state.teamspeak.status();
+    let own_uid = state.teamspeak.own_uid();
+    let status = {
+        let mut guard = state
+            .auto_channel
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.last_reason = Some(reason.to_owned());
+        build_status(
+            &guard,
+            &cfg,
+            bot.connected,
+            bot.channel_id,
+            own_uid.as_deref(),
+        )
+    };
+    state.broadcast(
+        event_type,
+        json!({
+            "reason": reason,
+            "from": from,
+            "to": to,
+            "users": status.server_users,
+        }),
+    );
+    if let Ok(val) = serde_json::to_value(&status) {
+        state.broadcast("auto_channel.status", val);
+    }
+}
+
+fn broadcast_status_only(state: &AppState) {
+    let cfg = state.settings.auto_channel();
+    let bot = state.teamspeak.status();
+    let own_uid = state.teamspeak.own_uid();
+    let status = state
+        .auto_channel
+        .status(&cfg, bot.connected, bot.channel_id, own_uid.as_deref());
+    if let Ok(val) = serde_json::to_value(&status) {
+        state.broadcast("auto_channel.status", val);
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_tick(state: &AppState) {
+    let cfg = state.settings.auto_channel();
+    let (manual, generation) = {
+        let guard = state
+            .auto_channel
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (guard.manual, guard.generation)
+    };
+    if !cfg.enabled || manual {
+        return;
+    }
+
+    let snapshot = match fetch_snapshot(state).await {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!(error = %err, "auto-channel ServerQuery poll failed");
+            {
+                let mut guard = state
+                    .auto_channel
+                    .inner
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.generation == generation {
+                    guard.state = AutoChannelState::Error;
+                }
+            }
+            emit_auto_event(state, "auto_channel.error", &err, None, None);
+            return;
+        }
+    };
+
+    let own_uid = state.teamspeak.own_uid();
+    let previous: HashMap<String, String> = {
+        let mut guard = state
+            .auto_channel
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.generation != generation || guard.manual {
+            return;
+        }
+        let prev = guard
+            .snapshot
+            .users
+            .iter()
+            .map(|u| (u.uid.clone(), u.channel_id.clone()))
+            .collect();
+        guard.snapshot = snapshot.clone();
+        prev
+    };
+
+    emit_presence_changes(state, &cfg, &previous, &snapshot, own_uid.as_deref());
+
+    let bot = state.teamspeak.status();
+    if bot.connected {
+        let current = bot.channel_id.unwrap_or_else(|| "0".to_owned());
+        let count_here = count_in_channel(&snapshot, &cfg, &current, own_uid.as_deref());
+        let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
+        let next_other = targets
+            .iter()
+            .find(|(ch, _)| ch.id != current)
+            .map(|(ch, _)| ch.name.clone());
+
+        let mut emit_kind: Option<(&str, &str)> = None;
+        {
+            let mut guard = state
+                .auto_channel
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.join_deadline = None;
+            guard.reconnect_at = None;
+            if count_here > 0 {
+                if guard.idle_deadline.take().is_some() {
+                    guard.channel_change_at = None;
+                    guard.disconnect_at = None;
+                    guard.next_target = None;
+                    emit_kind = Some(("auto_channel.idle_cancelled", "Usuário voltou ao canal"));
+                }
+                guard.state = AutoChannelState::Connected;
+            } else if guard.idle_deadline.is_none() {
+                guard.state = AutoChannelState::WaitingIdleTimeout;
+                let secs = u64::from(cfg.idle_timeout_seconds);
+                guard.idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
+                let iso = deadline_iso(secs);
+                guard.channel_change_at = Some(iso.clone());
+                if cfg.disconnect_when_empty {
+                    guard.disconnect_at = Some(iso);
+                }
+                guard.next_target = next_other;
+                emit_kind = Some(("auto_channel.idle_started", "Canal do bot vazio"));
+            } else {
+                guard.next_target = next_other;
+            }
+        }
+        if let Some((ev, reason)) = emit_kind {
+            emit_auto_event(state, ev, reason, Some(&current), None);
+        } else {
+            broadcast_status_only(state);
+        }
+    } else {
+        let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
+        let mut emit_kind: Option<(&str, &str)> = None;
+        {
+            let mut guard = state
+                .auto_channel
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.join_deadline.is_some() && targets.is_empty() {
+                guard.join_deadline = None;
+                guard.reconnect_at = None;
+                guard.next_target = None;
+                guard.state = AutoChannelState::WaitingForUsers;
+                emit_kind = Some((
+                    "auto_channel.join_cancelled",
+                    "Usuários saíram durante a espera",
+                ));
+            } else if guard.join_deadline.is_none() && !targets.is_empty() {
+                guard.state = AutoChannelState::WaitingJoinDelay;
+                let wait_secs = u64::from(cfg.join_delay_seconds).max(guard.retry_seconds);
+                guard.join_deadline = Some(Instant::now() + Duration::from_secs(wait_secs));
+                guard.reconnect_at = Some(deadline_iso(wait_secs));
+                guard.next_target = Some(targets[0].0.name.clone());
+                emit_kind = Some(("auto_channel.join_scheduled", "Usuário detectado"));
+            } else if guard.join_deadline.is_none() {
+                guard.state = AutoChannelState::WaitingForUsers;
+            }
+        }
+        if let Some((ev, reason)) = emit_kind {
+            emit_auto_event(state, ev, reason, None, None);
+        } else {
+            broadcast_status_only(state);
+        }
+    }
+}
+
+fn emit_presence_changes(
+    state: &AppState,
+    cfg: &AutoChannelSettings,
+    previous: &HashMap<String, String>,
+    current: &QuerySnapshot,
+    own_uid: Option<&str>,
+) {
+    for user in &current.users {
+        if user.uid.is_empty()
+            || Some(user.uid.as_str()) == own_uid
+            || cfg.ignored_uids.iter().any(|ig| ig == &user.uid)
+        {
+            continue;
+        }
+        match previous.get(&user.uid) {
+            None => emit_auto_event(
+                state,
+                "auto_channel.user_detected",
+                "Usuário conectado",
+                None,
+                Some(&user.channel_id),
+            ),
+            Some(old_cid) if old_cid != &user.channel_id => emit_auto_event(
+                state,
+                "auto_channel.user_moved",
+                "Usuário mudou de canal",
+                Some(old_cid),
+                Some(&user.channel_id),
+            ),
+            Some(_) => {}
+        }
+    }
+
+    for (uid, old_cid) in previous {
+        if uid.is_empty()
+            || Some(uid.as_str()) == own_uid
+            || cfg.ignored_uids.iter().any(|ig| ig == uid)
+        {
+            continue;
+        }
+        if !current.users.iter().any(|u| &u.uid == uid) {
+            emit_auto_event(
+                state,
+                "auto_channel.user_left",
+                "Usuário desconectado",
+                Some(old_cid),
+                None,
+            );
+        }
+    }
+}
+
+async fn check_deadlines(state: &AppState) {
+    let now = Instant::now();
+    let (join_due, idle_due, generation) = {
+        let mut guard = state
+            .auto_channel
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let j = guard.join_deadline.is_some_and(|d| now >= d);
+        let i = guard.idle_deadline.is_some_and(|d| now >= d);
+        if j {
+            guard.join_deadline = None;
+            guard.reconnect_at = None;
+        }
+        if i {
+            guard.idle_deadline = None;
+        }
+        (j, i, guard.generation)
+    };
+
+    if join_due {
+        handle_join_expired(state, generation).await;
+    }
+    if idle_due {
+        handle_idle_expired(state, generation).await;
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn handle_join_expired(state: &AppState, generation: u64) {
+    let cfg = state.settings.auto_channel();
+    if !cfg.enabled {
+        return;
+    }
+    let snapshot = match fetch_snapshot(state).await {
+        Ok(s) => s,
+        Err(err) => {
+            set_error_with_backoff(state, generation, &err);
+            return;
+        }
+    };
+    let own_uid = state.teamspeak.own_uid();
+    let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
+    if targets.is_empty() {
+        {
+            let mut guard = state
+                .auto_channel
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.state = AutoChannelState::WaitingForUsers;
+            guard.next_target = None;
+        }
+        emit_auto_event(
+            state,
+            "auto_channel.join_cancelled",
+            "Usuários saíram",
+            None,
+            None,
+        );
+        return;
+    }
+
+    {
+        let mut guard = state
+            .auto_channel
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.generation != generation || guard.manual {
+            return;
+        }
+        guard.snapshot = snapshot;
+        guard.state = AutoChannelState::Connecting;
+    }
+    broadcast_status_only(state);
+
+    let conn = state.settings.connection();
+    let app_cfg = state.settings.application();
+    let host = conn
+        .host
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| state.env.ts_host.clone());
+    let port = conn.port.unwrap_or(state.env.ts_port);
+
+    if let Err(err) = state
+        .teamspeak
+        .connect(&state.env, &host, port, &app_cfg.bot_name, &app_cfg.channel)
+        .await
+    {
+        let _ = state.teamspeak.disconnect().await;
+        set_error_with_backoff(state, generation, &err.to_string());
+        return;
+    }
+
+    for (target, _) in targets {
+        {
+            let mut guard = state
+                .auto_channel
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.generation != generation || guard.manual {
+                return;
+            }
+            guard.next_target = Some(target.name.clone());
+        }
+        emit_auto_event(
+            state,
+            "auto_channel.target_selected",
+            "Canal ocupado selecionado",
+            None,
+            Some(&target.id),
+        );
+
+        let current_cid = state.teamspeak.status().channel_id;
+        let join_res = if current_cid.as_deref() == Some(target.id.as_str()) {
+            Ok(state.teamspeak.status())
+        } else {
+            state.teamspeak.join_channel(&target.id).await
+        };
+
+        match join_res {
+            Ok(status) => {
+                if let Ok(val) = serde_json::to_value(&status) {
+                    state.broadcast("bot.connected", val.clone());
+                    state.broadcast("bot.channel.changed", val);
+                }
+                {
+                    let mut guard = state
+                        .auto_channel
+                        .inner
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.retry_seconds = 0;
+                    guard.next_target = None;
+                    guard.state = AutoChannelState::Connected;
+                }
+                emit_auto_event(
+                    state,
+                    "auto_channel.reconnected",
+                    "Usuários presentes no canal",
+                    None,
+                    Some(&target.id),
+                );
+                return;
+            }
+            Err(err) => {
+                emit_auto_event(
+                    state,
+                    "auto_channel.error",
+                    &err.to_string(),
+                    None,
+                    Some(&target.id),
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn handle_idle_expired(state: &AppState, generation: u64) {
+    let cfg = state.settings.auto_channel();
+    if !cfg.enabled {
+        return;
+    }
+    let snapshot = match fetch_snapshot(state).await {
+        Ok(s) => s,
+        Err(err) => {
+            emit_auto_event(state, "auto_channel.error", &err, None, None);
+            return;
+        }
+    };
+    let bot = state.teamspeak.status();
+    let Some(from) = bot.channel_id else {
+        return;
+    };
+    let own_uid = state.teamspeak.own_uid();
+    if count_in_channel(&snapshot, &cfg, &from, own_uid.as_deref()) > 0 {
+        return;
+    }
+    emit_auto_event(
+        state,
+        "auto_channel.idle_expired",
+        "Canal vazio pelo tempo configurado",
+        Some(&from),
+        None,
+    );
+
+    let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
+    for (target, _) in targets.iter().filter(|(c, _)| c.id != from) {
+        {
+            let mut guard = state
+                .auto_channel
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.generation != generation || guard.manual {
+                return;
+            }
+            guard.state = AutoChannelState::MovingChannel;
+            guard.next_target = Some(target.name.clone());
+        }
+        emit_auto_event(
+            state,
+            "auto_channel.target_selected",
+            "Canal ocupado selecionado",
+            Some(&from),
+            Some(&target.id),
+        );
+        if let Ok(status) = state.teamspeak.join_channel(&target.id).await {
+            if let Ok(val) = serde_json::to_value(&status) {
+                state.broadcast("bot.channel.changed", val);
+            }
+            {
+                let mut guard = state
+                    .auto_channel
+                    .inner
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.state = AutoChannelState::Connected;
+                guard.channel_change_at = None;
+                guard.disconnect_at = None;
+                guard.next_target = None;
+            }
+            emit_auto_event(
+                state,
+                "auto_channel.channel_changed",
+                "Bot movido para canal ocupado",
+                Some(&from),
+                Some(&target.id),
+            );
+            return;
+        }
+    }
+
+    if targets.is_empty() && cfg.disconnect_when_empty {
+        {
+            let mut guard = state
+                .auto_channel
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.state = AutoChannelState::Disconnecting;
+        }
+        let status = state.teamspeak.disconnect().await;
+        if let Ok(val) = serde_json::to_value(&status) {
+            state.broadcast("bot.disconnected", val);
+        }
+        {
+            let mut guard = state
+                .auto_channel
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.state = AutoChannelState::WaitingForUsers;
+            guard.channel_change_at = None;
+            guard.disconnect_at = None;
+            guard.next_target = None;
+        }
+        emit_auto_event(
+            state,
+            "auto_channel.disconnected",
+            "Servidor vazio",
+            Some(&from),
+            None,
+        );
+    }
+}
+
+fn set_error_with_backoff(state: &AppState, generation: u64, reason: &str) {
+    {
+        let mut guard = state
+            .auto_channel
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.generation == generation {
+            guard.retry_seconds = if guard.retry_seconds == 0 {
+                5
+            } else {
+                (guard.retry_seconds * 2).min(300)
+            };
+            guard.state = AutoChannelState::Error;
+            guard.next_target = None;
+        }
+    }
+    emit_auto_event(state, "auto_channel.error", reason, None, None);
+}
+
+fn deadline_iso(after_secs: u64) -> String {
+    let dt: DateTime<Utc> =
+        Utc::now() + chrono::Duration::seconds(i64::try_from(after_secs).unwrap_or(0));
+    dt.to_rfc3339()
 }
 
 #[cfg(test)]

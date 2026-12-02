@@ -99,6 +99,19 @@ impl MusicRepository {
         })
     }
 
+    pub fn get_track(&self, id: i64) -> AppResult<Option<MusicTrack>> {
+        self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, provider, provider_id, title, artist, album, duration_ms, \
+                 thumbnail, url, playable, created_at \
+                 FROM music_tracks WHERE id = ?1",
+                params![id],
+                map_track_row,
+            )
+            .optional()
+        })
+    }
+
     pub fn list_playlists(&self) -> AppResult<Vec<MusicPlaylist>> {
         self.db.with_conn(|conn| {
             let mut stmt =

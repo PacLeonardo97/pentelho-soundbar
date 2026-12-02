@@ -54,11 +54,24 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
         return;
     }
 
-    let initial_bot = WsEnvelope::new(
-        "bot.status",
-        json!({ "connected": false, "channelId": null, "error": null }),
-    );
+    let bot_status = state.teamspeak.status();
+    let initial_bot = WsEnvelope::new("bot.status", json!(bot_status));
     if let Ok(text) = serde_json::to_string(&initial_bot)
+        && socket.send(Message::Text(text.into())).await.is_err()
+    {
+        return;
+    }
+
+    let ac_cfg = state.settings.auto_channel();
+    let own_uid = state.teamspeak.own_uid();
+    let ac_status = state.auto_channel.status(
+        &ac_cfg,
+        bot_status.connected,
+        bot_status.channel_id,
+        own_uid.as_deref(),
+    );
+    let initial_ac = WsEnvelope::new("auto_channel.status", json!(ac_status));
+    if let Ok(text) = serde_json::to_string(&initial_ac)
         && socket.send(Message::Text(text.into())).await.is_err()
     {
         return;

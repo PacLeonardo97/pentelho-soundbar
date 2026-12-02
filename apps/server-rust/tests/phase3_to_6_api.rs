@@ -108,20 +108,20 @@ async fn bot_audio_and_music_endpoints_work() {
     let app = build_router(state);
     let cookie = login(&app).await;
 
-    let (s, _, bot) = send(&app, Method::POST, "/api/bot/connect", Some(&cookie), None).await;
+    let (s, _, bot) = send(&app, Method::GET, "/api/bot/status", Some(&cookie), None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(bot["connected"], true);
+    assert_eq!(bot["connected"], false);
 
-    let (s, _, joined) = send(
+    let (s, _, disc) = send(
         &app,
         Method::POST,
-        "/api/bot/join",
+        "/api/bot/disconnect",
         Some(&cookie),
-        Some(json!({ "channelId": "42" })),
+        None,
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(joined["channelId"], "42");
+    assert_eq!(disc["connected"], false);
 
     let (s, _, item) = send(
         &app,
@@ -228,6 +228,17 @@ async fn video_player_torrent_and_openapi_endpoints_work() {
     .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(files["meta"]["total"], 0);
+
+    let (s, _, vhist) = send(
+        &app,
+        Method::GET,
+        "/api/videos/history?page=1&limit=20",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(vhist["meta"]["total"], 0);
 
     let (s, _, openapi) = send(&app, Method::GET, "/docs/json", None, None).await;
     assert_eq!(s, StatusCode::OK);

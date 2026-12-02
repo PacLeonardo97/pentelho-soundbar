@@ -1,17 +1,29 @@
 use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::process::Command;
+use tokio::sync::Notify;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::app::AppState;
+use crate::domain::audio::clock::AudioFrameClock;
+use crate::domain::audio::ogg_opus::OggOpusReader;
 use crate::infrastructure::db::Database;
+use crate::infrastructure::music_provider::resolve_audio_stream_url;
+use crate::infrastructure::repositories::music::MusicRepository;
 use crate::infrastructure::repositories::queue::{
     MAX_UNIFIED_QUEUE_SIZE, MediaQueueRecord, MediaQueueRepository, MediaQueueRequestContext,
 };
+use crate::infrastructure::repositories::soundboard::SoundboardRepository;
 use crate::shared::error::{AppError, AppResult};
+use crate::shared::security::assert_scoped_path;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -75,6 +87,8 @@ struct PlaybackInner {
 pub struct PlaybackManager {
     db: Database,
     inner: Arc<RwLock<PlaybackInner>>,
+    wake: Arc<Notify>,
+    stop_flag: Arc<AtomicBool>,
 }
 
 impl PlaybackManager {
@@ -91,6 +105,8 @@ impl PlaybackManager {
                 repeat: RepeatMode::Off,
                 cooldowns: HashMap::new(),
             })),
+            wake: Arc::new(Notify::new()),
+            stop_flag: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -145,6 +161,7 @@ impl PlaybackManager {
         };
         self.queue_repo()
             .add(&record, false, MAX_UNIFIED_QUEUE_SIZE)?;
+        self.wake.notify_one();
         Ok(item)
     }
 
@@ -179,6 +196,7 @@ impl PlaybackManager {
         };
         self.queue_repo()
             .add(&record, false, MAX_UNIFIED_QUEUE_SIZE)?;
+        self.wake.notify_one();
         Ok(item)
     }
 
@@ -212,6 +230,7 @@ impl PlaybackManager {
     }
 
     pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
         let mut guard = self
             .inner
             .write()
@@ -221,6 +240,8 @@ impl PlaybackManager {
         }
         guard.progress_ms = 0;
         guard.paused = false;
+        drop(guard);
+        self.wake.notify_one();
     }
 
     pub fn skip(&self) {
@@ -294,6 +315,356 @@ impl PlaybackManager {
             true
         } else {
             false
+        }
+    }
+
+    /// Spawns the background audio playback worker that automatically consumes queued
+    /// soundboard sounds and music tracks and streams 20ms Opus frames to `TeamSpeak`.
+    pub fn spawn_worker(state: AppState) {
+        tokio::spawn(async move {
+            loop {
+                let next = match state.playback.queue_repo().take_next_audio() {
+                    Ok(item) => item,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to pop next audio queue item");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                };
+
+                let Some(record) = next else {
+                    tokio::select! {
+                        () = state.playback.wake.notified() => {}
+                        () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
+                    continue;
+                };
+
+                play_queue_record(&state, record).await;
+            }
+        });
+    }
+}
+
+struct ResolvedAudio {
+    item: PlaybackItem,
+    input_source: String,
+    duration_ms: u64,
+    volume_percent: u8,
+    is_music: bool,
+}
+
+#[allow(clippy::too_many_lines)]
+async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
+    let resolved = match resolve_record(state, &record).await {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::warn!(error = %err, kind = %record.kind, id = %record.id, "failed to resolve audio item");
+            state.broadcast("playback.error", json!({ "error": err.to_string() }));
+            state.broadcast("queue.updated", json!({}));
+            return;
+        }
+    };
+
+    state.playback.stop_flag.store(false, Ordering::SeqCst);
+    {
+        let mut guard = state
+            .playback
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.current = Some(resolved.item.clone());
+        guard.progress_ms = 0;
+        guard.paused = false;
+    }
+
+    state.broadcast(
+        "playback.started",
+        json!({
+            "item": resolved.item,
+            "durationMs": resolved.duration_ms,
+        }),
+    );
+    state.broadcast("queue.updated", json!({}));
+
+    let result = stream_opus_to_teamspeak(state, &resolved).await;
+    let was_stopped = state.playback.stop_flag.swap(false, Ordering::SeqCst);
+
+    let repeat_mode = {
+        let mut guard = state
+            .playback
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(finished) = guard.current.take() {
+            guard.previous.push(finished);
+        }
+        guard.progress_ms = 0;
+        guard.paused = false;
+        guard.repeat
+    };
+
+    let (status_str, err_msg) = match result {
+        Ok(()) if was_stopped => ("stopped", None),
+        Ok(()) => ("completed", None),
+        Err(ref err) => {
+            tracing::warn!(error = %err, "audio playback failed");
+            ("error", Some(err.to_string()))
+        }
+    };
+
+    record_audio_history(state, &resolved, status_str, err_msg.as_deref());
+
+    if let Some(ref err_text) = err_msg {
+        state.broadcast("playback.error", json!({ "error": err_text }));
+    }
+
+    if !was_stopped && err_msg.is_none() {
+        match repeat_mode {
+            RepeatMode::One => {
+                let _ = state
+                    .playback
+                    .queue_repo()
+                    .add(&record, true, MAX_UNIFIED_QUEUE_SIZE);
+            }
+            RepeatMode::All => {
+                let mut requeued = record;
+                requeued.id = Uuid::new_v4().to_string();
+                let _ = state
+                    .playback
+                    .queue_repo()
+                    .add(&requeued, false, MAX_UNIFIED_QUEUE_SIZE);
+            }
+            RepeatMode::Off => {}
+        }
+    }
+
+    state.broadcast(
+        if was_stopped {
+            "playback.stopped"
+        } else {
+            "playback.ended"
+        },
+        json!({ "item": resolved.item }),
+    );
+    state.broadcast("queue.updated", json!({}));
+}
+
+async fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<ResolvedAudio> {
+    if record.kind == "sound" {
+        let sound_id = record
+            .payload
+            .get("soundId")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| AppError::bad_request("soundId ausente na fila"))?;
+        let repo = SoundboardRepository::new(state.db.clone());
+        let sound = repo
+            .get_sound(sound_id)?
+            .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
+        let path = state.env.storage.sounds_dir.join(&sound.stored_filename);
+        assert_scoped_path(&state.env.storage.sounds_dir, &path)?;
+        let vol = state.playback.status().volume;
+        return Ok(ResolvedAudio {
+            item: PlaybackItem {
+                id: record.id.clone(),
+                sound_id: sound.id,
+                music_id: None,
+                command_id: record.request.command_id,
+                requested_by: record.request.requested_by.clone(),
+                requested_name: record.request.requested_name.clone(),
+                source: record.request.source.clone(),
+                title: Some(sound.name),
+            },
+            input_source: path.to_string_lossy().into_owned(),
+            duration_ms: u64::try_from(sound.duration_ms.unwrap_or(0).max(0)).unwrap_or(0),
+            volume_percent: vol,
+            is_music: false,
+        });
+    }
+
+    let music_id = record
+        .payload
+        .get("musicId")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| AppError::bad_request("musicId ausente na fila"))?;
+    let repo = MusicRepository::new(state.db.clone());
+    let track = repo
+        .get_track(music_id)?
+        .ok_or_else(|| AppError::not_found("Faixa de música não encontrada"))?;
+    let timeout = state.settings.operational().music_stream_timeout_seconds;
+    let stream_url = resolve_audio_stream_url(&track.url, timeout).await?;
+    let vol = state.playback.status().music_volume;
+    Ok(ResolvedAudio {
+        item: PlaybackItem {
+            id: record.id.clone(),
+            sound_id: 0,
+            music_id: Some(track.id),
+            command_id: None,
+            requested_by: record.request.requested_by.clone(),
+            requested_name: record.request.requested_name.clone(),
+            source: record.request.source.clone(),
+            title: Some(track.title),
+        },
+        input_source: stream_url,
+        duration_ms: u64::try_from(track.duration_ms.unwrap_or(0).max(0)).unwrap_or(0),
+        volume_percent: vol,
+        is_music: true,
+    })
+}
+
+async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> AppResult<()> {
+    if !state.teamspeak.status().connected {
+        return Err(AppError::conflict(
+            "Bot desconectado do TeamSpeak para reproduzir áudio",
+        ));
+    }
+
+    let vol_gain = f64::from(audio.volume_percent) / 100.0;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        &audio.input_source,
+        "-vn",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-af",
+        &format!("volume={vol_gain:.3}"),
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "96k",
+        "-frame_duration",
+        "20",
+        "-application",
+        "audio",
+        "-vbr",
+        "off",
+        "-f",
+        "ogg",
+        "pipe:1",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+
+    let mut child = cmd.spawn().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            AppError::service_unavailable("ffmpeg não encontrado no servidor")
+        } else {
+            AppError::service_unavailable(format!("Falha ao iniciar ffmpeg: {err}"))
+        }
+    })?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::internal("stdout do ffmpeg indisponível"))?;
+    let mut reader = OggOpusReader::new(stdout);
+    let mut clock = AudioFrameClock::new();
+    let mut elapsed_ms = 0u64;
+    let mut last_broadcast = Instant::now();
+
+    loop {
+        if state.playback.stop_flag.load(Ordering::SeqCst) {
+            let _ = child.kill().await;
+            break;
+        }
+
+        if state.playback.status().paused {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock.reset();
+            continue;
+        }
+
+        let Some(frame) = reader.next_packet().await? else {
+            break;
+        };
+
+        clock.wait().await;
+
+        if state.playback.stop_flag.load(Ordering::SeqCst) {
+            let _ = child.kill().await;
+            break;
+        }
+
+        if let Err(err) = state.teamspeak.send_voice_opus(frame).await {
+            let _ = child.kill().await;
+            return Err(err);
+        }
+
+        elapsed_ms = elapsed_ms.saturating_add(20);
+        {
+            let mut guard = state
+                .playback
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.progress_ms = elapsed_ms;
+        }
+
+        if last_broadcast.elapsed() >= Duration::from_millis(250) {
+            state.broadcast(
+                "playback.progress",
+                json!({
+                    "progressMs": elapsed_ms,
+                    "durationMs": audio.duration_ms,
+                }),
+            );
+            last_broadcast = Instant::now();
+        }
+    }
+
+    let _ = child.wait().await;
+    Ok(())
+}
+
+fn record_audio_history(
+    state: &AppState,
+    audio: &ResolvedAudio,
+    status: &str,
+    error: Option<&str>,
+) {
+    if audio.is_music {
+        if let Some(track_id) = audio.item.music_id {
+            let _ = state.db.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO music_history(track_id, requested_by, status, error_message) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![track_id, audio.item.requested_by, status, error],
+                )?;
+                Ok(())
+            });
+        }
+    } else if audio.item.sound_id > 0 {
+        let source = match audio.item.source.as_str() {
+            "teamspeak" | "web" | "api" | "event" => audio.item.source.as_str(),
+            _ => "web",
+        };
+        let channel_id = state.teamspeak.status().channel_id;
+        if let Err(err) = state.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO playback_history(sound_id, command_id, requested_by, requested_name, source, channel_id, status, error_message) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    audio.item.sound_id,
+                    audio.item.command_id,
+                    audio.item.requested_by,
+                    audio.item.requested_name,
+                    source,
+                    channel_id,
+                    status,
+                    error,
+                ],
+            )?;
+            Ok(())
+        }) {
+            tracing::warn!(error = %err, "failed to record sound playback history");
         }
     }
 }

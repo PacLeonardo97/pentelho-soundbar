@@ -15,6 +15,9 @@ use crate::app::AppState;
 use crate::domain::audio::playback::RepeatMode;
 use crate::domain::torrent::engine::{TorrentFileEntry, TorrentResolutionResponse};
 use crate::domain::video::player::VideoPlaybackStatus;
+use crate::infrastructure::music_provider::{
+    resolve_youtube_video_with_ytdlp, search_youtube_videos_with_ytdlp,
+};
 use crate::infrastructure::repositories::queue::{
     MAX_UNIFIED_QUEUE_SIZE, MediaQueueRecord, MediaQueueRepository, MediaQueueRequestContext,
 };
@@ -132,11 +135,32 @@ pub async fn search_videos(
     let q = query
         .get("q")
         .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .filter(|s| !s.is_empty() && s.len() <= 2048)
         .ok_or_else(|| AppError::bad_request("Parâmetro q obrigatório"))?;
+    let provider = query.get("provider").map_or("local", String::as_str);
     let pagination = Pagination::from_query(&query)?;
-    let repo = VideoRepository::new(state.db.clone());
-    Ok(Json(repo.list(pagination, Some(q))?))
+
+    match provider {
+        "youtube" => {
+            if !state.settings.application().video_youtube_enabled {
+                return Err(AppError::service_unavailable(
+                    "Vídeos do YouTube desativados",
+                ));
+            }
+            let timeout = state.settings.operational().music_search_timeout_seconds;
+            let videos = search_youtube_videos_with_ytdlp(q, 12, timeout).await?;
+            let total = videos.len() as u64;
+            let start = usize::try_from(pagination.offset).unwrap_or(usize::MAX);
+            let limit = usize::try_from(pagination.limit).unwrap_or(20);
+            let page_items = videos.into_iter().skip(start).take(limit).collect();
+            Ok(Json(pagination.response(page_items, total)))
+        }
+        "local" => {
+            let repo = VideoRepository::new(state.db.clone());
+            Ok(Json(repo.list(pagination, Some(q))?))
+        }
+        _ => Err(AppError::bad_request("Provedor de busca inválido")),
+    }
 }
 
 #[utoipa::path(get, path = "/api/videos/{id}", responses((status = 200, body = VideoItem)))]
@@ -242,7 +266,7 @@ pub async fn enqueue_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<OkResponse>> {
-    let item = resolve_video_item(&state, &body)?;
+    let item = resolve_video_item(&state, &body).await?;
     let repo = MediaQueueRepository::new(state.db.clone());
     repo.add(
         &MediaQueueRecord {
@@ -313,7 +337,7 @@ pub async fn play_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
-    let item = resolve_video_item(&state, &body)?;
+    let item = resolve_video_item(&state, &body).await?;
     let status = state.video_player.start(item);
     state.broadcast("video:state", json!(status));
     Ok(Json(status))
@@ -425,7 +449,7 @@ pub async fn list_torrent_files(
     ))
 }
 
-fn resolve_video_item(state: &AppState, body: &PlayVideoRequest) -> AppResult<VideoItem> {
+async fn resolve_video_item(state: &AppState, body: &PlayVideoRequest) -> AppResult<VideoItem> {
     if body.provider == "local" {
         let vid = body
             .video_id
@@ -435,6 +459,20 @@ fn resolve_video_item(state: &AppState, body: &PlayVideoRequest) -> AppResult<Vi
             .get(&vid.to_string())?
             .map(|s| s.item)
             .ok_or_else(|| AppError::not_found("Vídeo não encontrado"));
+    }
+
+    if body.provider == "youtube" {
+        if !state.settings.application().video_youtube_enabled {
+            return Err(AppError::service_unavailable(
+                "Vídeos do YouTube desativados",
+            ));
+        }
+        let url = body
+            .source_url
+            .as_deref()
+            .ok_or_else(|| AppError::bad_request("sourceUrl obrigatório para vídeo do YouTube"))?;
+        let timeout = state.settings.operational().music_stream_timeout_seconds;
+        return resolve_youtube_video_with_ytdlp(url, timeout).await;
     }
 
     let id = body
@@ -459,5 +497,6 @@ fn resolve_video_item(state: &AppState, body: &PlayVideoRequest) -> AppResult<Vi
         fps: 24.0,
         thumbnail_url: format!("/api/videos/{id}/thumbnail"),
         created_at: String::new(),
+        source_url: body.source_url.clone(),
     })
 }

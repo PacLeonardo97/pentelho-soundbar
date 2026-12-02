@@ -80,6 +80,26 @@ impl MediaQueueRepository {
         self.db.with_app_conn(entries_in_conn)
     }
 
+    pub fn take_next_audio(&self) -> AppResult<Option<MediaQueueRecord>> {
+        self.db.with_app_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let next = tx
+                .query_row(
+                    "SELECT id, kind, payload_json, request_json FROM media_queue \
+                     WHERE kind IN ('sound', 'music') \
+                     ORDER BY position ASC, id ASC LIMIT 1",
+                    [],
+                    parse_queue_row,
+                )
+                .optional()?;
+            if let Some(ref record) = next {
+                tx.execute("DELETE FROM media_queue WHERE id = ?1", params![record.id])?;
+            }
+            tx.commit()?;
+            Ok(next)
+        })
+    }
+
     pub fn remove(&self, id: &str) -> AppResult<Option<MediaQueueRecord>> {
         self.db.with_app_conn(|conn| {
             let tx = conn.unchecked_transaction()?;

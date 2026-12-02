@@ -21,6 +21,8 @@ pub struct VideoItem {
     pub fps: f64,
     pub thumbnail_url: String,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,12 +49,12 @@ pub struct NewVideo {
 #[serde(rename_all = "camelCase")]
 pub struct VideoHistoryItem {
     pub id: String,
-    pub video_id: Option<String>,
-    pub title: String,
-    pub provider: String,
-    pub status: String,
-    pub error: Option<String>,
+    pub video: serde_json::Value,
     pub played_at: String,
+    pub status: String,
+    pub requested_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,19 +177,21 @@ impl VideoRepository {
             let limit_i64 = i64::try_from(pagination.limit).unwrap_or(i64::MAX);
             let offset_i64 = i64::try_from(pagination.offset).unwrap_or(i64::MAX);
             let mut stmt = conn.prepare(
-                "SELECT id, video_id, title, provider, status, error, played_at \
+                "SELECT id, video_json, played_at, status, requested_by, error \
                  FROM video_history ORDER BY played_at DESC, id DESC LIMIT ?1 OFFSET ?2",
             )?;
             let rows = stmt
                 .query_map(params![limit_i64, offset_i64], |row| {
+                    let video_json: String = row.get(1)?;
+                    let video =
+                        serde_json::from_str(&video_json).unwrap_or_else(|_| serde_json::json!({}));
                     Ok(VideoHistoryItem {
                         id: row.get(0)?,
-                        video_id: row.get(1)?,
-                        title: row.get(2)?,
-                        provider: row.get(3)?,
-                        status: row.get(4)?,
+                        video,
+                        played_at: row.get(2)?,
+                        status: row.get(3)?,
+                        requested_by: row.get(4)?,
                         error: row.get(5)?,
-                        played_at: row.get(6)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -215,6 +219,7 @@ fn map_stored_video(row: &Row<'_>) -> rusqlite::Result<StoredVideo> {
             size_bytes: row.get(9)?,
             thumbnail_url,
             created_at: row.get(10)?,
+            source_url: None,
         },
         stored_filename,
     })
