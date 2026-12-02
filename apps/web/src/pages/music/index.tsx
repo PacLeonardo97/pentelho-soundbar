@@ -1,3 +1,4 @@
+import { MediaHistory } from "../../components/history/MediaHistory";
 import { MusicNotice } from "../../components/FeatureNotices";
 import { MusicFavorites } from "../../components/music/MusicFavorites";
 import { MusicPlayer } from "../../components/music/MusicPlayer";
@@ -20,6 +21,7 @@ export function Music() {
         <div className="grid min-w-0 gap-4 sm:gap-6">
           <MusicResults />
           <MusicFavorites />
+          <MediaHistory kind="music" />
         </div>
         <div className="grid min-w-0 gap-4 sm:gap-6">
           <MusicPlayer />
