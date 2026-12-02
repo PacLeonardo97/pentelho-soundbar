@@ -26,3 +26,7 @@
 ## Hardware Capabilities Registry
 
 O registry amplia a infraestrutura Rust sem alterar contratos HTTP/WebSocket, codecs negociados, migrations TypeScript ou configurações operacionais. O snapshot é uma tabela genérica nova; as versões 001–009 permanecem compatíveis.
+
+## Rustls e handshake WebRTC
+
+A correção seleciona um provedor criptográfico explícito sem mudar SDP, VP8/Opus, autenticação ou verificações de certificados. Um provedor já configurado por uma aplicação que incorpora o backend é preservado.

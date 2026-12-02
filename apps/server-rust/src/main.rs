@@ -10,6 +10,7 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    soundbot_server::infrastructure::tls::initialize_crypto_provider();
     let base_dir = std::env::current_dir()?;
     let env = Environment::from_process(&base_dir)?;
     env.storage.ensure_dirs()?;

@@ -54,6 +54,7 @@ impl AppState {
         db: Database,
         capabilities: Arc<crate::infrastructure::hardware::capabilities::HardwareCapabilities>,
     ) -> AppResult<Self> {
+        crate::infrastructure::tls::initialize_crypto_provider();
         env.storage.ensure_dirs()?;
         let auth = AuthService::initialize(db.clone(), &env)?;
         let settings = SettingsService::initialize(db.clone())?;

@@ -28,3 +28,7 @@ Para transparência total (sem alegar validação não executada):
 ## Hardware Capabilities Registry
 
 Registry de capacidades adicionado ao startup Rust, com migration local 010, snapshot transacional, atualização explícita e consultas em memória. Pipeline VP8/Opus preservado, seleção de aceleração validada e fallback de sessão. Veja README para limites de plataforma e uso.
+
+## Rustls e handshake WebRTC
+
+A inicialização agora instala explicitamente o provedor Rustls ring antes de iniciar serviços. O mesmo inicializador idempotente protege AppState e WebRtcPublisher quando usados como biblioteca. Corrige o panic DTLS causado pela unificação das features ring (WebRTC) e aws-lc-rs (librqbit/HTTP).

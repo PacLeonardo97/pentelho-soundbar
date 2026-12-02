@@ -40,3 +40,7 @@ Total original TypeScript tests inventoried: **110 tests** across **32 test file
 ## Hardware Capabilities Registry
 
 Fixtures cobrem inicialização/cache, snapshot incompleto, falha de detecção, rollback por trigger SQLite, atualização e preservação, JSON tipado, concorrência, encoder compilado sem driver, dependências ausentes, limites cgroup, timeout e saída de processos. Testes da política de vídeo cobrem VP8 obrigatório, fontes em pipe, encoder indisponível, bloqueio após falha e correspondência do codec de entrada ao decoder. Testes existentes de RTP e SDP continuam preservados; testes live exigem serviços externos e permanecem ignorados por suas condições originais.
+
+## Rustls e handshake WebRTC
+
+O teste de integração tests/webrtc_tls.rs inicia em processo sem CryptoProvider, constrói o publisher, verifica inicialização idempotente e concorrente, exercita o verifier Rustls usado pelo DTLS e completa a negociação ICE + DTLS entre peers locais sem STUN/TURN externo. Isso cobre a etapa de handshake que os testes anteriores de SDP/RTP não exercitavam.

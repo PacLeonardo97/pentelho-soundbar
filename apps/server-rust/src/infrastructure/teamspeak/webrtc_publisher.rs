@@ -78,6 +78,7 @@ pub struct WebRtcPublisher {
 
 impl WebRtcPublisher {
     pub fn new(ice: IceConfig) -> Self {
+        crate::infrastructure::tls::initialize_crypto_provider();
         let video_track = Arc::new(TrackLocalStaticRTP::new(
             RTCRtpCodecCapability {
                 mime_type: MIME_TYPE_VP8.to_owned(),
