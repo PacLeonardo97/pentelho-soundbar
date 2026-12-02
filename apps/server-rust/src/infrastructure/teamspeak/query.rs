@@ -248,9 +248,17 @@ pub fn build_snapshot<S: std::hash::BuildHasher>(
         .iter()
         .filter(|row| row.get("client_type").map(String::as_str) != Some("1"))
         .filter_map(|row| {
+            let client_id = row
+                .get("clid")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
             let uid = row.get("client_unique_identifier")?.clone();
             let channel_id = row.get("cid")?.clone();
-            Some(QueryUser { uid, channel_id })
+            Some(QueryUser {
+                client_id,
+                uid,
+                channel_id,
+            })
         })
         .collect();
 

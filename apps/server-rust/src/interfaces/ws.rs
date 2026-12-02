@@ -64,11 +64,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
 
     let ac_cfg = state.settings.auto_channel();
     let own_uid = state.teamspeak.own_uid();
-    let ac_status = state.auto_channel.status(
+    let ac_status = state.auto_channel.status_with_client_id(
         &ac_cfg,
         bot_status.connected,
         bot_status.channel_id,
         own_uid.as_deref(),
+        state.teamspeak.client_id(),
     );
     let initial_ac = WsEnvelope::new("auto_channel.status", json!(ac_status));
     if let Ok(text) = serde_json::to_string(&initial_ac)

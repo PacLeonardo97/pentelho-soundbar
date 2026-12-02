@@ -48,6 +48,7 @@ Before planning, implementing, modifying, refactoring or reviewing frontend code
 | Skill                | Path                                           | Scope                                                                                         |
 | -------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | Frontend Engineering | `.agents/skills/frontend-engineering/SKILL.md` | Architecture, state management, forms, rendering, WebSocket, performance and visual stability |
+| Commit Message       | `.agents/skills/commit-message/SKILL.md`       | Always provide a Conventional Commits message at the end of any response that modifies files  |
 
 The skill is the canonical source of frontend engineering standards.
 

@@ -29,6 +29,7 @@ pub enum AutoChannelState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryUser {
+    pub client_id: u64,
     pub uid: String,
     pub channel_id: String,
 }
@@ -187,11 +188,29 @@ impl AutoChannelManager {
         bot_channel_id: Option<String>,
         own_uid: Option<&str>,
     ) -> AutoChannelStatusSnapshot {
+        self.status_with_client_id(cfg, bot_connected, bot_channel_id, own_uid, 0)
+    }
+
+    pub fn status_with_client_id(
+        &self,
+        cfg: &AutoChannelSettings,
+        bot_connected: bool,
+        bot_channel_id: Option<String>,
+        own_uid: Option<&str>,
+        bot_client_id: u16,
+    ) -> AutoChannelStatusSnapshot {
         let guard = self
             .inner
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        build_status(&guard, cfg, bot_connected, bot_channel_id, own_uid)
+        build_status(
+            &guard,
+            cfg,
+            bot_connected,
+            bot_channel_id,
+            own_uid,
+            bot_client_id,
+        )
     }
 
     /// Spawns the background polling & timer loop matching `AutoChannelManager.start()`.
@@ -236,14 +255,74 @@ fn clear_timers(guard: &mut InnerState) {
     guard.next_target = None;
 }
 
+fn is_excluded_user(
+    user: &QueryUser,
+    cfg: &AutoChannelSettings,
+    own_uid: Option<&str>,
+    bot_client_id: u16,
+) -> bool {
+    if bot_client_id != 0 && user.client_id == u64::from(bot_client_id) {
+        return true;
+    }
+    if let Some(uid) = own_uid
+        && !uid.is_empty()
+        && user.uid == uid
+    {
+        return true;
+    }
+    cfg.ignored_uids.iter().any(|ig| ig == &user.uid)
+}
+
+fn resolve_bot_channel_id(
+    snapshot: &QuerySnapshot,
+    bot_channel_id: Option<String>,
+    own_uid: Option<&str>,
+    bot_client_id: u16,
+) -> String {
+    bot_channel_id
+        .filter(|cid| !cid.is_empty() && cid != "0")
+        .or_else(|| {
+            if bot_client_id != 0 {
+                snapshot
+                    .users
+                    .iter()
+                    .find(|u| u.client_id == u64::from(bot_client_id))
+                    .map(|u| u.channel_id.clone())
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            own_uid.and_then(|uid| {
+                snapshot
+                    .users
+                    .iter()
+                    .find(|u| !uid.is_empty() && u.uid == uid)
+                    .map(|u| u.channel_id.clone())
+            })
+        })
+        .unwrap_or_else(|| "0".to_owned())
+}
+
 fn build_status(
     guard: &InnerState,
     cfg: &AutoChannelSettings,
     bot_connected: bool,
     bot_channel_id: Option<String>,
     own_uid: Option<&str>,
+    bot_client_id: u16,
 ) -> AutoChannelStatusSnapshot {
-    let channel_id = if bot_connected { bot_channel_id } else { None };
+    let channel_id = if bot_connected {
+        let resolved =
+            resolve_bot_channel_id(&guard.snapshot, bot_channel_id, own_uid, bot_client_id);
+        if resolved == "0" {
+            None
+        } else {
+            Some(resolved)
+        }
+    } else {
+        None
+    };
     let channel_name = channel_id.as_deref().and_then(|cid| {
         guard
             .snapshot
@@ -253,16 +332,9 @@ fn build_status(
             .map(|c| c.name.clone())
     });
     let channel_users = channel_id.as_deref().map_or(0, |cid| {
-        count_in_channel(&guard.snapshot, cfg, cid, own_uid)
+        count_in_channel(&guard.snapshot, cfg, cid, own_uid, bot_client_id)
     });
-    let server_users = guard
-        .snapshot
-        .users
-        .iter()
-        .filter(|u| {
-            Some(u.uid.as_str()) != own_uid && !cfg.ignored_uids.iter().any(|ig| ig == &u.uid)
-        })
-        .count();
+    let server_users = count_server_users(&guard.snapshot, cfg, own_uid, bot_client_id);
 
     AutoChannelStatusSnapshot {
         enabled: cfg.enabled,
@@ -283,13 +355,12 @@ fn count_server_users(
     snapshot: &QuerySnapshot,
     cfg: &AutoChannelSettings,
     own_uid: Option<&str>,
+    bot_client_id: u16,
 ) -> usize {
     snapshot
         .users
         .iter()
-        .filter(|u| {
-            Some(u.uid.as_str()) != own_uid && !cfg.ignored_uids.iter().any(|ig| ig == &u.uid)
-        })
+        .filter(|u| !is_excluded_user(u, cfg, own_uid, bot_client_id))
         .count()
 }
 
@@ -298,7 +369,7 @@ fn count_server_users(
 pub enum ConnectedDecision {
     /// Stay in the current channel (either pinned manually or still optimal).
     StayConnected,
-    /// Move immediately to a strictly more populated channel (only when NOT manually pinned).
+    /// Move immediately to a target channel (either current is empty or another is strictly busier).
     MoveToMorePopulated { id: String, name: String },
     /// Current channel is empty, but other channels have users: schedule channel switch (NEVER disconnect).
     ScheduleChannelSwitch { next_target: String },
@@ -309,7 +380,7 @@ pub enum ConnectedDecision {
 /// Evaluates the Auto-Channel priority rules for a connected bot:
 /// 1. Priority: if the channel was manually pinned from the frontend and still has users, stay here.
 /// 2. If the current channel has users (not pinned): stay unless `MostUsers` sees a strictly busier channel.
-/// 3. If the current channel is empty and another channel has users: schedule channel switch (never disconnect).
+/// 3. If the current channel is empty and another channel has users: move immediately to the top occupied channel.
 /// 4. Only when `server_users == 0` (nobody in any channel): schedule the disconnect timer.
 pub fn evaluate_connected_policy(
     snapshot: &QuerySnapshot,
@@ -318,9 +389,27 @@ pub fn evaluate_connected_policy(
     own_uid: Option<&str>,
     pinned_channel_id: Option<&str>,
 ) -> ConnectedDecision {
-    let count_here = count_in_channel(snapshot, cfg, current_channel_id, own_uid);
-    let server_users = count_server_users(snapshot, cfg, own_uid);
-    let targets = ranked_targets(snapshot, cfg, own_uid);
+    evaluate_connected_policy_with_client_id(
+        snapshot,
+        cfg,
+        current_channel_id,
+        own_uid,
+        0,
+        pinned_channel_id,
+    )
+}
+
+pub fn evaluate_connected_policy_with_client_id(
+    snapshot: &QuerySnapshot,
+    cfg: &AutoChannelSettings,
+    current_channel_id: &str,
+    own_uid: Option<&str>,
+    bot_client_id: u16,
+    pinned_channel_id: Option<&str>,
+) -> ConnectedDecision {
+    let count_here = count_in_channel(snapshot, cfg, current_channel_id, own_uid, bot_client_id);
+    let server_users = count_server_users(snapshot, cfg, own_uid, bot_client_id);
+    let targets = ranked_targets_with_client_id(snapshot, cfg, own_uid, bot_client_id);
 
     if count_here > 0 {
         if pinned_channel_id == Some(current_channel_id) {
@@ -342,8 +431,9 @@ pub fn evaluate_connected_policy(
     if server_users > 0
         && let Some((next_ch, _)) = targets.iter().find(|(ch, _)| ch.id != current_channel_id)
     {
-        return ConnectedDecision::ScheduleChannelSwitch {
-            next_target: next_ch.name.clone(),
+        return ConnectedDecision::MoveToMorePopulated {
+            id: next_ch.id.clone(),
+            name: next_ch.name.clone(),
         };
     }
 
@@ -359,15 +449,12 @@ fn count_in_channel(
     cfg: &AutoChannelSettings,
     channel_id: &str,
     own_uid: Option<&str>,
+    bot_client_id: u16,
 ) -> usize {
     snapshot
         .users
         .iter()
-        .filter(|u| {
-            u.channel_id == channel_id
-                && Some(u.uid.as_str()) != own_uid
-                && !cfg.ignored_uids.iter().any(|ig| ig == &u.uid)
-        })
+        .filter(|u| u.channel_id == channel_id && !is_excluded_user(u, cfg, own_uid, bot_client_id))
         .count()
 }
 
@@ -375,6 +462,15 @@ pub fn ranked_targets(
     snapshot: &QuerySnapshot,
     cfg: &AutoChannelSettings,
     own_uid: Option<&str>,
+) -> Vec<(QueryChannel, usize)> {
+    ranked_targets_with_client_id(snapshot, cfg, own_uid, 0)
+}
+
+pub fn ranked_targets_with_client_id(
+    snapshot: &QuerySnapshot,
+    cfg: &AutoChannelSettings,
+    own_uid: Option<&str>,
+    bot_client_id: u16,
 ) -> Vec<(QueryChannel, usize)> {
     let mut list: Vec<(QueryChannel, usize)> = snapshot
         .channels
@@ -384,7 +480,12 @@ pub fn ranked_targets(
                 .iter()
                 .any(|ig| ig == &ch.id || ig.eq_ignore_ascii_case(&ch.name))
         })
-        .map(|ch| (ch.clone(), count_in_channel(snapshot, cfg, &ch.id, own_uid)))
+        .map(|ch| {
+            (
+                ch.clone(),
+                count_in_channel(snapshot, cfg, &ch.id, own_uid, bot_client_id),
+            )
+        })
         .filter(|(_, count)| *count > 0)
         .collect();
 
@@ -439,6 +540,7 @@ async fn fetch_snapshot(state: &AppState) -> Result<QuerySnapshot, String> {
                     .users()
                     .into_iter()
                     .map(|u| QueryUser {
+                        client_id: u.id,
                         uid: u.uid,
                         channel_id: u.channel_id,
                     })
@@ -461,6 +563,7 @@ fn emit_auto_event(
     let cfg = state.settings.auto_channel();
     let bot = state.teamspeak.status();
     let own_uid = state.teamspeak.own_uid();
+    let bot_client_id = state.teamspeak.client_id();
     let status = {
         let mut guard = state
             .auto_channel
@@ -474,6 +577,7 @@ fn emit_auto_event(
             bot.connected,
             bot.channel_id,
             own_uid.as_deref(),
+            bot_client_id,
         )
     };
     state.broadcast(
@@ -494,9 +598,14 @@ fn broadcast_status_only(state: &AppState) {
     let cfg = state.settings.auto_channel();
     let bot = state.teamspeak.status();
     let own_uid = state.teamspeak.own_uid();
-    let status = state
-        .auto_channel
-        .status(&cfg, bot.connected, bot.channel_id, own_uid.as_deref());
+    let bot_client_id = state.teamspeak.client_id();
+    let status = state.auto_channel.status_with_client_id(
+        &cfg,
+        bot.connected,
+        bot.channel_id,
+        own_uid.as_deref(),
+        bot_client_id,
+    );
     if let Ok(val) = serde_json::to_value(&status) {
         state.broadcast("auto_channel.status", val);
     }
@@ -537,6 +646,7 @@ async fn run_tick(state: &AppState) {
     };
 
     let own_uid = state.teamspeak.own_uid();
+    let bot_client_id = state.teamspeak.client_id();
     let previous: HashMap<String, String> = {
         let mut guard = state
             .auto_channel
@@ -556,23 +666,19 @@ async fn run_tick(state: &AppState) {
         prev
     };
 
-    emit_presence_changes(state, &cfg, &previous, &snapshot, own_uid.as_deref());
+    emit_presence_changes(
+        state,
+        &cfg,
+        &previous,
+        &snapshot,
+        own_uid.as_deref(),
+        bot_client_id,
+    );
 
     let bot = state.teamspeak.status();
     if bot.connected {
-        let current = bot
-            .channel_id
-            .filter(|cid| !cid.is_empty() && cid != "0")
-            .or_else(|| {
-                own_uid.as_deref().and_then(|uid| {
-                    snapshot
-                        .users
-                        .iter()
-                        .find(|u| u.uid == uid)
-                        .map(|u| u.channel_id.clone())
-                })
-            })
-            .unwrap_or_else(|| "0".to_owned());
+        let current =
+            resolve_bot_channel_id(&snapshot, bot.channel_id, own_uid.as_deref(), bot_client_id);
 
         let pinned_channel = {
             state
@@ -584,11 +690,12 @@ async fn run_tick(state: &AppState) {
                 .clone()
         };
 
-        let decision = evaluate_connected_policy(
+        let decision = evaluate_connected_policy_with_client_id(
             &snapshot,
             &cfg,
             &current,
             own_uid.as_deref(),
+            bot_client_id,
             pinned_channel.as_deref(),
         );
 
@@ -618,6 +725,10 @@ async fn run_tick(state: &AppState) {
                     guard.state = AutoChannelState::Connected;
                 }
                 ConnectedDecision::MoveToMorePopulated { id, name } => {
+                    // Release any manual pin since we are moving to a new channel.
+                    if guard.pinned_channel_id.as_deref() == Some(current.as_str()) {
+                        guard.pinned_channel_id = None;
+                    }
                     guard.idle_deadline = None;
                     guard.channel_change_at = None;
                     guard.disconnect_at = None;
@@ -700,7 +811,8 @@ async fn run_tick(state: &AppState) {
             broadcast_status_only(state);
         }
     } else {
-        let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
+        let targets =
+            ranked_targets_with_client_id(&snapshot, &cfg, own_uid.as_deref(), bot_client_id);
         let mut emit_kind: Option<(&str, &str)> = None;
         {
             let mut guard = state
@@ -742,12 +854,10 @@ fn emit_presence_changes(
     previous: &HashMap<String, String>,
     current: &QuerySnapshot,
     own_uid: Option<&str>,
+    bot_client_id: u16,
 ) {
     for user in &current.users {
-        if user.uid.is_empty()
-            || Some(user.uid.as_str()) == own_uid
-            || cfg.ignored_uids.iter().any(|ig| ig == &user.uid)
-        {
+        if user.uid.is_empty() || is_excluded_user(user, cfg, own_uid, bot_client_id) {
             continue;
         }
         match previous.get(&user.uid) {
@@ -830,7 +940,8 @@ async fn handle_join_expired(state: &AppState, generation: u64) {
         }
     };
     let own_uid = state.teamspeak.own_uid();
-    let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
+    let bot_client_id = state.teamspeak.client_id();
+    let targets = ranked_targets_with_client_id(&snapshot, &cfg, own_uid.as_deref(), bot_client_id);
     if targets.is_empty() {
         {
             let mut guard = state
@@ -962,11 +1073,13 @@ async fn handle_idle_expired(state: &AppState, generation: u64) {
         }
     };
     let bot = state.teamspeak.status();
-    let Some(from) = bot.channel_id else {
+    if !bot.connected {
         return;
-    };
+    }
     let own_uid = state.teamspeak.own_uid();
-    if count_in_channel(&snapshot, &cfg, &from, own_uid.as_deref()) > 0 {
+    let bot_client_id = state.teamspeak.client_id();
+    let from = resolve_bot_channel_id(&snapshot, bot.channel_id, own_uid.as_deref(), bot_client_id);
+    if count_in_channel(&snapshot, &cfg, &from, own_uid.as_deref(), bot_client_id) > 0 {
         return;
     }
     emit_auto_event(
@@ -977,7 +1090,7 @@ async fn handle_idle_expired(state: &AppState, generation: u64) {
         None,
     );
 
-    let targets = ranked_targets(&snapshot, &cfg, own_uid.as_deref());
+    let targets = ranked_targets_with_client_id(&snapshot, &cfg, own_uid.as_deref(), bot_client_id);
     for (target, _) in targets.iter().filter(|(c, _)| c.id != from) {
         {
             let mut guard = state
@@ -1024,7 +1137,7 @@ async fn handle_idle_expired(state: &AppState, generation: u64) {
         }
     }
 
-    let server_users = count_server_users(&snapshot, &cfg, own_uid.as_deref());
+    let server_users = count_server_users(&snapshot, &cfg, own_uid.as_deref(), bot_client_id);
     if server_users == 0 && targets.is_empty() && cfg.disconnect_when_empty {
         {
             let mut guard = state
@@ -1089,6 +1202,14 @@ fn deadline_iso(after_secs: u64) -> String {
 mod tests {
     use super::*;
 
+    fn user(client_id: u64, uid: &str, channel_id: &str) -> QueryUser {
+        QueryUser {
+            client_id,
+            uid: uid.to_owned(),
+            channel_id: channel_id.to_owned(),
+        }
+    }
+
     #[test]
     fn selects_most_populated_non_ignored_channel() {
         let snapshot = QuerySnapshot {
@@ -1107,30 +1228,12 @@ mod tests {
                 },
             ],
             users: vec![
-                QueryUser {
-                    uid: "u1".to_owned(),
-                    channel_id: "1".to_owned(),
-                },
-                QueryUser {
-                    uid: "u2".to_owned(),
-                    channel_id: "1".to_owned(),
-                },
-                QueryUser {
-                    uid: "u3".to_owned(),
-                    channel_id: "2".to_owned(),
-                },
-                QueryUser {
-                    uid: "u4".to_owned(),
-                    channel_id: "3".to_owned(),
-                },
-                QueryUser {
-                    uid: "u5".to_owned(),
-                    channel_id: "3".to_owned(),
-                },
-                QueryUser {
-                    uid: "bot".to_owned(),
-                    channel_id: "2".to_owned(),
-                },
+                user(1, "u1", "1"),
+                user(2, "u2", "1"),
+                user(3, "u3", "2"),
+                user(4, "u4", "3"),
+                user(5, "u5", "3"),
+                user(99, "bot", "2"),
             ],
         };
         let cfg = AutoChannelSettings {
@@ -1162,26 +1265,11 @@ mod tests {
         let busy_other = QuerySnapshot {
             channels: channels.clone(),
             users: vec![
-                QueryUser {
-                    uid: "u1".to_owned(),
-                    channel_id: "1".to_owned(),
-                },
-                QueryUser {
-                    uid: "u2".to_owned(),
-                    channel_id: "2".to_owned(),
-                },
-                QueryUser {
-                    uid: "u3".to_owned(),
-                    channel_id: "2".to_owned(),
-                },
-                QueryUser {
-                    uid: "u4".to_owned(),
-                    channel_id: "2".to_owned(),
-                },
-                QueryUser {
-                    uid: "bot".to_owned(),
-                    channel_id: "1".to_owned(),
-                },
+                user(1, "u1", "1"),
+                user(2, "u2", "2"),
+                user(3, "u3", "2"),
+                user(4, "u4", "2"),
+                user(99, "bot", "1"),
             ],
         };
 
@@ -1200,38 +1288,67 @@ mod tests {
             }
         );
 
-        // Current channel empty, another channel still occupied: schedule channel switch (NEVER disconnect).
+        // Current channel empty, another channel still occupied: move immediately to the occupied channel.
         let current_empty_other_busy = QuerySnapshot {
             channels: channels.clone(),
-            users: vec![
-                QueryUser {
-                    uid: "u2".to_owned(),
-                    channel_id: "2".to_owned(),
-                },
-                QueryUser {
-                    uid: "bot".to_owned(),
-                    channel_id: "1".to_owned(),
-                },
-            ],
+            users: vec![user(2, "u2", "2"), user(99, "bot", "1")],
         };
         assert_eq!(
             evaluate_connected_policy(&current_empty_other_busy, &cfg, "1", Some("bot"), Some("1")),
-            ConnectedDecision::ScheduleChannelSwitch {
-                next_target: "Sala B".to_owned(),
+            ConnectedDecision::MoveToMorePopulated {
+                id: "2".to_owned(),
+                name: "Sala B".to_owned(),
             }
         );
 
         // Entire server empty (0 users in all channels): only now schedule 5-min disconnect.
         let server_empty = QuerySnapshot {
             channels,
-            users: vec![QueryUser {
-                uid: "bot".to_owned(),
-                channel_id: "1".to_owned(),
-            }],
+            users: vec![user(99, "bot", "1")],
         };
         assert_eq!(
             evaluate_connected_policy(&server_empty, &cfg, "1", Some("bot"), None),
             ConnectedDecision::ScheduleServerEmptyDisconnect
+        );
+    }
+
+    #[test]
+    fn excludes_bot_by_client_id_even_when_own_uid_is_none() {
+        let channels = vec![
+            QueryChannel {
+                id: "1".to_owned(),
+                name: "Sala A".to_owned(),
+            },
+            QueryChannel {
+                id: "2".to_owned(),
+                name: "Sala B".to_owned(),
+            },
+        ];
+        let cfg = AutoChannelSettings::default();
+
+        // Only the bot itself (clid=42) is online, and own_uid is None (e.g. TS6 UID format mismatch):
+        // bot must NOT count itself, so server_users == 0 and disconnect is scheduled.
+        let bot_alone = QuerySnapshot {
+            channels: channels.clone(),
+            users: vec![user(42, "ts6-sha256-uid", "1")],
+        };
+        assert_eq!(
+            evaluate_connected_policy_with_client_id(&bot_alone, &cfg, "1", None, 42, None),
+            ConnectedDecision::ScheduleServerEmptyDisconnect
+        );
+
+        // Bot (clid=42) alone in Sala A while 1 real user is in Sala B:
+        // bot must NOT count itself, so it moves immediately to Sala B.
+        let user_in_other = QuerySnapshot {
+            channels,
+            users: vec![user(42, "ts6-sha256-uid", "1"), user(7, "real-user", "2")],
+        };
+        assert_eq!(
+            evaluate_connected_policy_with_client_id(&user_in_other, &cfg, "1", None, 42, None),
+            ConnectedDecision::MoveToMorePopulated {
+                id: "2".to_owned(),
+                name: "Sala B".to_owned(),
+            }
         );
     }
 }

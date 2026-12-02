@@ -236,8 +236,11 @@ pub async fn connect_teamspeak_with_events(
     let socket = UdpSocket::bind(bind_addr).await?;
     socket.connect(opts.address).await?;
 
+    let derived_ts3_uid = base64::engine::general_purpose::STANDARD
+        .encode(Sha1::digest(identity.public_key_base64().as_bytes()));
     let directory = Arc::new(RwLock::new(LiveDirectory {
         remote_host: opts.address.ip().to_string(),
+        own_uid: Some(derived_ts3_uid),
         ..Default::default()
     }));
     let (cmd_tx, cmd_rx) = mpsc::channel(128);
