@@ -2,7 +2,7 @@ name: Deploy Raspberry Pi
 
 on:
   push:
-    branches: [prod]
+    branches: [main]
 
 permissions:
   contents: read
