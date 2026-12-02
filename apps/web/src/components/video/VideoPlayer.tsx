@@ -370,6 +370,28 @@ function PlayerSliders({ model }: { model: VideoModel }) {
   );
 }
 
+function VideoStreamStats({ status }: { status: VideoStatus }) {
+  const current = status.currentVideo;
+  if (!current) return null;
+
+  return (
+    <div
+      className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400 tabular-nums"
+      aria-label="Informações da transmissão de vídeo"
+    >
+      <span>Origem: {videoProvider(current.provider)}</span>
+      <span>Estado: {videoStates[status.state]}</span>
+      <span>{status.resolution || "Resolução padrão"}</span>
+      <span>{status.fps} FPS</span>
+      <span>{status.bitrateKbps} kbps</span>
+      <span>{status.seekable ? "Seek habilitado" : "Fluxo contínuo"}</span>
+      {status.duration && status.duration > 0 ? (
+        <span>Duração: {videoTime(status.duration)}</span>
+      ) : null}
+    </div>
+  );
+}
+
 export function VideoPlayer() {
   const model = useVideoPlayer();
   const audio = useMusicPlayer();
@@ -394,8 +416,10 @@ export function VideoPlayer() {
         audioCurrent={audioCurrent}
         audioPaused={audio.status?.paused}
       />
-      {model.status?.currentVideo?.provider === "torrent" && (
+      {model.status?.currentVideo?.provider === "torrent" ? (
         <TorrentStats videoId={model.status.currentVideo.id} />
+      ) : (
+        model.status?.currentVideo && <VideoStreamStats status={model.status} />
       )}
       <Progress status={model.status} />
       <TransportControls model={model} audio={audio} />

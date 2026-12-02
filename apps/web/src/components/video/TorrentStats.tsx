@@ -4,6 +4,26 @@ import { videoApi } from "../../lib/video-api";
 import { useTorrentMetrics } from "../../state/torrent-metrics";
 import { videoSize } from "../../types/video";
 
+function swarmLabel(swarm: string): string {
+  switch (swarm) {
+    case "resolving_metadata":
+      return "Buscando metadados";
+    case "searching_peers":
+    case "waiting_peers":
+      return "Buscando peers";
+    case "connecting":
+      return "Conectando ao swarm";
+    case "buffering":
+      return "Preenchendo buffer";
+    case "recovering":
+      return "Recuperando conexão";
+    case "temporarily_unavailable":
+      return "Temporariamente indisponível";
+    default:
+      return "Conectado ao swarm";
+  }
+}
+
 export function TorrentStats({ videoId }: { videoId: string }) {
   const fetched = useQuery({
     queryKey: ["/videos/player"],
@@ -26,13 +46,7 @@ export function TorrentStats({ videoId }: { videoId: string }) {
       <span>Buffer: {videoSize(value.bufferBytes)}</span>
       <span>Cache: {videoSize(value.cacheBytes)}</span>
       <span>Temporário: {videoSize(value.temporaryBytes)}</span>
-      <span>
-        {value.swarm === "waiting_peers"
-          ? "Aguardando peers"
-          : value.swarm === "buffering"
-            ? "Carregando buffer"
-            : "Conectado ao swarm"}
-      </span>
+      <span>{swarmLabel(value.swarm)}</span>
     </div>
   );
 }

@@ -3,17 +3,17 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "apps/*",
+    "apps/web",
     "packages/*"
   ],
   "scripts": {
     "dev": "npm run dev:web",
     "build:dev": "npm run build:dev -w @soundbot/web",
-    "build": "npm run build -w @soundbot/server && npm run build -w @soundbot/web",
-    "dev:server": "npm run dev -w @soundbot/server",
+    "build": "npm run build -w @soundbot/web",
+    "dev:server": "cargo run --manifest-path apps/server-rust/Cargo.toml",
     "dev:web": "npm run dev -w @soundbot/web",
-    "typecheck": "npm run typecheck -w @soundbot/server && npm run typecheck -w @soundbot/web && npm run typecheck -w @soundbot/shared",
-    "test": "npm run test -w @soundbot/server",
+    "typecheck": "npm run typecheck -w @soundbot/web && npm run typecheck -w @soundbot/shared",
+    "test": "npm run test -w @soundbot/web",
     "lint": "eslint . --cache --cache-location .cache/eslint",
     "lint:fix": "npm run lint -- --fix",
     "format": "prettier . --write",

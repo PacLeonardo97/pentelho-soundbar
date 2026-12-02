@@ -1,7 +1,6 @@
 {
   "files": [],
   "references": [
-    { "path": "./apps/server/tsconfig.eslint.json" },
     { "path": "./apps/web/tsconfig.eslint.json" },
     { "path": "./packages/shared/tsconfig.json" }
   ]

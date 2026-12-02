@@ -4,11 +4,9 @@ import { createTypeScriptImportResolver } from "eslint-import-resolver-typescrip
 import ts from "typescript-eslint";
 
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const projects = [
-  "apps/server/tsconfig.eslint.json",
-  "apps/web/tsconfig.eslint.json",
-  "packages/shared/tsconfig.json",
-].map((path) => fileURLToPath(new URL(path, new URL("../../../", import.meta.url))));
+const projects = ["apps/web/tsconfig.eslint.json", "packages/shared/tsconfig.json"].map((path) =>
+  fileURLToPath(new URL(path, new URL("../../../", import.meta.url))),
+);
 export default [
   {
     files: ["**/*.ts", "**/*.tsx"],

@@ -1,13 +1,11 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package*.json ./
-COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/code-style/package.json packages/code-style/package.json
 COPY packages/code-style packages/code-style
 COPY scripts/prepare-hooks.mjs scripts/prepare-hooks.mjs
-COPY vendor vendor
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY apps/web apps/web
 COPY packages/shared packages/shared

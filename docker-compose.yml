@@ -1,28 +1,23 @@
 services:
   teamspeak-soundbot-server:
-    build: { context: ., dockerfile: apps/server/Dockerfile }
+    build: { context: ., dockerfile: apps/server-rust/Dockerfile }
     env_file: .env
     environment:
       # Always write inside the persistent mount, independent of host .env paths.
-      DATA_PATH: /app/apps/server/data
+      DATA_DIR: /app/data
+      DATA_PATH: /app/data
     restart: unless-stopped
     networks:
       - internal
       - teamspeak6_default
     volumes:
       - type: bind
-        source: ./apps/server/data
-        target: /app/apps/server/data
+        source: ./apps/server-rust/data
+        target: /app/data
         bind:
           create_host_path: false
     healthcheck:
-      test:
-        [
-          CMD,
-          node,
-          -e,
-          "fetch('http://127.0.0.1:3030/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-        ]
+      test: [CMD, curl, -fsS, "http://127.0.0.1:3030/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3

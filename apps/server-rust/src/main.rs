@@ -1,0 +1,141 @@
+use std::net::SocketAddr;
+
+use soundbot_server::app::{AppState, build_router};
+use soundbot_server::config::env::Environment;
+use soundbot_server::domain::audio::playback::PlaybackManager;
+use soundbot_server::domain::auto_channel::AutoChannelManager;
+use soundbot_server::domain::chat_handler::spawn_teamspeak_event_dispatcher;
+use soundbot_server::infrastructure::db::Database;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    soundbot_server::infrastructure::tls::initialize_crypto_provider();
+    let base_dir = std::env::current_dir()?;
+    let env = Environment::from_process(&base_dir)?;
+    env.storage.ensure_dirs()?;
+
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        let directive = format!(
+            "{},librqbit_dht=error,webrtc_ice=error,webrtc_mdns=error,webrtc::peer_connection=error,dtls::handshake::handshake_message_client_hello=error",
+            env.log_level
+        );
+        EnvFilter::new(directive)
+    });
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .json()
+        .init();
+
+    let db = Database::open(&env.storage.database_file)?;
+    let refresh = std::env::args().any(|arg| arg == "--refresh-capabilities");
+    let capabilities =
+        soundbot_server::infrastructure::hardware::capabilities::HardwareCapabilities::initialize(
+            &db,
+            refresh,
+            &env.storage,
+        )
+        .await?;
+    let port = env.server_port;
+    let state = AppState::with_capabilities(env, db, std::sync::Arc::new(capabilities))?;
+
+    // Start live TeamSpeak event dispatcher (directory updates, disconnects, chat commands).
+    spawn_teamspeak_event_dispatcher(state.clone());
+
+    // Start Audio/Music Playback Worker (automatically consumes queued sounds & music and streams Opus to TS).
+    PlaybackManager::spawn_worker(state.clone());
+
+    // Start Auto-Channel Manager loop (polls ServerQuery and moves bot to the channel with most users).
+    AutoChannelManager::spawn_loop(state.clone());
+
+    // Pre-warm the BitTorrent/DHT session in the background so trackerless magnets resolve fast.
+    let torrent_warmup = state.torrent.clone();
+    tokio::spawn(async move {
+        if let Err(err) = torrent_warmup.ensure_session().await {
+            tracing::warn!(error = %err, "background BitTorrent DHT session warm-up failed");
+        }
+    });
+
+    // When Auto-Channel is disabled, connect directly on startup if TS_HOST is configured.
+    if !state.settings.auto_channel().enabled {
+        spawn_teamspeak_autoconnect(state.clone());
+    }
+
+    let router = build_router(state.clone());
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(%addr, "soundbot-server (Rust) listening");
+
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    let _ = state.teamspeak.disconnect().await;
+    tracing::info!("soundbot-server (Rust) shut down cleanly");
+    Ok(())
+}
+
+fn spawn_teamspeak_autoconnect(state: AppState) {
+    tokio::spawn(async move {
+        let mut backoff_secs = 5u64;
+        loop {
+            let conn = state.settings.connection();
+            let host = conn
+                .host
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| state.env.ts_host.clone());
+            if host.trim().is_empty() {
+                return;
+            }
+            let port = conn.port.unwrap_or(state.env.ts_port);
+            let app_cfg = state.settings.application();
+
+            match state
+                .teamspeak
+                .connect(&state.env, &host, port, &app_cfg.bot_name, &app_cfg.channel)
+                .await
+            {
+                Ok(status) => {
+                    tracing::info!(?status, "TeamSpeak auto-connect succeeded");
+                    if let Ok(val) = serde_json::to_value(&status) {
+                        state.broadcast("bot.connected", val);
+                    }
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        retry_in_secs = backoff_secs,
+                        "TeamSpeak auto-connect failed, retrying"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+                    backoff_secs = (backoff_secs * 2).min(60);
+                }
+            }
+        }
+    });
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}

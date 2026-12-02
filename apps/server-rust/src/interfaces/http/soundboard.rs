@@ -1,0 +1,497 @@
+use axum::body::Body;
+use axum::extract::{Multipart, Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::AsyncWriteExt;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::domain::commands::{command_from_name, validate_trigger};
+use crate::infrastructure::audio_probe::inspect_audio;
+use crate::infrastructure::repositories::soundboard::{
+    Command, NewCommand, NewSound, Sound, SoundboardRepository,
+};
+use crate::interfaces::http::auth::OkResponse;
+use crate::shared::error::{AppError, AppResult};
+use crate::shared::security::assert_scoped_path;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateSoundRequest {
+    pub name: Option<String>,
+    pub volume: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCommandRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub trigger: Option<String>,
+    pub sound_id: i64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub cooldown_seconds: i64,
+    #[serde(default = "default_permission")]
+    pub permission: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateCommandRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub trigger: Option<String>,
+    pub sound_id: Option<i64>,
+    pub enabled: Option<bool>,
+    pub cooldown_seconds: Option<i64>,
+    pub permission: Option<String>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+fn default_permission() -> String {
+    "everyone".to_owned()
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/sounds", get(list_sounds).post(upload_sound))
+        .route(
+            "/api/sounds/{id}",
+            get(get_sound).patch(update_sound).delete(delete_sound),
+        )
+        .route("/api/sounds/{id}/stream", get(stream_sound))
+        .route("/api/commands", get(list_commands).post(create_command))
+        .route(
+            "/api/commands/{id}",
+            get(get_command)
+                .patch(update_command)
+                .delete(delete_command),
+        )
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/sounds",
+    responses((status = 200, body = Vec<Sound>))
+)]
+pub async fn list_sounds(State(state): State<AppState>) -> AppResult<Json<Vec<Sound>>> {
+    let repo = SoundboardRepository::new(state.db.clone());
+    Ok(Json(repo.list_sounds()?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/sounds/{id}",
+    params(("id" = i64, Path, description = "Sound ID")),
+    responses(
+        (status = 200, body = Sound),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn get_sound(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Sound>> {
+    validate_positive_id(id)?;
+    let repo = SoundboardRepository::new(state.db.clone());
+    let sound = repo
+        .get_sound(id)?
+        .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
+    Ok(Json(sound))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/sounds",
+    responses(
+        (status = 200, body = Sound),
+        (status = 400, body = crate::shared::error::ErrorBody),
+        (status = 413, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn upload_sound(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> AppResult<Json<Sound>> {
+    let field = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::bad_request(format!("Falha no upload: {err}")))?
+        .ok_or_else(|| AppError::bad_request("Arquivo obrigatório"))?;
+
+    let raw_name = field.file_name().unwrap_or("").to_owned();
+    let original_name: String = raw_name
+        .chars()
+        .filter(|c| (*c as u32) > 31 && *c != '/' && *c != '\\')
+        .take(100)
+        .collect();
+    if original_name.is_empty() {
+        return Err(AppError::bad_request("Nome de arquivo inválido"));
+    }
+
+    let op = state.settings.operational();
+    let max_bytes = u64::from(op.max_upload_size_mb) * 1_048_576;
+    let sounds_dir = &state.env.storage.sounds_dir;
+    tokio::fs::create_dir_all(sounds_dir).await?;
+
+    let file_id = Uuid::new_v4();
+    let temp_path = sounds_dir.join(format!("{file_id}.upload"));
+    assert_scoped_path(sounds_dir, &temp_path)?;
+
+    let write_res = write_multipart_to_file(field, &temp_path, max_bytes).await;
+    if let Err(err) = write_res {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(err);
+    }
+
+    let audio = match inspect_audio(&temp_path, op.max_audio_duration_seconds).await {
+        Ok(info) => info,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(err);
+        }
+    };
+
+    let stored = format!("{file_id}.{}", audio.extension);
+    let final_path = sounds_dir.join(&stored);
+    assert_scoped_path(sounds_dir, &final_path)?;
+    tokio::fs::rename(&temp_path, &final_path).await?;
+
+    let meta = tokio::fs::metadata(&final_path).await?;
+    let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+    let display_name = strip_extension(&original_name);
+
+    let repo = SoundboardRepository::new(state.db.clone());
+    let created = match repo.insert_sound(&NewSound {
+        name: display_name,
+        original_filename: original_name,
+        stored_filename: stored.clone(),
+        file_path: stored,
+        mime_type: audio.mime_type.to_owned(),
+        size_bytes,
+        duration_ms: audio.duration_ms,
+        volume: 50,
+    }) {
+        Ok(row) => row,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&final_path).await;
+            return Err(err);
+        }
+    };
+
+    if let Ok(val) = serde_json::to_value(&created) {
+        state.broadcast("sound.created", val);
+    }
+    Ok(Json(created))
+}
+
+async fn write_multipart_to_file(
+    mut field: axum::extract::multipart::Field<'_>,
+    dest: &std::path::Path,
+    max_bytes: u64,
+) -> AppResult<()> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .await?;
+    let mut written: u64 = 0;
+
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|err| AppError::bad_request(format!("Falha ao ler upload: {err}")))?
+    {
+        written = written.saturating_add(chunk.len() as u64);
+        if written > max_bytes {
+            return Err(AppError::payload_too_large(
+                "Arquivo excede o limite de upload",
+            ));
+        }
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(())
+}
+
+fn strip_extension(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/sounds/{id}",
+    params(("id" = i64, Path, description = "Sound ID")),
+    request_body = UpdateSoundRequest,
+    responses((status = 200, body = Option<Sound>))
+)]
+pub async fn update_sound(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateSoundRequest>,
+) -> AppResult<Json<Option<Sound>>> {
+    validate_positive_id(id)?;
+    let trimmed_name = body.name.map(|n| n.trim().to_owned());
+    if let Some(ref n) = trimmed_name
+        && (n.is_empty() || n.len() > 100)
+    {
+        return Err(AppError::bad_request("Nome do som inválido"));
+    }
+    if let Some(vol) = body.volume
+        && !(0..=100).contains(&vol)
+    {
+        return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
+    }
+    let repo = SoundboardRepository::new(state.db.clone());
+    let updated = repo.update_sound(id, trimmed_name.as_deref(), body.volume)?;
+    if let Some(ref row) = updated
+        && let Ok(val) = serde_json::to_value(row)
+    {
+        state.broadcast("sound.updated", val);
+    }
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/sounds/{id}",
+    params(("id" = i64, Path, description = "Sound ID")),
+    responses(
+        (status = 200, body = OkResponse),
+        (status = 404, body = crate::shared::error::ErrorBody),
+        (status = 409, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn delete_sound(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<OkResponse>> {
+    validate_positive_id(id)?;
+    let repo = SoundboardRepository::new(state.db.clone());
+    let row = repo
+        .get_sound(id)?
+        .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
+    let deps = repo.count_sound_dependencies(id)?;
+    if deps.commands > 0 || deps.events > 0 {
+        return Err(AppError::conflict(format!(
+            "Som possui {} comandos e {} eventos associados",
+            deps.commands, deps.events
+        )));
+    }
+    let sounds_dir = &state.env.storage.sounds_dir;
+    let full_path = sounds_dir.join(&row.file_path);
+    assert_scoped_path(sounds_dir, &full_path)?;
+    repo.delete_sound(id)?;
+    let _ = tokio::fs::remove_file(&full_path).await;
+    state.broadcast("sound.deleted", json!({ "id": id }));
+    Ok(Json(OkResponse { ok: true }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/sounds/{id}/stream",
+    params(("id" = i64, Path, description = "Sound ID")),
+    responses(
+        (status = 200, description = "Audio file stream"),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn stream_sound(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> AppResult<Response> {
+    validate_positive_id(id)?;
+    let repo = SoundboardRepository::new(state.db.clone());
+    let row = repo
+        .get_sound(id)?
+        .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
+    let sounds_dir = &state.env.storage.sounds_dir;
+    let full_path = sounds_dir.join(&row.file_path);
+    assert_scoped_path(sounds_dir, &full_path)?;
+    let bytes = tokio::fs::read(&full_path).await?;
+    let content_type = HeaderValue::from_str(&row.mime_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, content_type);
+    Ok(response)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/commands",
+    responses((status = 200, body = Vec<Command>))
+)]
+pub async fn list_commands(State(state): State<AppState>) -> AppResult<Json<Vec<Command>>> {
+    let repo = SoundboardRepository::new(state.db.clone());
+    Ok(Json(repo.list_commands()?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/commands/{id}",
+    params(("id" = i64, Path, description = "Command ID")),
+    responses((status = 200, body = Option<Command>))
+)]
+pub async fn get_command(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Option<Command>>> {
+    validate_positive_id(id)?;
+    let repo = SoundboardRepository::new(state.db.clone());
+    Ok(Json(repo.get_command(id)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/commands",
+    request_body = CreateCommandRequest,
+    responses(
+        (status = 200, body = Command),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn create_command(
+    State(state): State<AppState>,
+    Json(body): Json<CreateCommandRequest>,
+) -> AppResult<Json<Command>> {
+    let name = body.name.trim().to_owned();
+    validate_command_fields(
+        &name,
+        &body.description,
+        body.sound_id,
+        body.cooldown_seconds,
+        &body.permission,
+    )?;
+    let raw_trigger = body.trigger.unwrap_or_else(|| command_from_name(&name));
+    let trig = validate_trigger(&raw_trigger)?;
+
+    let repo = SoundboardRepository::new(state.db.clone());
+    let created = repo.insert_command(&NewCommand {
+        name,
+        description: body.description,
+        trigger: trig,
+        sound_id: body.sound_id,
+        enabled: i64::from(body.enabled),
+        cooldown_seconds: body.cooldown_seconds,
+        permission: body.permission,
+    })?;
+    if let Ok(val) = serde_json::to_value(&created) {
+        state.broadcast("command.created", val);
+    }
+    Ok(Json(created))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/commands/{id}",
+    params(("id" = i64, Path, description = "Command ID")),
+    request_body = UpdateCommandRequest,
+    responses(
+        (status = 200, body = Command),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn update_command(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateCommandRequest>,
+) -> AppResult<Json<Command>> {
+    validate_positive_id(id)?;
+    let repo = SoundboardRepository::new(state.db.clone());
+    let old = repo
+        .get_command(id)?
+        .ok_or_else(|| AppError::not_found("Comando não encontrado"))?;
+
+    let name = body.name.map_or(old.name, |n| n.trim().to_owned());
+    let description = body.description.unwrap_or(old.description);
+    let trigger = match body.trigger {
+        Some(raw) => validate_trigger(&raw)?,
+        None => old.trigger,
+    };
+    let sound_id = body.sound_id.unwrap_or(old.sound_id);
+    let enabled = body.enabled.map_or(old.enabled, i64::from);
+    let cooldown_seconds = body.cooldown_seconds.unwrap_or(old.cooldown_seconds);
+    let permission = body.permission.unwrap_or(old.permission);
+
+    validate_command_fields(&name, &description, sound_id, cooldown_seconds, &permission)?;
+
+    let updated = repo.update_command(
+        id,
+        &NewCommand {
+            name,
+            description,
+            trigger,
+            sound_id,
+            enabled,
+            cooldown_seconds,
+            permission,
+        },
+    )?;
+    if let Ok(val) = serde_json::to_value(&updated) {
+        state.broadcast("command.updated", val);
+    }
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/commands/{id}",
+    params(("id" = i64, Path, description = "Command ID")),
+    responses((status = 200, body = OkResponse))
+)]
+pub async fn delete_command(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<OkResponse>> {
+    validate_positive_id(id)?;
+    let repo = SoundboardRepository::new(state.db.clone());
+    repo.delete_command(id)?;
+    state.broadcast("command.deleted", json!({ "id": id }));
+    Ok(Json(OkResponse { ok: true }))
+}
+
+fn validate_positive_id(id: i64) -> AppResult<()> {
+    if id <= 0 {
+        return Err(AppError::bad_request("ID inválido"));
+    }
+    Ok(())
+}
+
+fn validate_command_fields(
+    name: &str,
+    description: &str,
+    sound_id: i64,
+    cooldown_seconds: i64,
+    permission: &str,
+) -> AppResult<()> {
+    if name.is_empty() || name.len() > 100 {
+        return Err(AppError::bad_request("Nome do comando inválido"));
+    }
+    if description.len() > 500 {
+        return Err(AppError::bad_request("Descrição excede 500 caracteres"));
+    }
+    validate_positive_id(sound_id)?;
+    if !(0..=86_400).contains(&cooldown_seconds) {
+        return Err(AppError::bad_request(
+            "Cooldown fora do intervalo permitido",
+        ));
+    }
+    if permission != "everyone" && permission != "admin" {
+        return Err(AppError::bad_request("Permissão inválida"));
+    }
+    Ok(())
+}

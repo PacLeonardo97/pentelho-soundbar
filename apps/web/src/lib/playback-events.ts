@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { usePlaybackTimeline } from "../state/playback-timeline";
+import { applyPrefetchStatus } from "../state/prefetch-status";
 import { applyVideoEvent } from "./video-events";
 
 type EventMessage = { type: string; payload: unknown };
@@ -73,6 +74,12 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   if (!isEvent(message)) return;
 
   const { type, payload } = message;
+  if (type === "prefetch.status") {
+    applyPrefetchStatus(payload);
+
+    return;
+  }
+
   const refresh = (key: string) => void queryClient.invalidateQueries({ queryKey: [key] });
   if (type === "settings.updated") {
     refresh("/settings");

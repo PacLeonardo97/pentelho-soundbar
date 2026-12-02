@@ -36,6 +36,19 @@ dist/
 .cache/
 *.tsbuildinfo
 
-/apps/server/data/**
-!/apps/server/data/**/
-!/apps/server/data/**/.gitkeep
+# Rust backend (apps/server-rust)
+/apps/server-rust/target/
+**/target/
+**/*.rs.bk
+**/*.profraw
+**/*.profdata
+lcov.info
+/apps/server-rust/data/**
+!/apps/server-rust/data/**/
+!/apps/server-rust/data/**/.gitkeep
+/apps/server-rust/.env
+/apps/server-rust/.env.*
+!/apps/server-rust/.env.example
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

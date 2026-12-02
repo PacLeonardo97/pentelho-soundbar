@@ -1,0 +1,30 @@
+services:
+  soundbot-rust:
+    build:
+      context: ../..
+      dockerfile: apps/server-rust/Dockerfile
+    container_name: soundbot-rust
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - SERVER_PORT=3030
+      - DATA_DIR=/app/data
+    ports:
+      - "3030:3030"
+    volumes:
+      - soundbot_data:/app/data
+    read_only: false
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3030/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  soundbot_data:
+    external: false

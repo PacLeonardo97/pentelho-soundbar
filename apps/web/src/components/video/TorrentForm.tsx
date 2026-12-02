@@ -37,43 +37,59 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
       {model.error && <Alert>{model.error}</Alert>}
       {model.metadata && (
         <div className="grid gap-2 rounded-xl border border-[#2a3547] bg-[#111a29] p-4 text-sm text-slate-300">
-          <strong>{model.metadata.name}</strong>
-          <span>
-            Total: {videoSize(model.metadata.totalBytes)} · Peers na resolução:{" "}
-            {model.metadata.peers}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>{model.metadata.name}</strong>
+            <span className="rounded-full border border-[#2a3547] px-2 py-0.5 text-xs text-slate-300">
+              {model.metadata.declaredOnly ? "Metadados declarados" : "Metadados verificados"}
+            </span>
+          </div>
+          <span className="tabular-nums">
+            Info hash: {model.metadata.infoHash.slice(0, 12)}… · Total:{" "}
+            {model.metadata.totalBytes > 0 ? videoSize(model.metadata.totalBytes) : "Desconhecido"}{" "}
+            · Peers na resolução: {model.metadata.peers}
           </span>
+          {model.metadata.declaredOnly && (
+            <p className="text-sky-300">
+              {model.metadata.notice ??
+                "Metadados completos pendentes do swarm. Você já pode adicionar à fila; os metadados e o arquivo de vídeo serão resolvidos automaticamente ao iniciar a reprodução."}
+            </p>
+          )}
           {!model.valid && (
             <p className="text-amber-300">
               Magnet alterado. Busque as informações novamente antes de adicionar.
             </p>
           )}
-          <label htmlFor="torrent-file" className="grid gap-2">
-            <span className={labelText}>Arquivo de vídeo</span>
-            <form.AppField name="fileIndex">
-              {(input) => (
-                <input.SelectInput
-                  id="torrent-file"
-                  className={field}
-                  required
-                  disabled={!model.valid || model.pending}
-                >
-                  <option value="">Selecione o arquivo</option>
-                  {model.selectedFile &&
-                    !model.files?.data.some((file) => file.index === model.selectedFile!.index) && (
-                      <option value={model.selectedFile.index}>
-                        {model.selectedFile.path} · {videoSize(model.selectedFile.sizeBytes)}
+          {!model.metadata.declaredOnly && (
+            <label htmlFor="torrent-file" className="grid gap-2">
+              <span className={labelText}>Arquivo de vídeo</span>
+              <form.AppField name="fileIndex">
+                {(input) => (
+                  <input.SelectInput
+                    id="torrent-file"
+                    className={field}
+                    required
+                    disabled={!model.valid || model.pending}
+                  >
+                    <option value="">Selecione o arquivo</option>
+                    {model.selectedFile &&
+                      !model.files?.data.some(
+                        (file) => file.index === model.selectedFile!.index,
+                      ) && (
+                        <option value={model.selectedFile.index}>
+                          {model.selectedFile.path} · {videoSize(model.selectedFile.sizeBytes)}
+                        </option>
+                      )}
+                    {model.files?.data.map((file) => (
+                      <option key={file.index} value={file.index}>
+                        {file.path} · {videoSize(file.sizeBytes)}
                       </option>
-                    )}
-                  {model.files?.data.map((file) => (
-                    <option key={file.index} value={file.index}>
-                      {file.path} · {videoSize(file.sizeBytes)}
-                    </option>
-                  ))}
-                </input.SelectInput>
-              )}
-            </form.AppField>
-          </label>
-          {(model.files?.meta.totalPages ?? 0) > 1 && (
+                    ))}
+                  </input.SelectInput>
+                )}
+              </form.AppField>
+            </label>
+          )}
+          {!model.metadata.declaredOnly && (model.files?.meta.totalPages ?? 0) > 1 && (
             <div className="flex items-center justify-between gap-2">
               <Button
                 type="button"
