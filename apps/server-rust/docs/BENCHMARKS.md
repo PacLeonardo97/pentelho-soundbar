@@ -9,3 +9,7 @@ Startups com snapshot completo não executam detectores. Consultas de runtime us
 ## Rustls e handshake WebRTC
 
 A seleção do provedor é feita na inicialização; chamadas posteriores consultam o provedor instalado e não o substituem. Não foram medidos ganhos de desempenho criptográfico. O teste de regressão usa somente peers locais e não depende de FFmpeg ou serviços externos.
+
+## Controles reais de reprodução de vídeo
+
+O pipeline de vídeo fornece PCM estéreo de 48 kHz em frames de 20 ms (3840 bytes). O ganho é aplicado em memória, e um processo FFmpeg adicional codifica Opus com uma thread; o processo que lê/decodifica o vídeo permanece aberto durante mudanças de volume. Pause/resume e seek substituem o segmento de mídia, preservando a conexão WebRTC e os limites de threads existentes. Não foram medidos throughput, latência de retomada ou consumo em Raspberry Pi; o teste de áudio verifica efeito funcional, não um benchmark de capacidade.

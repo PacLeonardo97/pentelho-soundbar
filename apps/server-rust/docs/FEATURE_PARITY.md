@@ -30,3 +30,7 @@ O registry amplia a infraestrutura Rust sem alterar contratos HTTP/WebSocket, co
 ## Rustls e handshake WebRTC
 
 A correção seleciona um provedor criptográfico explícito sem mudar SDP, VP8/Opus, autenticação ou verificações de certificados. Um provedor já configurado por uma aplicação que incorpora o backend é preservado.
+
+## Controles reais de reprodução de vídeo
+
+Pause encerra o segmento de mídia e congela a posição; resume retoma a partir desse ponto sem reconstruir peers/tracks WebRTC. Seek reinicia somente o segmento FFmpeg e mantém sequência, timestamps, SSRC e PictureID VP8 via VideoRtpContinuity. O volume usa ganho sobre PCM s16le antes de Opus, sem reiniciar/reabrir a fonte de vídeo. A posição vem do RTP de vídeo efetivamente encaminhado, não do tempo de vida do processo. Eventos video:state, video:progress, video:paused e video:resumed mantêm o frontend sincronizado.

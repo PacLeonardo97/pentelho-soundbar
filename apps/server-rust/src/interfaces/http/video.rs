@@ -354,7 +354,7 @@ pub async fn seek_video(
     if !body.position.is_finite() || body.position < 0.0 {
         return Err(AppError::bad_request("Posição inválida"));
     }
-    Ok(Json(state.video_player.seek(body.position)))
+    Ok(Json(state.video_player.seek(&state, body.position).await?))
 }
 
 #[utoipa::path(post, path = "/api/videos/player/volume", request_body = VideoVolumeRequest, responses((status = 200, body = VideoPlaybackStatus)))]
@@ -365,7 +365,9 @@ pub async fn video_volume(
     if body.volume > 100 {
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
-    Ok(Json(state.video_player.set_volume(body.volume)))
+    Ok(Json(
+        state.video_player.set_volume(&state, body.volume).await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/videos/player/stop", responses((status = 200, body = VideoPlaybackStatus)))]
@@ -374,13 +376,13 @@ pub async fn stop_video(State(state): State<AppState>) -> Json<VideoPlaybackStat
 }
 
 #[utoipa::path(post, path = "/api/videos/player/pause", responses((status = 200, body = VideoPlaybackStatus)))]
-pub async fn pause_video(State(state): State<AppState>) -> Json<VideoPlaybackStatus> {
-    Json(state.video_player.pause())
+pub async fn pause_video(State(state): State<AppState>) -> AppResult<Json<VideoPlaybackStatus>> {
+    Ok(Json(state.video_player.pause(&state).await?))
 }
 
 #[utoipa::path(post, path = "/api/videos/player/resume", responses((status = 200, body = VideoPlaybackStatus)))]
-pub async fn resume_video(State(state): State<AppState>) -> Json<VideoPlaybackStatus> {
-    Json(state.video_player.resume())
+pub async fn resume_video(State(state): State<AppState>) -> AppResult<Json<VideoPlaybackStatus>> {
+    Ok(Json(state.video_player.resume(&state).await?))
 }
 
 #[utoipa::path(post, path = "/api/videos/player/next", responses((status = 200, body = VideoPlaybackStatus)))]

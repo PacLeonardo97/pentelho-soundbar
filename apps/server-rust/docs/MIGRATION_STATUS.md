@@ -32,3 +32,7 @@ Registry de capacidades adicionado ao startup Rust, com migration local 010, sna
 ## Rustls e handshake WebRTC
 
 A inicialização agora instala explicitamente o provedor Rustls ring antes de iniciar serviços. O mesmo inicializador idempotente protege AppState e WebRtcPublisher quando usados como biblioteca. Corrige o panic DTLS causado pela unificação das features ring (WebRTC) e aws-lc-rs (librqbit/HTTP).
+
+## Controles reais de reprodução de vídeo
+
+Os endpoints de pause/resume, seek e volume agora controlam os processos de mídia reais por uma fila de comandos com confirmação. A lógica FFmpeg fica em domain/video/pipeline.rs, preservando o registry de capacidades e o fallback para software. Frontend e contratos de requisição/resposta permanecem intactos.

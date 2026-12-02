@@ -44,3 +44,7 @@ Fixtures cobrem inicialização/cache, snapshot incompleto, falha de detecção,
 ## Rustls e handshake WebRTC
 
 O teste de integração tests/webrtc_tls.rs inicia em processo sem CryptoProvider, constrói o publisher, verifica inicialização idempotente e concorrente, exercita o verifier Rustls usado pelo DTLS e completa a negociação ICE + DTLS entre peers locais sem STUN/TURN externo. Isso cobre a etapa de handshake que os testes anteriores de SDP/RTP não exercitavam.
+
+## Controles reais de reprodução de vídeo
+
+player_tests.rs valida os endpoints HTTP autenticados contra um pipeline FFmpeg real e um receptor WebRTC local: mede a energia do Opus decodificado para 100%, 25% e mute; verifica ausência de RTP e posição congelada no pause; seek durante pause preserva o estado; resume e seek para trás recuperam a região correta do áudio. Renomear a fonte aberta durante a mudança de volume prova que o vídeo não é reaberto. O teste também verifica continuidade RTP e permanência do peer. Há cobertura de seek até o fim, EOF natural, histórico concluído e comandos incompatíveis com estado idle.
