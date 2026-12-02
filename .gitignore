@@ -52,3 +52,5 @@ lcov.info
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+/compose.deploy.yml
