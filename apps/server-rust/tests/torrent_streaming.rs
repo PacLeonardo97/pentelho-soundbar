@@ -33,6 +33,26 @@ fn dht_table_merges_sqlite_nodes_with_standard_bootstrap_routers() {
 }
 
 #[test]
+fn dht_bootstrap_list_caps_persisted_sqlite_nodes() {
+    let db = Database::open_in_memory().expect("in-memory db");
+    let engine = TorrentEngine::new(db);
+
+    for i in 1..=50u8 {
+        let ip = format!("8.8.4.{i}");
+        assert!(engine.record_dht_node(&ip, 6881, "dht").expect("record"));
+    }
+
+    let addrs = engine.build_bootstrap_addrs();
+    // 4 standard routers + at most 4 SQLite nodes = 8 max (never 50+ transient peer IPs).
+    assert!(
+        addrs.len() <= 8,
+        "bootstrap list too large: {}",
+        addrs.len()
+    );
+    assert_eq!(addrs[0], "router.bittorrent.com:6881");
+}
+
+#[test]
 fn godfather_magnet_registers_opportunistically_and_persists_torrent_source() {
     let db = Database::open_in_memory().expect("in-memory db");
     let engine = TorrentEngine::new(db);
@@ -173,4 +193,182 @@ async fn live_godfather_trilogy_magnet_dht_resolve_and_stream() {
     assert_eq!(body.len(), 4096);
     // MKV/Matroska EBML header magic bytes: 1a 45 df a3
     assert_eq!(&body[..4], &[0x1a, 0x45, 0xdf, 0xa3]);
+}
+
+#[tokio::test]
+#[ignore = "requires live internet/DHT + ffmpeg for Godfather Trilogy multi-file RTP streaming test"]
+#[allow(clippy::too_many_lines)]
+async fn live_godfather_trilogy_multi_file_switch_and_ffmpeg_rtp() {
+    use std::process::Stdio;
+    use tokio::net::UdpSocket;
+    use tokio::process::Command;
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("soundbot_server=info,librqbit_dht=error")
+        .try_init();
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let engine = TorrentEngine::new(db);
+
+    let res = engine
+        .resolve_magnet_live(
+            GODFATHER_MAGNET,
+            Pagination {
+                page: 1,
+                limit: 20,
+                offset: 0,
+            },
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("resolve magnet live");
+    assert!(
+        res.files.data.len() >= 2,
+        "expected at least 2 video files in Godfather Trilogy"
+    );
+
+    // 1. Open Parte I (first video file) to populate the managed torrent in librqbit.
+    let first_idx = res.files.data[0].index;
+    let stream1 = engine
+        .open_http_stream(GODFATHER_MAGNET, Some(first_idx))
+        .await
+        .expect("open file 1");
+    eprintln!(
+        "OPENED FILE 1: idx={first_idx} name={} url={}",
+        stream1.file_name, stream1.url
+    );
+
+    // 2. Immediately open Parte II (second video file) on the SAME session (tests AlreadyManaged + update_only_files).
+    let second_idx = res.files.data[1].index;
+    let stream2 = engine
+        .open_http_stream(GODFATHER_MAGNET, Some(second_idx))
+        .await
+        .expect("open file 2");
+    eprintln!(
+        "OPENED FILE 2: idx={second_idx} name={} url={}",
+        stream2.file_name, stream2.url
+    );
+
+    // 3. Feed stream2's localhost HTTP Range URL into real ffmpeg -> VP8 RTP + PCM pipe:1 (matching pipeline.rs).
+    let rtp_sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind udp");
+    let rtp_port = rtp_sock.local_addr().expect("addr").port();
+
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-filter_threads",
+            "1",
+            "-nostdin",
+            "-re",
+            "-i",
+            &stream2.url,
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=30",
+            "-c:v",
+            "libvpx",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-lag-in-frames",
+            "0",
+            "-auto-alt-ref",
+            "0",
+            "-error-resilient",
+            "1",
+            "-threads",
+            "2",
+            "-b:v",
+            "1500k",
+            "-maxrate",
+            "1875k",
+            "-bufsize",
+            "1500k",
+            "-g",
+            "30",
+            "-payload_type",
+            "96",
+            "-f",
+            "rtp",
+            &format!("rtp://127.0.0.1:{rtp_port}?pkt_size=1200"),
+            "-map",
+            "0:a:0?",
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn ffmpeg");
+
+    let mut pcm_stdout = child.stdout.take().expect("pcm stdout");
+    let pcm_bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let pcm_bytes_reader = std::sync::Arc::clone(&pcm_bytes);
+    let pcm_task = tokio::spawn(async move {
+        let mut pcm_buf = [0u8; 3840];
+        while let Ok(n) = pcm_stdout.read(&mut pcm_buf).await {
+            if n == 0 {
+                break;
+            }
+            pcm_bytes_reader.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+
+    let mut buf = [0u8; 2048];
+    let mut rtp_packets = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while rtp_packets < 10 && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_secs(2), rtp_sock.recv(&mut buf)).await
+            && n >= 12
+            && (buf[1] & 0x7f) == 96
+        {
+            rtp_packets += 1;
+        } else if let Ok(Some(status)) = child.try_wait() {
+            let output = child.wait_with_output().await.expect("output");
+            panic!(
+                "ffmpeg exited early with {status}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    let _ = child.kill().await;
+    pcm_task.abort();
+    stream1
+        .stop_flag
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    stream2
+        .stop_flag
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let total_pcm = pcm_bytes.load(std::sync::atomic::Ordering::SeqCst);
+    eprintln!(
+        "RECEIVED {rtp_packets} LIVE VP8 RTP PACKETS + {total_pcm} PCM AUDIO BYTES FROM GODFATHER TORRENT!"
+    );
+    assert!(
+        rtp_packets >= 10,
+        "expected >= 10 VP8 RTP packets from torrent stream, got {rtp_packets}"
+    );
+    assert!(
+        total_pcm >= 3840,
+        "expected >= 3840 PCM audio bytes from torrent stream, got {total_pcm}"
+    );
 }

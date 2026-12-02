@@ -181,10 +181,16 @@ impl WebRtcPublisher {
             })
         }));
 
+        let trickle_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Some(tx) = ice_tx {
+            let enabled = Arc::clone(&trickle_enabled);
             pc.on_ice_candidate(Box::new(move |cand| {
                 let tx = tx.clone();
+                let enabled = Arc::clone(&enabled);
                 Box::pin(async move {
+                    if !enabled.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
                     if let Some(c) = cand
                         && let Ok(init) = c.to_json()
                     {
@@ -235,6 +241,7 @@ impl WebRtcPublisher {
             .local_description()
             .await
             .map_or(offer.sdp, |desc| desc.sdp);
+        trickle_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
 
         if let Some(old) = viewers.insert(viewer_id, ViewerPeer { pc }) {
             let _ = old.pc.close().await;

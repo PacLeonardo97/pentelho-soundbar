@@ -15,8 +15,13 @@ async fn main() -> anyhow::Result<()> {
     let env = Environment::from_process(&base_dir)?;
     env.storage.ensure_dirs()?;
 
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(env.log_level.clone()));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        let directive = format!(
+            "{},librqbit_dht=error,webrtc_ice=error,webrtc_mdns=error,webrtc::peer_connection=error,dtls::handshake::handshake_message_client_hello=error",
+            env.log_level
+        );
+        EnvFilter::new(directive)
+    });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .json()

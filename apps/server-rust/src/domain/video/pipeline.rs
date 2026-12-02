@@ -523,17 +523,21 @@ fn transmit_pcm(
     video: Arc<VideoClock>,
     errors: Arc<Mutex<String>>,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut frame = [0_u8; 3840];
-        let mut clock = AudioFrameClock::new();
+    // Continuously drain FFmpeg's stdout PCM pipe into a bounded async queue (~10 s = 512 × 20 ms)
+    // so FFmpeg never blocks on a full OS pipe buffer while encoding the first VP8 video keyframe
+    // (which would otherwise deadlock against `video.wait().await`).
+    let (tx, mut rx) = mpsc::channel::<[u8; 3840]>(512);
+    let reader_errors = Arc::clone(&errors);
+    let reader = tokio::spawn(async move {
         loop {
+            let mut frame = [0_u8; 3840];
             let mut filled = 0;
             while filled < frame.len() {
                 match pcm.read(&mut frame[filled..]).await {
                     Ok(0) => break,
                     Ok(count) => filled += count,
                     Err(error) => {
-                        append_error(&errors, &error.to_string());
+                        append_error(&reader_errors, &error.to_string());
                         return;
                     }
                 }
@@ -541,7 +545,15 @@ fn transmit_pcm(
             if filled == 0 {
                 break;
             }
-            frame[filled..].fill(0);
+            if tx.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    tokio::spawn(async move {
+        let mut clock = AudioFrameClock::new();
+        while let Some(frame) = rx.recv().await {
             video.wait().await;
             clock.wait().await;
             if let Err(error) = encoder
@@ -552,6 +564,7 @@ fn transmit_pcm(
                 break;
             }
         }
+        reader.abort();
         let _ = encoder.shutdown().await;
     })
 }
@@ -577,6 +590,9 @@ fn forward_video(
                 continue;
             }
             let timestamp = u32::from_be_bytes(buffer[4..8].try_into().expect("RTP timestamp"));
+            if first.is_none() {
+                tracing::info!("video pipeline receiving live VP8 RTP packets");
+            }
             let base = *first.get_or_insert(timestamp);
             let elapsed =
                 Duration::from_secs_f64(f64::from(timestamp.wrapping_sub(base)) / 90_000.0);
@@ -597,12 +613,17 @@ fn forward_audio(socket: UdpSocket, runtime: &Runtime, stopped: Arc<AtomicBool>)
     let continuity = Arc::clone(&runtime.continuity);
     tokio::spawn(async move {
         let mut buffer = [0_u8; 2048];
+        let mut logged_first = false;
         while !stopped.load(Ordering::SeqCst) {
             let Ok(count) = socket.recv(&mut buffer).await else {
                 break;
             };
             if count < 12 {
                 continue;
+            }
+            if !logged_first {
+                logged_first = true;
+                tracing::info!("video pipeline receiving live Opus RTP packets");
             }
             let packet = continuity
                 .lock()
@@ -747,9 +768,9 @@ fn video_output_args(state: &AppState, port: u16, hardware: bool) -> AppResult<V
     ]
     .map(str::to_owned)
     .into();
-    if !hardware {
+    if !hardware && let Some(idx) = args.iter().position(|a| a == "-threads") {
         args.splice(
-            0..0,
+            idx..idx,
             [
                 "-deadline",
                 "realtime",
