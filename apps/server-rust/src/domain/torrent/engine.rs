@@ -97,13 +97,80 @@ struct StoredResolution {
     files: Vec<TorrentFileEntry>,
 }
 
+/// Live `BitTorrent` swarm/buffer telemetry matching `@soundbot/shared`'s `TorrentMetrics`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentPlaybackMetrics {
+    pub peers: u32,
+    pub download_bytes_per_second: u64,
+    pub received_bytes: u64,
+    pub buffer_bytes: u64,
+    pub buffer_seconds: Option<f64>,
+    pub temporary_bytes: u64,
+    pub cache_bytes: u64,
+    pub swarm: String,
+}
+
 /// Active localhost HTTP Range stream backed by a live `librqbit::FileStream`.
 pub struct TorrentHttpStream {
     pub url: String,
     pub file_name: String,
     pub file_size: u64,
     pub info_hash: String,
+    pub chosen_idx: usize,
     pub stop_flag: Arc<AtomicBool>,
+    handle: Arc<ManagedTorrent>,
+}
+
+impl TorrentHttpStream {
+    /// Reads live swarm/buffer telemetry from the underlying `librqbit::ManagedTorrent`.
+    pub fn metrics(&self) -> TorrentPlaybackMetrics {
+        let stats = self.handle.stats();
+        let file_downloaded = stats
+            .file_progress
+            .get(self.chosen_idx)
+            .copied()
+            .unwrap_or(stats.progress_bytes);
+        let (peers, download_bps, fetched_bytes, checked_bytes) = match stats.live.as_ref() {
+            Some(live) => (
+                live.snapshot.peer_stats.live,
+                live.download_speed.as_bytes(),
+                live.snapshot.fetched_bytes,
+                live.snapshot.downloaded_and_checked_bytes,
+            ),
+            None => (0, 0, stats.progress_bytes, stats.progress_bytes),
+        };
+        let received_bytes = file_downloaded.max(fetched_bytes);
+        let temporary_bytes = fetched_bytes.saturating_sub(checked_bytes);
+        let cache_bytes = file_downloaded;
+        let buffer_bytes = file_downloaded;
+        let swarm = match stats.state {
+            librqbit::TorrentStatsState::Initializing { .. } => "resolving_metadata",
+            librqbit::TorrentStatsState::Error => "temporarily_unavailable",
+            librqbit::TorrentStatsState::Paused => "connecting",
+            librqbit::TorrentStatsState::Live => {
+                if peers == 0 {
+                    "searching_peers"
+                } else if received_bytes == 0 {
+                    "connecting"
+                } else {
+                    "connected"
+                }
+            }
+        }
+        .to_owned();
+
+        TorrentPlaybackMetrics {
+            peers,
+            download_bytes_per_second: download_bps,
+            received_bytes,
+            buffer_bytes,
+            buffer_seconds: None,
+            temporary_bytes,
+            cache_bytes,
+            swarm,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -438,10 +505,11 @@ impl TorrentEngine {
             list_only: true,
             ..Default::default()
         };
+        let canonical_magnet = parsed.canonical_uri();
 
         let live_result = tokio::time::timeout(
             timeout,
-            session.add_torrent(AddTorrent::from_url(raw_magnet.trim()), Some(opts)),
+            session.add_torrent(AddTorrent::from_url(&canonical_magnet), Some(opts)),
         )
         .await;
 
@@ -680,10 +748,11 @@ impl TorrentEngine {
                 only_files: preferred_file_index.map(|i| vec![i]),
                 ..Default::default()
             };
+            let canonical_magnet = parsed.canonical_uri();
 
             let response = tokio::time::timeout(
                 Duration::from_secs(45),
-                session.add_torrent(AddTorrent::from_url(raw_magnet.trim()), Some(opts)),
+                session.add_torrent(AddTorrent::from_url(&canonical_magnet), Some(opts)),
             )
             .await
             .map_err(|_| {
@@ -829,7 +898,9 @@ impl TorrentEngine {
             file_name,
             file_size,
             info_hash: parsed.info_hash,
+            chosen_idx,
             stop_flag,
+            handle,
         })
     }
 

@@ -15,7 +15,7 @@ use crate::config::constants::{
 };
 use crate::domain::audio::playback::RepeatMode;
 use crate::domain::prefetch::{PrefetchedVideoMedia, video_prefetch_key};
-use crate::domain::torrent::engine::TorrentHttpStream;
+use crate::domain::torrent::engine::{TorrentHttpStream, TorrentPlaybackMetrics};
 use crate::infrastructure::music_provider::normalize_youtube_video_url;
 use crate::infrastructure::repositories::queue::MediaQueueRepository;
 use crate::infrastructure::repositories::video::{VideoItem, VideoRepository};
@@ -55,6 +55,8 @@ pub struct VideoPlaybackStatus {
     pub bitrate_kbps: u32,
     pub seekable: bool,
     pub repeat: RepeatMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub torrent: Option<TorrentPlaybackMetrics>,
 }
 
 type IceCandidateEvent = (u64, String, Option<String>, Option<u16>);
@@ -91,6 +93,7 @@ impl VideoPlayerService {
                 bitrate_kbps: VIDEO_DEFAULT_BITRATE_KBPS,
                 seekable: false,
                 repeat: RepeatMode::Off,
+                torrent: None,
             })),
             session: Arc::new(Mutex::new(None)),
             started_tx: Arc::new(Mutex::new(None)),
@@ -138,7 +141,43 @@ impl VideoPlayerService {
         // Stop any existing broadcast cleanly before starting a new one.
         let _ = self.stop_broadcast(state).await;
 
+        // Immediately enter Connecting state for torrents so the UI displays live swarm status
+        // while metadata/peers are being resolved.
+        if video.provider == "torrent" && state.teamspeak.status().connected {
+            let initial_metrics = TorrentPlaybackMetrics {
+                swarm: "resolving_metadata".to_owned(),
+                ..Default::default()
+            };
+            {
+                let mut guard = self
+                    .inner
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.current_video = Some(video.clone());
+                guard.duration = if video.duration > 0.0 {
+                    Some(video.duration)
+                } else {
+                    None
+                };
+                guard.seekable = video.duration > 0.0;
+                guard.position = 0.0;
+                guard.viewers = 0;
+                guard.state = VideoPlayerState::Connecting;
+                guard.torrent = Some(initial_metrics.clone());
+            }
+            broadcast_video_state(state, &self.status());
+            broadcast_torrent_metrics(state, &video.id, &initial_metrics);
+        }
+
         let media_source = resolve_broadcast_media(state, &video).await?;
+        let live_torrent_metrics = match &media_source {
+            BroadcastMediaSource::TorrentStream(stream) => Some(stream.metrics()),
+            _ => None,
+        };
+        if let Some(ref metrics) = live_torrent_metrics {
+            self.update_torrent_metrics(Some(metrics.clone()));
+            broadcast_torrent_metrics(state, &video.id, metrics);
+        }
         // Torrent metadata initially has no duration. Probe only the application's
         // own Range endpoint, never a URL supplied directly by the caller.
         if video.duration <= 0.0
@@ -181,6 +220,7 @@ impl VideoPlayerService {
             guard.position = 0.0;
             guard.viewers = 0;
             guard.state = VideoPlayerState::Connecting;
+            guard.torrent = live_torrent_metrics;
         }
         broadcast_video_state(state, &self.status());
 
@@ -631,6 +671,14 @@ impl VideoPlayerService {
         }
     }
 
+    pub fn update_torrent_metrics(&self, metrics: Option<TorrentPlaybackMetrics>) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.torrent = metrics;
+    }
+
     pub fn stop(&self) -> VideoPlaybackStatus {
         let mut guard = self
             .inner
@@ -642,6 +690,7 @@ impl VideoPlayerService {
         guard.duration = None;
         guard.viewers = 0;
         guard.seekable = false;
+        guard.torrent = None;
         guard.clone()
     }
 
@@ -776,8 +825,29 @@ pub(super) fn can_use_vp8_hardware(
         && !failed.contains("vp8_v4l2m2m")
 }
 
-/// Broadcasts `video:state` with lowercase `state` matching the frontend WebSocket contract.
-pub fn broadcast_video_state(state: &AppState, status: &VideoPlaybackStatus) {
+/// Broadcasts `video:torrent` telemetry matching the frontend `TorrentStats` contract.
+pub(super) fn broadcast_torrent_metrics(
+    state: &AppState,
+    video_id: &str,
+    metrics: &TorrentPlaybackMetrics,
+) {
+    state.broadcast(
+        "video:torrent",
+        json!({
+            "videoId": video_id,
+            "peers": metrics.peers,
+            "downloadBytesPerSecond": metrics.download_bytes_per_second,
+            "receivedBytes": metrics.received_bytes,
+            "bufferBytes": metrics.buffer_bytes,
+            "bufferSeconds": metrics.buffer_seconds,
+            "temporaryBytes": metrics.temporary_bytes,
+            "cacheBytes": metrics.cache_bytes,
+            "swarm": metrics.swarm,
+        }),
+    );
+}
+
+fn broadcast_video_state(state: &AppState, status: &VideoPlaybackStatus) {
     if let Ok(mut val) = serde_json::to_value(status)
         && let Some(obj) = val.as_object_mut()
     {

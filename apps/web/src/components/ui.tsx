@@ -134,7 +134,7 @@ export function Panel({
       {...rest}
       onSubmit={onSubmit as never}
       className={cx(
-        "rounded-2xl border border-[#2a3547] bg-[#141d2b] p-5 shadow-lg shadow-black/10 sm:p-6",
+        "rounded-2xl border border-[#2a3547] bg-[#141d2b] p-5 shadow-lg shadow-black/10 sm:p-6 mb-4",
         className,
       )}
     >

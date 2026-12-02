@@ -7,6 +7,58 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const GODFATHER_MAGNET: &str = "magnet:?xt=urn:btih:55db73f1684502b45e934b749fefc94acbc523bb&dn=Trilogia+-+O+Poderoso+Chef%C3%A3o+720p+%281972%2C+1974+e+1990%29+Dual+%C3%81udio+BluRay+5.1+--+By+-+Lucas+Firmo&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce&tr=udp%3A%2F%2Ftracker.ccc.de%3A80%2Fannounce&tr=udp%3A%2F%2Ftracker.coppersurfer.tk%3A6969%2Fannounce&tr=udp%3A%2F%2F9.rarbg.com%3A2740%2Fannounce&tr=udp%3A%2F%2F9.rarbg.me%3A2790%2Fannounce&tr=udp%3A%2F%2Fexplodie.org%3A6969%2Fannounce";
+const GREYS_BASE32_MAGNET: &str = "magnet:?xt=urn:btih:h5kyn3m7bqpvmqcwuj3anwyocg4paybc&dn=Greys.Anatomy.S23E06.1080p.x265-ELiTE&xl=838450246&fc=6";
+
+#[test]
+fn base32_trackerless_magnet_canonicalizes_to_hex_for_librqbit() {
+    let parsed =
+        soundbot_server::domain::torrent::magnet::parse_magnet(GREYS_BASE32_MAGNET).expect("parse");
+    assert_eq!(parsed.info_hash.len(), 40);
+    assert!(parsed.info_hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(
+        parsed.display_name.as_deref(),
+        Some("Greys.Anatomy.S23E06.1080p.x265-ELiTE")
+    );
+    let canonical = parsed.canonical_uri();
+    assert!(canonical.starts_with(&format!("magnet:?xt=urn:btih:{}", parsed.info_hash)));
+    assert!(canonical.contains("&dn=Greys.Anatomy.S23E06.1080p.x265-ELiTE"));
+}
+
+#[test]
+fn torrent_playback_metrics_serializes_for_frontend_torrent_stats() {
+    use soundbot_server::domain::torrent::engine::TorrentPlaybackMetrics;
+    use soundbot_server::domain::video::player::VideoPlayerService;
+
+    let player = VideoPlayerService::new(true, 100);
+    let metrics = TorrentPlaybackMetrics {
+        peers: 6,
+        download_bytes_per_second: 1_258_291,
+        received_bytes: 19_398_656,
+        buffer_bytes: 16_777_216,
+        buffer_seconds: Some(12.5),
+        temporary_bytes: 39,
+        cache_bytes: 16_777_216,
+        swarm: "connected".to_owned(),
+    };
+    player.update_torrent_metrics(Some(metrics));
+
+    let status_json = serde_json::to_value(player.status()).expect("serialize status");
+    let torrent = status_json
+        .get("torrent")
+        .expect("torrent field present on VideoPlaybackStatus");
+    assert_eq!(torrent["peers"], 6);
+    assert_eq!(torrent["downloadBytesPerSecond"], 1_258_291);
+    assert_eq!(torrent["receivedBytes"], 19_398_656);
+    assert_eq!(torrent["bufferBytes"], 16_777_216);
+    assert_eq!(torrent["bufferSeconds"], 12.5);
+    assert_eq!(torrent["temporaryBytes"], 39);
+    assert_eq!(torrent["cacheBytes"], 16_777_216);
+    assert_eq!(torrent["swarm"], "connected");
+
+    // Stopping clears torrent telemetry cleanly.
+    let stopped_json = serde_json::to_value(player.stop()).expect("serialize stopped");
+    assert!(stopped_json.get("torrent").is_none());
+}
 
 #[test]
 fn dht_table_merges_sqlite_nodes_with_standard_bootstrap_routers() {
@@ -371,4 +423,44 @@ async fn live_godfather_trilogy_multi_file_switch_and_ffmpeg_rtp() {
         total_pcm >= 3840,
         "expected >= 3840 PCM audio bytes from torrent stream, got {total_pcm}"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires live internet/DHT access for trackerless Base32 magnet test"]
+async fn live_base32_trackerless_greys_anatomy_magnet_resolves() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("soundbot_server=info,librqbit_dht=error")
+        .try_init();
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let engine = TorrentEngine::new(db);
+
+    let res = engine
+        .resolve_magnet_live(
+            GREYS_BASE32_MAGNET,
+            Pagination {
+                page: 1,
+                limit: 20,
+                offset: 0,
+            },
+            Duration::from_secs(25),
+        )
+        .await
+        .expect("resolve trackerless base32 magnet");
+
+    eprintln!(
+        "GREYS RESOLVE: status={} info_hash={} title={:?} files={}",
+        res.metadata_status, res.info_hash, res.title, res.files.meta.total
+    );
+    for f in &res.files.data {
+        eprintln!(
+            "  file[{}]: {} ({} MB)",
+            f.index,
+            f.name,
+            f.size_bytes / (1024 * 1024)
+        );
+    }
+
+    assert_eq!(res.metadata_status, "resolved");
+    assert!(!res.files.data.is_empty());
 }

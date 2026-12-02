@@ -1,4 +1,7 @@
-use axum::extract::State;
+use axum::body::Body;
+use axum::extract::{Multipart, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -6,8 +9,24 @@ use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::infrastructure::teamspeak::client::{BotStatus, TsChannel, TsUser};
+use crate::infrastructure::teamspeak::avatar::{
+    load_bot_avatar, reset_bot_avatar, save_bot_avatar, upload_bot_avatar,
+};
+use crate::infrastructure::teamspeak::client::{BotStatus, TsChannel, TsUser, avatar_md5_hex};
 use crate::shared::error::{AppError, AppResult};
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotAvatarResponse {
+    pub md5: String,
+    pub bytes: usize,
+    pub custom: bool,
+    pub synced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +50,12 @@ pub fn routes() -> Router<AppState> {
         .route("/api/bot/reconnect", post(bot_reconnect))
         .route("/api/bot/join", post(bot_join))
         .route("/api/bot/leave", post(bot_leave))
+        .route(
+            "/api/bot/avatar",
+            get(get_bot_avatar)
+                .post(update_bot_avatar)
+                .delete(delete_bot_avatar),
+        )
         .route("/api/teamspeak/channels", get(list_channels))
         .route("/api/teamspeak/users", get(list_users))
 }
@@ -141,6 +166,112 @@ pub async fn bot_leave(State(state): State<AppState>) -> AppResult<Json<BotStatu
     state.broadcast("bot.channel.changed", json!(status));
     broadcast_auto_channel_status(&state);
     Ok(Json(status))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/bot/avatar",
+    responses((status = 200, description = "Current bot avatar image"))
+)]
+pub async fn get_bot_avatar(State(state): State<AppState>) -> AppResult<Response> {
+    let (bytes, mime, custom) = load_bot_avatar(&state.env.storage.data_root);
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-avatar-custom"),
+        HeaderValue::from_static(if custom { "true" } else { "false" }),
+    );
+    Ok(response)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/bot/avatar",
+    responses((status = 200, body = BotAvatarResponse))
+)]
+pub async fn update_bot_avatar(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> AppResult<Json<BotAvatarResponse>> {
+    let mut uploaded: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::bad_request(format!("Upload multipart inválido: {err}")))?
+    {
+        let name = field.name().unwrap_or("");
+        if name == "avatar" || name == "file" || uploaded.is_none() {
+            let data = field
+                .bytes()
+                .await
+                .map_err(|err| AppError::bad_request(format!("Falha ao ler arquivo: {err}")))?;
+            if !data.is_empty() {
+                uploaded = Some(data.to_vec());
+                break;
+            }
+        }
+    }
+
+    let bytes =
+        uploaded.ok_or_else(|| AppError::bad_request("Envie uma imagem no campo avatar"))?;
+    let _mime = save_bot_avatar(&state.env.storage.data_root, &bytes)?;
+    let md5 = avatar_md5_hex(&bytes);
+    let (synced, mode, warning) = sync_avatar_to_teamspeak(&state).await;
+
+    let res = BotAvatarResponse {
+        md5,
+        bytes: bytes.len(),
+        custom: true,
+        synced,
+        mode,
+        warning,
+    };
+    state.broadcast("bot.avatar.updated", json!(res));
+    Ok(Json(res))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/bot/avatar",
+    responses((status = 200, body = BotAvatarResponse))
+)]
+pub async fn delete_bot_avatar(
+    State(state): State<AppState>,
+) -> AppResult<Json<BotAvatarResponse>> {
+    reset_bot_avatar(&state.env.storage.data_root)?;
+    let (bytes, _mime, custom) = load_bot_avatar(&state.env.storage.data_root);
+    let md5 = avatar_md5_hex(&bytes);
+    let (synced, mode, warning) = sync_avatar_to_teamspeak(&state).await;
+
+    let res = BotAvatarResponse {
+        md5,
+        bytes: bytes.len(),
+        custom,
+        synced,
+        mode,
+        warning,
+    };
+    state.broadcast("bot.avatar.updated", json!(res));
+    Ok(Json(res))
+}
+
+async fn sync_avatar_to_teamspeak(state: &AppState) -> (bool, Option<String>, Option<String>) {
+    if !state.teamspeak.status().connected {
+        return (false, None, None);
+    }
+    match upload_bot_avatar(&state.teamspeak, &state.env.storage.data_root).await {
+        Ok(result) => (true, Some(result.mode), None),
+        Err(err) => {
+            tracing::warn!(error = %err, "saved bot avatar locally, but TS upload failed");
+            (false, None, Some(err.to_string()))
+        }
+    }
 }
 
 #[utoipa::path(

@@ -55,6 +55,9 @@ pub struct LiveDirectory {
     pub client_id: u16,
     pub channel_id: Option<String>,
     pub own_uid: Option<String>,
+    pub server_version: Option<String>,
+    pub server_extensions: Vec<String>,
+    pub remote_host: String,
 }
 
 #[derive(Debug, Clone)]
@@ -71,9 +74,22 @@ pub enum TsLiveEvent {
     Disconnected,
 }
 
+type CommandRowsReply = oneshot::Sender<AppResult<Vec<HashMap<String, String>>>>;
+
 enum OutgoingCmd {
     Exec(String),
-    Voice { frame: Vec<u8>, codec: u8 },
+    ExecWithResponse {
+        cmd: String,
+        reply: CommandRowsReply,
+    },
+    InitFileUpload {
+        cmd: String,
+        reply: oneshot::Sender<AppResult<HashMap<String, String>>>,
+    },
+    Voice {
+        frame: Vec<u8>,
+        codec: u8,
+    },
     Disconnect,
 }
 
@@ -89,6 +105,44 @@ impl TsConnectionHandle {
             .send(OutgoingCmd::Exec(cmd))
             .await
             .map_err(|_| AppError::conflict("Conexão TeamSpeak encerrada"))
+    }
+
+    pub async fn exec_command_rows(&self, cmd: String) -> AppResult<Vec<HashMap<String, String>>> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(OutgoingCmd::ExecWithResponse { cmd, reply: tx })
+            .await
+            .map_err(|_| AppError::conflict("Conexão TeamSpeak encerrada"))?;
+        tokio::time::timeout(Duration::from_secs(6), rx)
+            .await
+            .map_err(|_| AppError::service_unavailable("Timeout aguardando resposta do TeamSpeak"))?
+            .map_err(|_| AppError::conflict("Conexão TeamSpeak encerrada"))?
+    }
+
+    pub async fn init_file_upload(&self, cmd: String) -> AppResult<HashMap<String, String>> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(OutgoingCmd::InitFileUpload { cmd, reply: tx })
+            .await
+            .map_err(|_| AppError::conflict("Conexão TeamSpeak encerrada"))?;
+        tokio::time::timeout(Duration::from_secs(6), rx)
+            .await
+            .map_err(|_| {
+                AppError::service_unavailable("Timeout aguardando ftinitupload do TeamSpeak")
+            })?
+            .map_err(|_| AppError::conflict("Conexão TeamSpeak encerrada"))?
+    }
+
+    pub fn server_info(&self) -> (String, Option<String>, Vec<String>) {
+        let guard = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            guard.remote_host.clone(),
+            guard.server_version.clone(),
+            guard.server_extensions.clone(),
+        )
     }
 
     pub async fn send_voice(&self, frame: Vec<u8>, codec: u8) -> AppResult<()> {
@@ -155,6 +209,8 @@ struct SessionState {
     init_done: bool,
     connected_tx: Option<oneshot::Sender<AppResult<u16>>>,
     events_tx: Option<mpsc::UnboundedSender<TsLiveEvent>>,
+    pending_response: Option<(Vec<HashMap<String, String>>, CommandRowsReply)>,
+    pending_ft_upload: Option<oneshot::Sender<AppResult<HashMap<String, String>>>>,
 }
 
 /// Opens a live UDP connection to a `TeamSpeak` 3 / 6 server, completes the full
@@ -180,7 +236,10 @@ pub async fn connect_teamspeak_with_events(
     let socket = UdpSocket::bind(bind_addr).await?;
     socket.connect(opts.address).await?;
 
-    let directory = Arc::new(RwLock::new(LiveDirectory::default()));
+    let directory = Arc::new(RwLock::new(LiveDirectory {
+        remote_host: opts.address.ip().to_string(),
+        ..Default::default()
+    }));
     let (cmd_tx, cmd_rx) = mpsc::channel(128);
     let (connected_tx, connected_rx) = oneshot::channel();
 
@@ -212,6 +271,8 @@ pub async fn connect_teamspeak_with_events(
         init_done: false,
         connected_tx: Some(connected_tx),
         events_tx,
+        pending_response: None,
+        pending_ft_upload: None,
     };
 
     // Send Init1 Step 0 immediately.
@@ -264,6 +325,22 @@ async fn run_session_loop(mut state: SessionState, mut cmd_rx: mpsc::Receiver<Ou
                     OutgoingCmd::Exec(text) => {
                         if let Err(err) = state.send_command(PT_COMMAND, text.as_bytes(), false).await {
                             tracing::warn!(error = %err, "failed sending teamspeak command");
+                        }
+                    }
+                    OutgoingCmd::ExecWithResponse { cmd, reply } => {
+                        state.pending_response = Some((Vec::new(), reply));
+                        if let Err(err) = state.send_command(PT_COMMAND, cmd.as_bytes(), false).await
+                            && let Some((_, tx)) = state.pending_response.take()
+                        {
+                            let _ = tx.send(Err(err));
+                        }
+                    }
+                    OutgoingCmd::InitFileUpload { cmd, reply } => {
+                        state.pending_ft_upload = Some(reply);
+                        if let Err(err) = state.send_command(PT_COMMAND, cmd.as_bytes(), false).await
+                            && let Some(tx) = state.pending_ft_upload.take()
+                        {
+                            let _ = tx.send(Err(err));
                         }
                     }
                     OutgoingCmd::Voice { frame, codec } => {
@@ -776,6 +853,18 @@ impl SessionState {
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     dir.client_id = aclid;
+                    dir.server_version = first.get("virtualserver_version").cloned();
+                    if let Some(exts) = first
+                        .get("virtualserver_extensions")
+                        .or_else(|| first.get("extensions"))
+                    {
+                        dir.server_extensions = exts
+                            .split([',', ' ', ';'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_ascii_lowercase)
+                            .collect();
+                    }
                 }
                 tracing::info!(client_id = aclid, "connected to TeamSpeak server");
                 if let Some(tx) = self.connected_tx.take() {
@@ -927,19 +1016,37 @@ impl SessionState {
                     let _ = tx.send(TsLiveEvent::StreamNotification(notif));
                 }
             }
+            "notifystartupload" => {
+                if let Some(tx) = self.pending_ft_upload.take() {
+                    let _ = tx.send(Ok(first.clone()));
+                }
+            }
             "error" => {
                 let id = first.get("id").map_or("0", String::as_str);
                 if id != "0" {
                     let msg = first.get("msg").cloned().unwrap_or_default();
                     tracing::warn!(error_id = id, msg, "TeamSpeak server error");
+                    let err_text = format!("Erro TeamSpeak ({id}): {msg}");
                     if self.connected_tx.is_some() {
-                        self.fail_handshake(AppError::service_unavailable(format!(
-                            "Erro TeamSpeak ({id}): {msg}"
-                        )));
+                        self.fail_handshake(AppError::service_unavailable(err_text.clone()));
                     }
+                    if let Some((_, tx)) = self.pending_response.take() {
+                        let _ = tx.send(Err(AppError::service_unavailable(err_text.clone())));
+                    }
+                    if let Some(tx) = self.pending_ft_upload.take() {
+                        let _ = tx.send(Err(AppError::service_unavailable(err_text)));
+                    }
+                } else if let Some((collected, tx)) = self.pending_response.take() {
+                    let _ = tx.send(Ok(collected));
                 }
             }
-            _ => {}
+            other => {
+                if !other.starts_with("notify")
+                    && let Some((ref mut collected, _)) = self.pending_response
+                {
+                    collected.extend(rows);
+                }
+            }
         }
         Ok(())
     }

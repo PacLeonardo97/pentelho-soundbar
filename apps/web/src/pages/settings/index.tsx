@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { z } from "zod";
 
 import { AutoChannelSettings } from "../../components/autoChannel/AutoChannelSettings";
+import { BotAvatarSettings } from "../../components/settings/BotAvatarSettings";
 import { Alert, Button, PageHeader, Panel, SectionHeading } from "../../components/ui";
 import { muted } from "../../components/ui-styles";
 import { useAppForm } from "../../forms/form";
@@ -165,6 +166,7 @@ export function Settings() {
   return (
     <>
       <PageHeader title="Configurações" />
+      <BotAvatarSettings />
       {data ? (
         <GeneralSettingsForm initial={data} />
       ) : (

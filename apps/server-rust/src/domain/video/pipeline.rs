@@ -11,7 +11,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::player::{
-    BroadcastMediaSource, VideoPlayerState, can_use_vp8_hardware, select_hardware_decoder,
+    BroadcastMediaSource, VideoPlayerState, broadcast_torrent_metrics, can_use_vp8_hardware,
+    select_hardware_decoder,
 };
 use super::rtp_continuity::{RtpTrackKind, VideoRtpContinuity};
 use crate::app::AppState;
@@ -176,7 +177,15 @@ impl Runtime {
                     if last_progress.elapsed()>=Duration::from_millis(500) {
                         last_progress=Instant::now();
                         let status=self.state.video_player.status();
-                        self.state.broadcast("video:progress",serde_json::json!({"videoId":status.current_video.as_ref().map(|v|&v.id),"position":status.position,"duration":status.duration}));
+                        let video_id = status.current_video.as_ref().map(|v| v.id.as_str());
+                        self.state.broadcast("video:progress",serde_json::json!({"videoId":video_id,"position":status.position,"duration":status.duration}));
+                        if let BroadcastMediaSource::TorrentStream(ref stream) = self.media {
+                            let metrics = stream.metrics();
+                            self.state.video_player.update_torrent_metrics(Some(metrics.clone()));
+                            if let Some(vid) = video_id {
+                                broadcast_torrent_metrics(&self.state, vid, &metrics);
+                            }
+                        }
                     }
                     if let Some(segment)=self.segment.as_mut() {
                         match segment.outcome() {

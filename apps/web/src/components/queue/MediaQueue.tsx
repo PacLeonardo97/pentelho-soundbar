@@ -7,6 +7,7 @@ import { formatDuration } from "../../types/music";
 import { videoProvider, videoSize, videoTime } from "../../types/video";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoThumbnail } from "../video/VideoThumbnail";
+import { PrefetchBadge } from "./PrefetchBadge";
 
 const kindLabel: Record<UnifiedQueueItem["kind"], string> = {
   video: "Vídeo",
@@ -117,6 +118,7 @@ export function MediaQueue({ id = "media-queue-title" }: { id?: string }) {
                   <small className="block truncate text-xs text-slate-400 tabular-nums">
                     {itemSubtitle(item)}
                   </small>
+                  {index === 0 && <PrefetchBadge itemId={item.id} />}
                 </div>
                 <Button
                   variant="danger"

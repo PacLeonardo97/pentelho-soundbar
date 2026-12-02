@@ -10,6 +10,24 @@ pub struct ParsedMagnet {
     pub trackers: Vec<String>,
 }
 
+impl ParsedMagnet {
+    /// Builds a canonical `magnet:?xt=urn:btih:<40-char-hex>` URI that `librqbit`
+    /// always parses cleanly (avoiding `librqbit`'s uppercase-only Base32 restriction
+    /// and case-sensitive `urn:btih:` prefix check).
+    pub fn canonical_uri(&self) -> String {
+        let mut uri = format!("magnet:?xt=urn:btih:{}", self.info_hash);
+        if let Some(ref name) = self.display_name {
+            uri.push_str("&dn=");
+            uri.push_str(&percent_encode_component(name));
+        }
+        for tracker in &self.trackers {
+            uri.push_str("&tr=");
+            uri.push_str(&percent_encode_component(tracker));
+        }
+        uri
+    }
+}
+
 /// Validates and parses a `magnet:?` URI (supports 40-char hex or 32-char Base32 BTIH,
 /// optional `dn`/`xl`/`tr`, and trackerless magnets).
 pub fn parse_magnet(raw: &str) -> AppResult<ParsedMagnet> {
@@ -146,6 +164,19 @@ const fn from_hex(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 /// Rejects path traversal, absolute paths, drive letters, and null bytes in torrent file paths.

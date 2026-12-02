@@ -471,7 +471,7 @@ pub async fn resolve_torrent(
     } else {
         state
             .torrent
-            .resolve_magnet_live(&body.magnet, pagination, Duration::from_secs(12))
+            .resolve_magnet_live(&body.magnet, pagination, Duration::from_secs(25))
             .await?
     };
     Ok(Json(result))

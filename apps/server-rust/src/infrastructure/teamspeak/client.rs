@@ -120,6 +120,48 @@ impl TeamSpeakManager {
         handle.exec_command(cmd).await
     }
 
+    pub async fn exec_command_rows(
+        &self,
+        cmd: String,
+    ) -> AppResult<Vec<std::collections::HashMap<String, String>>> {
+        let handle = {
+            let guard = self
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .handle
+                .clone()
+                .ok_or_else(|| AppError::conflict("Bot desconectado"))?
+        };
+        handle.exec_command_rows(cmd).await
+    }
+
+    pub async fn init_file_upload(
+        &self,
+        cmd: String,
+    ) -> AppResult<std::collections::HashMap<String, String>> {
+        let handle = {
+            let guard = self
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .handle
+                .clone()
+                .ok_or_else(|| AppError::conflict("Bot desconectado"))?
+        };
+        handle.init_file_upload(cmd).await
+    }
+
+    pub fn server_info(&self) -> Option<(String, Option<String>, Vec<String>)> {
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.handle.as_ref().map(TsConnectionHandle::server_info)
+    }
+
     pub fn mark_disconnected(&self, error: Option<String>) -> BotStatus {
         let mut guard = self
             .inner
@@ -223,12 +265,30 @@ impl TeamSpeakManager {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.handle = Some(handle);
                 guard.client_id = clid;
-                guard.status = BotStatus {
+                let status = BotStatus {
                     connected: true,
                     channel_id: channel_id.or_else(|| Some("0".to_owned())),
                     error: None,
                 };
-                Ok(guard.status.clone())
+                guard.status = status.clone();
+                drop(guard);
+
+                // Publish the active bot avatar in the background (matching Node.js setBotAvatar).
+                let ts_bg = self.clone();
+                let data_dir = env.storage.data_root.clone();
+                tokio::spawn(async move {
+                    // Brief pause so initial notifycliententerview populates own_uid for TS6 S3.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    if let Err(err) = crate::infrastructure::teamspeak::avatar::upload_bot_avatar(
+                        &ts_bg, &data_dir,
+                    )
+                    .await
+                    {
+                        tracing::warn!(error = %err, "failed to publish TeamSpeak bot avatar");
+                    }
+                });
+
+                Ok(status)
             }
             Err(err) => {
                 let mut guard = self

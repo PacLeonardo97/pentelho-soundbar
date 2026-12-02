@@ -48,6 +48,14 @@ async fn main() -> anyhow::Result<()> {
     // Start Auto-Channel Manager loop (polls ServerQuery and moves bot to the channel with most users).
     AutoChannelManager::spawn_loop(state.clone());
 
+    // Pre-warm the BitTorrent/DHT session in the background so trackerless magnets resolve fast.
+    let torrent_warmup = state.torrent.clone();
+    tokio::spawn(async move {
+        if let Err(err) = torrent_warmup.ensure_session().await {
+            tracing::warn!(error = %err, "background BitTorrent DHT session warm-up failed");
+        }
+    });
+
     // When Auto-Channel is disabled, connect directly on startup if TS_HOST is configured.
     if !state.settings.auto_channel().enabled {
         spawn_teamspeak_autoconnect(state.clone());

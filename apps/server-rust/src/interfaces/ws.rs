@@ -92,6 +92,19 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
         }
     }
 
+    let initial_prefetch = WsEnvelope::new(
+        "prefetch.status",
+        state
+            .prefetch
+            .telemetry()
+            .map_or(serde_json::Value::Null, |t| json!(t)),
+    );
+    if let Ok(text) = serde_json::to_string(&initial_prefetch)
+        && socket.send(Message::Text(text.into())).await.is_err()
+    {
+        return;
+    }
+
     let mut rx = state.ws_tx.subscribe();
     loop {
         tokio::select! {

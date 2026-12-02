@@ -1,3 +1,4 @@
+pub mod avatar;
 pub mod client;
 pub mod escape;
 pub mod protocol;
