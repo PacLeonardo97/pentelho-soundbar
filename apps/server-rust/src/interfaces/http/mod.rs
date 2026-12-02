@@ -1,0 +1,12 @@
+pub mod audio;
+pub mod auth;
+pub mod events;
+pub mod health;
+pub mod history;
+pub mod middleware;
+pub mod music;
+pub mod queue;
+pub mod settings;
+pub mod soundboard;
+pub mod teamspeak;
+pub mod video;

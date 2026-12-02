@@ -1,0 +1,53 @@
+[package]
+name = "soundbot-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "SoundBot Rust backend — full parity rewrite of @soundbot/server"
+license = "UNLICENSED"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
+axum-extra = { version = "0.10", features = ["cookie"] }
+base64 = "0.22"
+bytes = "1.10"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+http = "1.3"
+md-5 = "0.10"
+rand = "0.9"
+rusqlite = { version = "0.35", features = ["bundled", "chrono"] }
+russh = "0.65"
+scrypt = { version = "0.11", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+subtle = "2.6"
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "limit", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+utoipa = { version = "5.3", features = ["axum_extras", "chrono", "uuid"] }
+utoipa-swagger-ui = { version = "9.0", features = ["axum"] }
+uuid = { version = "1.16", features = ["serde", "v4"] }
+webrtc = "0.14"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3.19"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"

@@ -1,0 +1,231 @@
+use std::sync::Arc;
+
+use axum::{Router, middleware as axum_mw};
+use tokio::sync::broadcast;
+use tower_http::trace::TraceLayer;
+use utoipa::OpenApi;
+use utoipa_swagger_ui::SwaggerUi;
+
+use crate::config::env::Environment;
+use crate::domain::audio::playback::PlaybackManager;
+use crate::domain::auth::AuthService;
+use crate::domain::auto_channel::AutoChannelManager;
+use crate::domain::torrent::engine::TorrentEngine;
+use crate::domain::video::player::VideoPlayerService;
+use crate::infrastructure::db::Database;
+use crate::infrastructure::repositories::settings::SettingsService;
+use crate::infrastructure::teamspeak::client::TeamSpeakManager;
+use crate::interfaces::http::{
+    audio, auth, events, health, history, middleware, music, queue, settings, soundboard,
+    teamspeak, video,
+};
+use crate::interfaces::ws::{self, WsEnvelope};
+use crate::shared::error::AppResult;
+
+const WS_CHANNEL_CAPACITY: usize = 256;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub env: Arc<Environment>,
+    pub db: Database,
+    pub auth: AuthService,
+    pub settings: SettingsService,
+    pub teamspeak: TeamSpeakManager,
+    pub auto_channel: AutoChannelManager,
+    pub playback: PlaybackManager,
+    pub video_player: VideoPlayerService,
+    pub torrent: TorrentEngine,
+    pub ws_tx: broadcast::Sender<WsEnvelope>,
+}
+
+impl AppState {
+    pub fn new(env: Environment, db: Database) -> AppResult<Self> {
+        env.storage.ensure_dirs()?;
+        let auth = AuthService::initialize(db.clone(), &env)?;
+        let settings = SettingsService::initialize(db.clone())?;
+        let app_cfg = settings.application();
+        let auto_channel = AutoChannelManager::new(&settings.auto_channel());
+        let teamspeak = TeamSpeakManager::new();
+        let playback = PlaybackManager::new(db.clone(), app_cfg.volume, app_cfg.music_volume);
+        let video_player = VideoPlayerService::new(app_cfg.video_enabled, app_cfg.music_volume);
+        let torrent = TorrentEngine::new(db.clone());
+        let _ = torrent.restore_dht_nodes();
+        let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
+        Ok(Self {
+            env: Arc::new(env),
+            db,
+            auth,
+            settings,
+            teamspeak,
+            auto_channel,
+            playback,
+            video_player,
+            torrent,
+            ws_tx,
+        })
+    }
+
+    pub fn broadcast(&self, event_type: impl Into<String>, payload: serde_json::Value) {
+        let _ = self.ws_tx.send(WsEnvelope::new(event_type, payload));
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    paths(
+        health::health,
+        health::ready,
+        auth::login,
+        auth::logout,
+        auth::me,
+        settings::get_settings,
+        settings::patch_settings,
+        settings::get_auto_channel_settings,
+        settings::patch_auto_channel_settings,
+        settings::get_auto_channel_status,
+        events::list_events,
+        events::create_event,
+        events::update_event,
+        events::delete_event,
+        history::list_history,
+        queue::list_queue,
+        queue::reorder_queue,
+        queue::shuffle_queue,
+        queue::remove_queue_item,
+        queue::clear_queue,
+        soundboard::list_sounds,
+        soundboard::get_sound,
+        soundboard::upload_sound,
+        soundboard::update_sound,
+        soundboard::delete_sound,
+        soundboard::stream_sound,
+        soundboard::list_commands,
+        soundboard::get_command,
+        soundboard::create_command,
+        soundboard::update_command,
+        soundboard::delete_command,
+        teamspeak::bot_status,
+        teamspeak::bot_connect,
+        teamspeak::bot_disconnect,
+        teamspeak::bot_reconnect,
+        teamspeak::bot_join,
+        teamspeak::bot_leave,
+        teamspeak::list_channels,
+        teamspeak::list_users,
+        audio::execute_command,
+        audio::playback_status,
+        audio::playback_queue,
+        audio::play_sound,
+        audio::stop_playback,
+        audio::skip_playback,
+        audio::pause_playback,
+        audio::resume_playback,
+        audio::shuffle_playback,
+        audio::previous_playback,
+        audio::cycle_repeat,
+        audio::seek_playback,
+        audio::set_volume,
+        audio::set_music_volume,
+        audio::clear_playback_queue,
+        audio::remove_playback_queue_item,
+        music::search_music,
+        music::resolve_music,
+        music::queue_music,
+        music::list_playlists,
+        music::create_playlist,
+        music::get_playlist,
+        music::add_playlist_track,
+        music::delete_playlist,
+        music::list_favorites,
+        music::add_favorite,
+        music::delete_favorite,
+        music::music_history,
+        video::list_videos,
+        video::search_videos,
+        video::get_video,
+        video::update_video,
+        video::delete_video,
+        video::video_thumbnail,
+        video::list_video_queue,
+        video::enqueue_video,
+        video::reorder_video_queue,
+        video::remove_video_queue_item,
+        video::clear_video_queue,
+        video::list_video_history,
+        video::video_player_status,
+        video::play_video,
+        video::seek_video,
+        video::video_volume,
+        video::stop_video,
+        video::pause_video,
+        video::resume_video,
+        video::next_video,
+        video::previous_video,
+        video::shuffle_video,
+        video::repeat_video,
+        video::resolve_torrent,
+        video::list_torrent_files,
+    ),
+    components(schemas(
+        health::HealthResponse,
+        health::ReadyResponse,
+        auth::LoginRequest,
+        auth::AuthUserResponse,
+        auth::OkResponse,
+        settings::SettingsSnapshot,
+        settings::SettingsPatchRequest,
+        crate::domain::auto_channel::AutoChannelState,
+        crate::domain::auto_channel::AutoChannelStatusSnapshot,
+        teamspeak::BotStatusResponse,
+        teamspeak::JoinChannelRequest,
+        crate::infrastructure::teamspeak::client::BotStatus,
+        crate::infrastructure::teamspeak::client::TsChannel,
+        crate::infrastructure::teamspeak::client::TsUser,
+        events::CreateEventRequest,
+        events::UpdateEventRequest,
+        queue::ReorderQueueRequest,
+        soundboard::UpdateSoundRequest,
+        soundboard::CreateCommandRequest,
+        soundboard::UpdateCommandRequest,
+        crate::config::settings::ApplicationSettings,
+        crate::config::settings::AutoChannelSettings,
+        crate::config::settings::SelectionStrategy,
+        crate::infrastructure::repositories::events::EventTrigger,
+        crate::infrastructure::repositories::soundboard::Sound,
+        crate::infrastructure::repositories::soundboard::Command,
+        crate::shared::pagination::PaginationMeta,
+        crate::shared::error::ErrorBody,
+    )),
+    info(
+        title = "SoundBot API (Rust)",
+        version = "0.1.0",
+        description = "SoundBot Rust backend API with full TypeScript parity"
+    )
+)]
+pub struct ApiDoc;
+
+pub fn build_router(state: AppState) -> Router {
+    let api_router = Router::new()
+        .merge(health::routes())
+        .merge(auth::routes())
+        .merge(settings::routes())
+        .merge(events::routes())
+        .merge(history::routes())
+        .merge(queue::routes())
+        .merge(soundboard::routes())
+        .merge(teamspeak::routes())
+        .merge(audio::routes())
+        .merge(music::routes())
+        .merge(video::routes())
+        .route_layer(axum_mw::from_fn_with_state(
+            state.clone(),
+            middleware::require_auth,
+        ));
+
+    Router::new()
+        .merge(api_router)
+        .merge(ws::routes())
+        .merge(SwaggerUi::new("/docs").url("/docs/json", ApiDoc::openapi()))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

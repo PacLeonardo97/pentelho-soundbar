@@ -1,0 +1,26 @@
+# Migration Status — SoundBot Rust Backend
+
+Última atualização: 2026-12-02
+
+## Resumo das Fases
+
+| Fase   | Escopo                                                                                                                                                                                         | Status                       | Qualidade                                                   |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------- |
+| Fase 0 | Análise, inventário e documentação de paridade                                                                                                                                                 | Concluída                    | `MIGRATION_PLAN`, `FEATURE_PARITY`, `TEST_PARITY`           |
+| Fase 1 | Fundação (`Cargo.toml`, `env`, `db` 001–009, `auth` scrypt, `health`, `ws`, `utoipa`)                                                                                                          | Concluída                    | `fmt`, `clippy -D warnings`, testes passando                |
+| Fase 2 | Middleware RBAC + Repositories + Rotas (`settings`, `events`, `history`, `queue`, `sounds`, `commands`)                                                                                        | Concluída                    | `fmt`, `clippy -D warnings`, testes HTTP passando           |
+| Fase 3 | TeamSpeak (`voice_address`, `escape`, ServerQuery SSH/Raw `russh`, `AutoChannelManager`, TS6 screen-share signaling, `WebRtcPublisher` VP8/Opus `webrtc-rs`, `/api/bot/*`, `/api/teamspeak/*`) | Concluída (core + contratos) | `fmt`, `clippy -D warnings`, testes unitários/HTTP passando |
+| Fase 4 | Áudio & Música (`AudioFrameClock`, `apply_pcm_volume`, `PlaybackManager`, `MusicRepository`, `yt-dlp` SSRF, `/api/playback/*`, `/api/music/*`)                                                 | Concluída                    | `fmt`, `clippy -D warnings`, testes unitários/HTTP passando |
+| Fase 5 | Vídeo & FFmpeg (`VideoRtpContinuity`, `VideoVp8Continuity`, `video_probe`, `VideoRepository`, `VideoPlayerService` 24fps, `/api/videos/*`)                                                     | Concluída                    | `fmt`, `clippy -D warnings`, testes unitários/HTTP passando |
+| Fase 6 | Torrent & DHT (`magnet` hex/Base32, `BoundedChunkStore` 512MB LRU, `TorrentEngine` com DHT persistente Tixati + registro oportunista + watchdog 15s, `/api/videos/torrent/*`)                  | Concluída (core + API)       | `fmt`, `clippy -D warnings`, testes unitários/HTTP passando |
+| Fase 7 | Testes E2E de contratos, segurança e build release `--locked`                                                                                                                                  | Concluída                    | 31 testes passando, `cargo build --release --locked` OK     |
+| Fase 8 | `Dockerfile` multi-stage ARM64/AMD64, `.dockerignore`, `.env.example`, `docker-compose.rust.yml`, `README.md`, `ARCHITECTURE.md`, `SECURITY.md`                                                | Concluída                    | Arquivos prontos                                            |
+
+## Limitações / Itens Pendentes de Validação em Ambiente Real
+
+Para transparência total (sem alegar validação não executada):
+
+1. **Handshake UDP TeamSpeak 6 ao vivo e streaming de voz/tela em servidor TS6 real**: A camada de sinalização (`setupstream`, `streamsignaling`, `WebRtcPublisher` VP8/Opus), `ServerQuery` (SSH/Raw), identidade `bot.json` e contratos HTTP estão implementados e testados em nível unitário/HTTP; o transporte UDP criptografado completo do protocolo TeamSpeak 6 (Init0–Init4 + AES-128-EAX + envio de pacotes Opus em servidor TS6 real) requer validação direta contra um servidor TeamSpeak 6 ativo.
+2. **Swarm BitTorrent ao vivo (UDP/uTP + HTTP Range streaming)**: O parser de magnets, `BoundedChunkStore` (512 MB LRU), persistência DHT estilo Tixati no SQLite, validação SSRF e registro oportunista estão implementados e testados; a conexão de rede P2P ao vivo (via `librqbit` com storage customizado em RAM) e teste de reprodução contínua de vídeo torrent em rede real devem ser validados na próxima etapa de integração de rede.
+3. **Execução em hardware Raspberry Pi 5 e Docker build real**: O `Dockerfile` e `docker-compose.rust.yml` foram estruturados para ARM64/AMD64, mas o `docker build` e benchmarks comparativos de CPU/RAM em Raspberry Pi 5 físico não foram executados neste ambiente.
+4. **Ferramentas opcionais (`cargo llvm-cov`, `cargo audit`, `cargo deny`)**: Não estão instaladas no `mise` local; apenas `cargo fmt`, `cargo clippy -D warnings`, `cargo test` e `cargo build --release --locked` foram executados.
