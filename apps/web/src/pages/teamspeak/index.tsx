@@ -1,6 +1,7 @@
 import type { BotStatus } from "@soundbot/shared";
 
 import { Action } from "../../components/Action";
+import { AutoChannelStatus } from "../../components/autoChannel/AutoChannelStatus";
 import { Button, Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
 import { useApi } from "../../hooks/useApi";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
@@ -31,6 +32,7 @@ export function TeamSpeak() {
             <Action label="Reconectar" path="/bot/reconnect" variant="secondary" />
           </div>
         </Panel>
+        <AutoChannelStatus />
         <Panel>
           <SectionHeading title="Canais" />
           {!channels.data?.length && <Empty>Nenhum canal encontrado.</Empty>}

@@ -743,6 +743,10 @@ async fn run_tick(state: &AppState) {
                         guard.channel_change_at = None;
                         guard.disconnect_at = None;
                         guard.next_target = None;
+                        tracing::info!(
+                            current_channel = %current,
+                            "auto-channel: scheduled disconnect/switch cancelled (users present)"
+                        );
                         emit_kind =
                             Some(("auto_channel.idle_cancelled", "Usuários presentes no canal"));
                     }
@@ -793,21 +797,41 @@ async fn run_tick(state: &AppState) {
                         guard.idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
                         let iso = deadline_iso(secs);
                         if cfg.disconnect_when_empty {
-                            guard.disconnect_at = Some(iso);
+                            guard.disconnect_at = Some(iso.clone());
                         }
+                        tracing::info!(
+                            current_channel = %current,
+                            idle_timeout_seconds = secs,
+                            disconnect_when_empty = cfg.disconnect_when_empty,
+                            disconnect_at = %iso,
+                            "auto-channel: emitting bot disconnect schedule (no eligible channel with users)"
+                        );
                         emit_kind = Some((
                             "auto_channel.idle_started",
                             "Nenhum canal elegível com usuários",
                         ));
                     } else if cfg.disconnect_when_empty && guard.disconnect_at.is_none() {
                         let secs = u64::from(cfg.idle_timeout_seconds);
-                        guard.disconnect_at = Some(deadline_iso(secs));
+                        let iso = deadline_iso(secs);
+                        guard.disconnect_at = Some(iso.clone());
+                        tracing::info!(
+                            current_channel = %current,
+                            idle_timeout_seconds = secs,
+                            disconnect_at = %iso,
+                            "auto-channel: emitting bot disconnect deadline"
+                        );
                     }
                 }
             }
         }
 
-        if let Some((target_id, _target_name)) = move_immediately {
+        if let Some((target_id, target_name)) = move_immediately {
+            tracing::info!(
+                from_channel = %current,
+                to_channel = %target_id,
+                to_name = %target_name,
+                "auto-channel: moving bot to target channel"
+            );
             if let Ok(status) = state.teamspeak.join_channel(&target_id).await {
                 if let Ok(val) = serde_json::to_value(&status) {
                     state.broadcast("bot.channel.changed", val);
@@ -1164,6 +1188,10 @@ async fn handle_idle_expired(state: &AppState, generation: u64) {
     }
 
     if targets.is_empty() && cfg.disconnect_when_empty {
+        tracing::info!(
+            from_channel = %from,
+            "auto-channel: idle timeout expired with no eligible channels; disconnecting bot"
+        );
         {
             let mut guard = state
                 .auto_channel
