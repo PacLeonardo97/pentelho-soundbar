@@ -29,7 +29,9 @@ COPY apps/server-rust/Cargo.toml apps/server-rust/Cargo.lock ./
 
 RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    cargo fetch --locked
+    mkdir -p src && touch src/lib.rs \
+    && cargo fetch --locked \
+    && rm -rf src
 
 # Copy application source code, migrations and assets
 COPY apps/server-rust ./
