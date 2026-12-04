@@ -48,3 +48,14 @@ O teste de integração tests/webrtc_tls.rs inicia em processo sem CryptoProvide
 ## Controles reais de reprodução de vídeo
 
 player_tests.rs valida os endpoints HTTP autenticados contra um pipeline FFmpeg real e um receptor WebRTC local: mede a energia do Opus decodificado para 100%, 25% e mute; verifica ausência de RTP e posição congelada no pause; seek durante pause preserva o estado; resume e seek para trás recuperam a região correta do áudio. Renomear a fonte aberta durante a mudança de volume prova que o vídeo não é reaberto. O teste também verifica continuidade RTP e permanência do peer. Há cobertura de seek até o fim, EOF natural, histórico concluído e comandos incompatíveis com estado idle.
+
+## Local StreamForge consumer validation — 2026-12-04
+
+The local full-feature streamforge-rs dependency now supplies bounded probing,
+JPEG thumbnails, RTP continuity, WebRTC publishing and torrent HTTP Range serving.
+Application protocol, queue, SQLite, controls, hardware and secure discovery stay
+in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
+opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
+and existing frontend lint findings still block release; real TeamSpeak and Docker
+execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+for compatibility, measured resource use, exact commands and manual checks.

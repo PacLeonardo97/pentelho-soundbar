@@ -1,0 +1,174 @@
+name: CI - Quality Checks
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+  merge_group:
+    types:
+      - checks_requested
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend - Rust
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+
+    defaults:
+      run:
+        working-directory: apps/server-rust
+
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+      RUSTFLAGS: "-D warnings"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libsqlite3-dev \
+            libopus-dev \
+            clang \
+            cmake \
+            ffmpeg \
+            python3
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/server-rust -> target
+          shared-key: backend-arm64
+          cache-on-failure: true
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: |
+          cargo clippy \
+            --locked \
+            --workspace \
+            --all-targets \
+            --all-features \
+            -- -D warnings
+
+      - name: Check compilation
+        run: |
+          cargo check \
+            --locked \
+            --workspace \
+            --all-targets \
+            --all-features
+
+      - name: Run tests
+        run: |
+          cargo test \
+            --locked \
+            --workspace \
+            --all-features \
+            --no-fail-fast
+
+      - name: Build production binary
+        run: cargo build --locked --release
+
+  frontend:
+    name: Frontend - React
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    env:
+      CI: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm exec -- prettier --check apps/web packages
+
+      - name: Run ESLint
+        run: npm run lint --workspace=@soundbot/web -- --max-warnings=0
+
+      - name: Run TypeScript type checking
+        run: npm run typecheck --workspace=@soundbot/web
+
+      - name: Run tests
+        run: npm run test --workspace=@soundbot/web -- --run
+
+      - name: Build production application
+        run: npm run build --workspace=@soundbot/web
+
+  quality-gate:
+    name: Quality Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    needs:
+      - backend
+      - frontend
+
+    if: ${{ always() }}
+
+    steps:
+      - name: Verify quality checks
+        env:
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+
+        run: |
+          set -euo pipefail
+
+          echo "Backend: $BACKEND_RESULT"
+          echo "Frontend: $FRONTEND_RESULT"
+
+          if [[ "$BACKEND_RESULT" != "success" ]]; then
+            echo "::error::Backend quality checks failed."
+            exit 1
+          fi
+
+          if [[ "$FRONTEND_RESULT" != "success" ]]; then
+            echo "::error::Frontend quality checks failed."
+            exit 1
+          fi
+
+          echo "All quality checks passed successfully."

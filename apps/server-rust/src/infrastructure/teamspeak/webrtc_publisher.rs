@@ -1,25 +1,13 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
-
-use tokio::sync::Mutex;
-use webrtc::api::APIBuilder;
-use webrtc::api::media_engine::{MIME_TYPE_OPUS, MIME_TYPE_VP8, MediaEngine};
-use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
-use webrtc::ice_transport::ice_server::RTCIceServer;
-use webrtc::peer_connection::RTCPeerConnection;
-use webrtc::peer_connection::configuration::RTCConfiguration;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
-use webrtc::rtp_transceiver::rtp_codec::{
-    RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType,
-};
-use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
-use webrtc::track::track_local::track_local_static_rtp::TrackLocalStaticRTP;
-use webrtc::track::track_local::{TrackLocal, TrackLocalWriter};
-
+//! `TeamSpeak` signaling adapter over the generic `StreamForge` media publisher.
 use crate::config::env::Environment;
 use crate::shared::error::{AppError, AppResult};
+use std::collections::HashMap;
+use streamforge_rs::{
+    Error,
+    webrtc::{Config, Publisher, Track},
+};
+use tokio::sync::Mutex;
+use webrtc::ice_transport::ice_server::RTCIceServer;
 
 pub const MAX_WEBRTC_VIEWERS: usize = 8;
 pub const STREAM_ID: &str = "soundbot-screen";
@@ -64,191 +52,127 @@ impl IceConfig {
 pub type IceCandidateSender =
     tokio::sync::mpsc::UnboundedSender<(u64, String, Option<String>, Option<u16>)>;
 
-struct ViewerPeer {
-    pc: Arc<RTCPeerConnection>,
+struct PendingIce {
+    sender: IceCandidateSender,
+    candidates: Vec<(String, Option<String>, Option<u16>)>,
 }
 
-/// WebRTC media publisher with shared VP8 (90 kHz, PT 96) + Opus (48 kHz, PT 111) RTP tracks.
 pub struct WebRtcPublisher {
-    ice: IceConfig,
-    video_track: Arc<TrackLocalStaticRTP>,
-    audio_track: Arc<TrackLocalStaticRTP>,
-    viewers: Mutex<HashMap<u64, ViewerPeer>>,
+    inner: Result<Publisher, Error>,
+    signaling: Mutex<()>,
+    pending_ice: Mutex<HashMap<u64, PendingIce>>,
 }
-
+fn signaling_error(error: Error) -> AppError {
+    match error {
+        Error::Exhausted(_) => AppError::conflict("WebRTC resource limit exceeded"),
+        other => crate::infrastructure::streamforge_media::media_error(other),
+    }
+}
 impl WebRtcPublisher {
     pub fn new(ice: IceConfig) -> Self {
         crate::infrastructure::tls::initialize_crypto_provider();
-        let video_track = Arc::new(TrackLocalStaticRTP::new(
-            RTCRtpCodecCapability {
-                mime_type: MIME_TYPE_VP8.to_owned(),
-                clock_rate: 90_000,
-                channels: 0,
-                sdp_fmtp_line: String::new(),
-                rtcp_feedback: Vec::new(),
-            },
-            "video".to_owned(),
-            STREAM_ID.to_owned(),
-        ));
-        let audio_track = Arc::new(TrackLocalStaticRTP::new(
-            RTCRtpCodecCapability {
-                mime_type: MIME_TYPE_OPUS.to_owned(),
-                clock_rate: 48_000,
-                channels: 2,
-                sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(),
-                rtcp_feedback: Vec::new(),
-            },
-            "audio".to_owned(),
-            STREAM_ID.to_owned(),
-        ));
-
+        let IceConfig {
+            stun_url,
+            turn_url,
+            turn_username,
+            turn_password,
+        } = ice;
+        let mut ice_servers = Vec::new();
+        if !stun_url.is_empty() {
+            ice_servers.push(streamforge_rs::webrtc::IceServer {
+                urls: vec![stun_url],
+                ..Default::default()
+            });
+        }
+        if !turn_url.is_empty() {
+            ice_servers.push(streamforge_rs::webrtc::IceServer {
+                urls: vec![turn_url],
+                username: turn_username,
+                credential: turn_password,
+            });
+        }
         Self {
-            ice,
-            video_track,
-            audio_track,
-            viewers: Mutex::new(HashMap::new()),
+            inner: Publisher::new(Config {
+                viewers: MAX_WEBRTC_VIEWERS,
+                stream_id: STREAM_ID.into(),
+                audio_first: true,
+                ice_servers,
+                ..Config::default()
+            }),
+            signaling: Mutex::new(()),
+            pending_ice: Mutex::new(HashMap::new()),
         }
     }
-
-    pub async fn viewer_count(&self) -> usize {
-        self.viewers.lock().await.len()
+    fn publisher(&self) -> AppResult<&Publisher> {
+        self.inner
+            .as_ref()
+            .map_err(|_| AppError::service_unavailable("Invalid WebRTC configuration"))
     }
-
+    pub async fn viewer_count(&self) -> usize {
+        match &self.inner {
+            Ok(publisher) => publisher.viewers().await,
+            Err(_) => 0,
+        }
+    }
     pub async fn create_offer_for_viewer(&self, viewer_id: u64) -> AppResult<String> {
         self.create_offer_for_viewer_with_ice(viewer_id, None).await
     }
-
-    #[allow(clippy::too_many_lines)]
     pub async fn create_offer_for_viewer_with_ice(
         &self,
         viewer_id: u64,
         ice_tx: Option<IceCandidateSender>,
     ) -> AppResult<String> {
-        let mut viewers = self.viewers.lock().await;
-        if viewers.len() >= MAX_WEBRTC_VIEWERS && !viewers.contains_key(&viewer_id) {
-            return Err(AppError::conflict(
-                "Limite máximo de 8 espectadores atingido",
-            ));
+        let _signaling = self.signaling.lock().await;
+        let publisher = self.publisher()?;
+        // Reconnect closes the old transport before admitting a replacement for the same viewer.
+        self.pending_ice.lock().await.remove(&viewer_id);
+        publisher.remove(viewer_id).await.map_err(signaling_error)?;
+        let sdp = publisher.offer(viewer_id).await.map_err(signaling_error)?;
+        // StreamForge returns a fully gathered offer. TeamSpeak owns serialization
+        // and routing of candidate notifications; no signaling transport enters the library.
+        if let Some(sender) = ice_tx {
+            let mut index = None;
+            let mut mid = None;
+            let mut candidates = Vec::new();
+            for line in sdp.lines() {
+                if line.starts_with("m=") {
+                    index = Some(index.map_or(0_u16, |value: u16| value.saturating_add(1)));
+                    mid = None;
+                } else if let Some(value) = line.strip_prefix("a=mid:") {
+                    mid = Some(value.to_owned());
+                } else if let Some(candidate) = line.strip_prefix("a=candidate:") {
+                    candidates.push((format!("candidate:{candidate}"), mid.clone(), index));
+                }
+            }
+            self.pending_ice
+                .lock()
+                .await
+                .insert(viewer_id, PendingIce { sender, candidates });
         }
-
-        let mut media_engine = MediaEngine::default();
-        media_engine
-            .register_codec(
-                RTCRtpCodecParameters {
-                    capability: RTCRtpCodecCapability {
-                        mime_type: MIME_TYPE_OPUS.to_owned(),
-                        clock_rate: 48_000,
-                        channels: 2,
-                        sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(),
-                        rtcp_feedback: Vec::new(),
-                    },
-                    payload_type: 111,
-                    ..Default::default()
-                },
-                RTPCodecType::Audio,
-            )
-            .map_err(|err| AppError::internal(format!("Falha ao registrar codec Opus: {err}")))?;
-        media_engine
-            .register_codec(
-                RTCRtpCodecParameters {
-                    capability: RTCRtpCodecCapability {
-                        mime_type: MIME_TYPE_VP8.to_owned(),
-                        clock_rate: 90_000,
-                        channels: 0,
-                        sdp_fmtp_line: String::new(),
-                        rtcp_feedback: Vec::new(),
-                    },
-                    payload_type: 96,
-                    ..Default::default()
-                },
-                RTPCodecType::Video,
-            )
-            .map_err(|err| AppError::internal(format!("Falha ao registrar codec VP8: {err}")))?;
-
-        let api = APIBuilder::new().with_media_engine(media_engine).build();
-        let pc = Arc::new(
-            api.new_peer_connection(RTCConfiguration {
-                ice_servers: self.ice.to_ice_servers(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|err| AppError::internal(format!("Falha ao criar PeerConnection: {err}")))?,
-        );
-
-        pc.on_ice_connection_state_change(Box::new(move |state| {
-            Box::pin(async move {
-                tracing::info!(viewer_id, ?state, "WebRTC viewer ICE connection state");
-            })
-        }));
-
-        let trickle_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if let Some(tx) = ice_tx {
-            let enabled = Arc::clone(&trickle_enabled);
-            pc.on_ice_candidate(Box::new(move |cand| {
-                let tx = tx.clone();
-                let enabled = Arc::clone(&enabled);
-                Box::pin(async move {
-                    if !enabled.load(std::sync::atomic::Ordering::SeqCst) {
-                        return;
-                    }
-                    if let Some(c) = cand
-                        && let Ok(init) = c.to_json()
-                    {
-                        let _ = tx.send((
-                            viewer_id,
-                            init.candidate,
-                            init.sdp_mid,
-                            init.sdp_mline_index,
-                        ));
-                    }
-                })
-            }));
-        }
-
-        // Match TeamSpeak 6 viewer expectations: audio (PT 111, sendonly) then video (PT 96, sendonly).
-        pc.add_transceiver_from_track(
-            Arc::clone(&self.audio_track) as Arc<dyn TrackLocal + Send + Sync>,
-            Some(RTCRtpTransceiverInit {
-                direction: RTCRtpTransceiverDirection::Sendonly,
-                send_encodings: Vec::new(),
-            }),
-        )
-        .await
-        .map_err(|err| AppError::internal(format!("Falha ao anexar faixa de áudio: {err}")))?;
-
-        pc.add_transceiver_from_track(
-            Arc::clone(&self.video_track) as Arc<dyn TrackLocal + Send + Sync>,
-            Some(RTCRtpTransceiverInit {
-                direction: RTCRtpTransceiverDirection::Sendonly,
-                send_encodings: Vec::new(),
-            }),
-        )
-        .await
-        .map_err(|err| AppError::internal(format!("Falha ao anexar faixa de vídeo: {err}")))?;
-
-        let mut gather_complete = pc.gathering_complete_promise().await;
-        let offer = pc
-            .create_offer(None)
-            .await
-            .map_err(|err| AppError::internal(format!("Falha ao criar SDP offer: {err}")))?;
-        pc.set_local_description(offer.clone())
-            .await
-            .map_err(|err| AppError::internal(format!("Falha ao definir local SDP: {err}")))?;
-
-        // Wait briefly for host/srflx ICE candidates so they are embedded in the SDP offer.
-        let _ = tokio::time::timeout(Duration::from_millis(1200), gather_complete.recv()).await;
-        let final_sdp = pc
-            .local_description()
-            .await
-            .map_or(offer.sdp, |desc| desc.sdp);
-        trickle_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
-
-        if let Some(old) = viewers.insert(viewer_id, ViewerPeer { pc }) {
-            let _ = old.pc.close().await;
-        }
-        Ok(final_sdp)
+        Ok(sdp)
     }
-
+    /// Send candidate notifications only after the caller has delivered the offer.
+    pub async fn publish_ice_candidates(&self, viewer_id: u64) -> AppResult<()> {
+        let pending = self.pending_ice.lock().await.remove(&viewer_id);
+        if let Some(pending) = pending {
+            for (candidate, mid, index) in pending.candidates {
+                if pending
+                    .sender
+                    .send((viewer_id, candidate, mid, index))
+                    .is_err()
+                {
+                    self.publisher()?
+                        .remove(viewer_id)
+                        .await
+                        .map_err(signaling_error)?;
+                    return Err(AppError::service_unavailable(
+                        "TeamSpeak ICE signaling receiver closed",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
     pub async fn add_ice_candidate(
         &self,
         viewer_id: u64,
@@ -256,67 +180,46 @@ impl WebRtcPublisher {
         sdp_mid: Option<String>,
         sdp_mline_index: Option<u16>,
     ) -> AppResult<()> {
-        let pc = {
-            let viewers = self.viewers.lock().await;
-            viewers
-                .get(&viewer_id)
-                .map(|v| Arc::clone(&v.pc))
-                .ok_or_else(|| AppError::not_found("Espectador WebRTC não encontrado"))?
-        };
-        pc.add_ice_candidate(RTCIceCandidateInit {
-            candidate,
-            sdp_mid,
-            sdp_mline_index,
-            username_fragment: None,
-        })
-        .await
-        .map_err(|err| AppError::bad_request(format!("Falha ao adicionar ICE candidate: {err}")))?;
-        Ok(())
+        self.publisher()?
+            .candidate(viewer_id, candidate, sdp_mid, sdp_mline_index)
+            .await
+            .map_err(signaling_error)
     }
-
     pub async fn set_remote_answer(&self, viewer_id: u64, answer_sdp: String) -> AppResult<()> {
-        let pc = {
-            let viewers = self.viewers.lock().await;
-            viewers
-                .get(&viewer_id)
-                .map(|v| Arc::clone(&v.pc))
-                .ok_or_else(|| AppError::not_found("Espectador WebRTC não encontrado"))?
-        };
-        let desc = RTCSessionDescription::answer(answer_sdp)
-            .map_err(|err| AppError::bad_request(format!("SDP answer inválido: {err}")))?;
-        pc.set_remote_description(desc)
+        self.publisher()?
+            .answer(viewer_id, answer_sdp)
             .await
-            .map_err(|err| AppError::bad_request(format!("Falha ao aplicar SDP answer: {err}")))?;
+            .map_err(signaling_error)
+    }
+    pub async fn write_video_rtp(&self, packet: &[u8]) -> AppResult<()> {
+        self.publisher()?
+            .send(Track::Video, packet)
+            .await
+            .map_err(signaling_error)?;
         Ok(())
     }
-
-    pub async fn write_video_rtp(&self, raw_rtp_packet: &[u8]) -> AppResult<()> {
-        self.video_track
-            .write(raw_rtp_packet)
+    pub async fn write_audio_rtp(&self, packet: &[u8]) -> AppResult<()> {
+        self.publisher()?
+            .send(Track::Audio, packet)
             .await
-            .map_err(|err| AppError::internal(format!("Falha ao escrever RTP vídeo: {err}")))?;
+            .map_err(signaling_error)?;
         Ok(())
     }
-
-    pub async fn write_audio_rtp(&self, raw_rtp_packet: &[u8]) -> AppResult<()> {
-        self.audio_track
-            .write(raw_rtp_packet)
-            .await
-            .map_err(|err| AppError::internal(format!("Falha ao escrever RTP áudio: {err}")))?;
-        Ok(())
-    }
-
     pub async fn remove_viewer(&self, viewer_id: u64) {
-        let removed = self.viewers.lock().await.remove(&viewer_id);
-        if let Some(peer) = removed {
-            let _ = peer.pc.close().await;
+        self.pending_ice.lock().await.remove(&viewer_id);
+        if let Ok(publisher) = &self.inner
+            && let Err(error) = publisher.remove(viewer_id).await
+        {
+            tracing::error!(%error, "WebRTC viewer cleanup failed");
         }
     }
-
     pub async fn close_all(&self) {
-        let drained: Vec<ViewerPeer> = self.viewers.lock().await.drain().map(|(_, v)| v).collect();
-        for peer in drained {
-            let _ = peer.pc.close().await;
+        let _signaling = self.signaling.lock().await;
+        self.pending_ice.lock().await.clear();
+        if let Ok(publisher) = &self.inner
+            && let Err(error) = publisher.disconnect_all().await
+        {
+            tracing::error!(%error, "WebRTC publisher cleanup failed");
         }
     }
 }

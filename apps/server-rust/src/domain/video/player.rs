@@ -184,9 +184,7 @@ impl VideoPlayerService {
             && state.teamspeak.status().connected
             && let BroadcastMediaSource::TorrentStream(stream) = &media_source
         {
-            match crate::infrastructure::video_probe::probe_video(std::path::Path::new(&stream.url))
-                .await
-            {
+            match stream.probe().await {
                 Ok(info) => {
                     video.duration = info.duration_secs;
                 }
@@ -375,11 +373,18 @@ impl VideoPlayerService {
                                 &offer_sdp,
                                 true,
                             ) {
-                                Ok(cmd) => {
-                                    if let Err(err) = state.teamspeak.exec_raw_command(cmd).await {
+                                Ok(cmd) => match state.teamspeak.exec_raw_command(cmd).await {
+                                    Ok(()) => {
+                                        if let Err(error) =
+                                            publisher.publish_ice_candidates(viewer_client_id).await
+                                        {
+                                            tracing::warn!(%error, viewer_client_id, "failed to send gathered ICE candidates after offer");
+                                        }
+                                    }
+                                    Err(err) => {
                                         tracing::warn!(error = %err, viewer_client_id, "failed to send respondjoinstreamrequest");
                                     }
-                                }
+                                },
                                 Err(err) => {
                                     tracing::warn!(error = %err, viewer_client_id, "respondjoinstreamrequest exceeded TS6 line limit");
                                 }

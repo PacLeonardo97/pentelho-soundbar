@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 /// RFC 7741 `PictureID` continuity across restarted VP8 encoders (exact parity with `video-vp8-continuity.ts`).
 #[derive(Debug, Default)]
 pub struct VideoVp8Continuity {
@@ -75,74 +73,50 @@ pub enum RtpTrackKind {
     Video,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct TrackState {
-    sequence: u16,
-    timestamp: u32,
-    input: Option<u32>,
-    base: u32,
-    ssrc: u32,
-}
-
-/// Preserves RTP sequence/timestamp/SSRC continuity when `FFmpeg` restarts on seek.
-#[derive(Debug)]
+/// Preserve `SoundBot`'s initial timestamp offset while delegating track continuity.
 pub struct VideoRtpContinuity {
-    fps: u32,
-    vp8: VideoVp8Continuity,
-    tracks: HashMap<RtpTrackKind, TrackState>,
+    video: streamforge_rs::rtp::Continuity,
+    audio: streamforge_rs::rtp::Continuity,
+    video_step: u32,
 }
-
+impl std::fmt::Debug for VideoRtpContinuity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VideoRtpContinuity")
+            .finish_non_exhaustive()
+    }
+}
 impl VideoRtpContinuity {
     pub fn new(fps: u32) -> Self {
+        let video_step = (90_000 / fps.max(1)).max(1);
         Self {
-            fps: fps.max(1),
-            vp8: VideoVp8Continuity::default(),
-            tracks: HashMap::new(),
+            video: streamforge_rs::rtp::Continuity::new(
+                streamforge_rs::rtp::Codec::Vp8,
+                video_step,
+            )
+            .expect("positive video timestamp step"),
+            audio: streamforge_rs::rtp::Continuity::new(streamforge_rs::rtp::Codec::Opus, 960)
+                .expect("positive audio timestamp step"),
+            video_step,
         }
     }
-
     pub fn segment(&mut self) {
-        self.vp8.segment();
-        for track in self.tracks.values_mut() {
-            track.input = None;
-            track.base = track.timestamp;
-        }
+        self.video.segment();
+        self.audio.segment();
     }
-
     pub fn rewrite_packet(&mut self, kind: RtpTrackKind, input: &[u8]) -> Vec<u8> {
-        if input.len() < 12 {
-            return input.to_vec();
-        }
         let mut packet = input.to_vec();
-        let timestamp = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
-        if kind == RtpTrackKind::Video {
-            self.vp8.rewrite(&mut packet, timestamp);
-        }
-
-        let track = self.tracks.entry(kind).or_insert_with(|| TrackState {
-            sequence: u16::from_be_bytes([packet[2], packet[3]]),
-            timestamp,
-            input: None,
-            base: timestamp,
-            ssrc: u32::from_be_bytes([packet[8], packet[9], packet[10], packet[11]]),
-        });
-
-        let input_base = *track.input.get_or_insert(timestamp);
-        let step = match kind {
-            RtpTrackKind::Audio => 960,
-            RtpTrackKind::Video => 90_000 / self.fps,
+        let (track, step) = match kind {
+            RtpTrackKind::Audio => (&mut self.audio, 960),
+            RtpTrackKind::Video => (&mut self.video, self.video_step),
         };
-        track.timestamp = track
-            .base
-            .wrapping_add(timestamp.wrapping_sub(input_base))
-            .wrapping_add(step);
-
-        let seq = track.sequence;
-        track.sequence = track.sequence.wrapping_add(1);
-
-        packet[2..4].copy_from_slice(&seq.to_be_bytes());
-        packet[4..8].copy_from_slice(&track.timestamp.to_be_bytes());
-        packet[8..12].copy_from_slice(&track.ssrc.to_be_bytes());
+        if let Err(error) = track.rewrite(&mut packet) {
+            tracing::warn!(%error, "Rejected malformed RTP packet before publication");
+            return Vec::new();
+        }
+        let timestamp =
+            u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]).wrapping_add(step);
+        packet[4..8].copy_from_slice(&timestamp.to_be_bytes());
         packet
     }
 }

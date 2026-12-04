@@ -13,3 +13,14 @@ A seleção do provedor é feita na inicialização; chamadas posteriores consul
 ## Controles reais de reprodução de vídeo
 
 O pipeline de vídeo fornece PCM estéreo de 48 kHz em frames de 20 ms (3840 bytes). O ganho é aplicado em memória, e um processo FFmpeg adicional codifica Opus com uma thread; o processo que lê/decodifica o vídeo permanece aberto durante mudanças de volume. Pause/resume e seek substituem o segmento de mídia, preservando a conexão WebRTC e os limites de threads existentes. Não foram medidos throughput, latência de retomada ou consumo em Raspberry Pi; o teste de áudio verifica efeito funcional, não um benchmark de capacidade.
+
+## Local StreamForge consumer validation — 2026-12-04
+
+The local full-feature streamforge-rs dependency now supplies bounded probing,
+JPEG thumbnails, RTP continuity, WebRTC publishing and torrent HTTP Range serving.
+Application protocol, queue, SQLite, controls, hardware and secure discovery stay
+in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
+opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
+and existing frontend lint findings still block release; real TeamSpeak and Docker
+execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+for compatibility, measured resource use, exact commands and manual checks.

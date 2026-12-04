@@ -34,3 +34,14 @@ A correção seleciona um provedor criptográfico explícito sem mudar SDP, VP8/
 ## Controles reais de reprodução de vídeo
 
 Pause encerra o segmento de mídia e congela a posição; resume retoma a partir desse ponto sem reconstruir peers/tracks WebRTC. Seek reinicia somente o segmento FFmpeg e mantém sequência, timestamps, SSRC e PictureID VP8 via VideoRtpContinuity. O volume usa ganho sobre PCM s16le antes de Opus, sem reiniciar/reabrir a fonte de vídeo. A posição vem do RTP de vídeo efetivamente encaminhado, não do tempo de vida do processo. Eventos video:state, video:progress, video:paused e video:resumed mantêm o frontend sincronizado.
+
+## Local StreamForge consumer validation — 2026-12-04
+
+The local full-feature streamforge-rs dependency now supplies bounded probing,
+JPEG thumbnails, RTP continuity, WebRTC publishing and torrent HTTP Range serving.
+Application protocol, queue, SQLite, controls, hardware and secure discovery stay
+in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
+opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
+and existing frontend lint findings still block release; real TeamSpeak and Docker
+execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+for compatibility, measured resource use, exact commands and manual checks.

@@ -8,6 +8,7 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
+streamforge-rs = { path = "../../../streamforge", features = ["full"] }
 aes = "0.8"
 anyhow = "1.0"
 axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
@@ -41,7 +42,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 utoipa = { version = "5.3", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "9.0", features = ["axum"] }
 uuid = { version = "1.16", features = ["serde", "v4"] }
-webrtc = "0.14"
+webrtc = "=0.17.3"
 
 [dev-dependencies]
 http-body-util = "0.1"

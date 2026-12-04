@@ -36,3 +36,14 @@ A inicialização agora instala explicitamente o provedor Rustls ring antes de i
 ## Controles reais de reprodução de vídeo
 
 Os endpoints de pause/resume, seek e volume agora controlam os processos de mídia reais por uma fila de comandos com confirmação. A lógica FFmpeg fica em domain/video/pipeline.rs, preservando o registry de capacidades e o fallback para software. Frontend e contratos de requisição/resposta permanecem intactos.
+
+## Local StreamForge consumer validation — 2026-12-04
+
+The local full-feature streamforge-rs dependency now supplies bounded probing,
+JPEG thumbnails, RTP continuity, WebRTC publishing and torrent HTTP Range serving.
+Application protocol, queue, SQLite, controls, hardware and secure discovery stay
+in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
+opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
+and existing frontend lint findings still block release; real TeamSpeak and Docker
+execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+for compatibility, measured resource use, exact commands and manual checks.
