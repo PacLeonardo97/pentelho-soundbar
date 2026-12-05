@@ -179,18 +179,8 @@ fn percent_encode_component(input: &str) -> String {
     out
 }
 
-/// Rejects path traversal, absolute paths, drive letters, and null bytes in torrent file paths.
-pub fn safe_torrent_path(path: &str) -> bool {
-    if path.is_empty() || path.contains('\0') || path.starts_with('/') || path.starts_with('\\') {
-        return false;
-    }
-    if path.len() >= 2 && path.as_bytes()[1] == b':' {
-        return false;
-    }
-    !path
-        .split(['/', '\\'])
-        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-}
+/// Portable path validation is owned by the media infrastructure library.
+pub use streamforge_rs::torrent::safe_path as safe_torrent_path;
 
 #[derive(Debug, Clone)]
 pub struct TorrentMetadataFile {

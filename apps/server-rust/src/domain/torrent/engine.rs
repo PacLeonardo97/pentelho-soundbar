@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::io::SeekFrom;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,8 +11,6 @@ use librqbit::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -120,9 +117,39 @@ pub struct TorrentHttpStream {
     pub chosen_idx: usize,
     pub stop_flag: Arc<AtomicBool>,
     handle: Arc<ManagedTorrent>,
+    bridge: Arc<Mutex<Option<streamforge_rs::torrent::http::Bridge>>>,
+    cleanup: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Drop for TorrentHttpStream {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+    }
 }
 
 impl TorrentHttpStream {
+    /// Stop the bridge and join request cleanup before releasing playback ownership.
+    pub async fn shutdown(&self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(task) = self.cleanup.lock().await.take()
+            && let Err(error) = task.await
+        {
+            tracing::error!(%error, "Range cleanup task failed");
+        }
+    }
+    /// Probe only this library-created loopback endpoint, without downloading a movie.
+    pub async fn probe(&self) -> AppResult<crate::infrastructure::video_probe::VideoProbeInfo> {
+        let bridge = self.bridge.lock().await;
+        let bridge = bridge
+            .as_ref()
+            .ok_or_else(|| AppError::conflict("Torrent stream stopped"))?;
+        let metadata = crate::infrastructure::streamforge_media::video()?
+            .probe_bridge(bridge, &streamforge_rs::CancellationToken::new())
+            .await
+            .map_err(crate::infrastructure::streamforge_media::media_error)?;
+        crate::infrastructure::video_probe::video_info(metadata)
+    }
+
     /// Reads live swarm/buffer telemetry from the underlying `librqbit::ManagedTorrent`.
     pub fn metrics(&self) -> TorrentPlaybackMetrics {
         let stats = self.handle.stats();
@@ -849,47 +876,34 @@ impl TorrentEngine {
         }
         let _ = session.unpause(&handle).await;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let url = format!("http://127.0.0.1:{port}/video");
-
-        tracing::info!(
-            info_hash = %parsed.info_hash,
-            chosen_idx,
-            file_name = %file_name,
-            file_size,
-            %url,
-            "opened live torrent HTTP Range stream"
-        );
-
-        let server_stop = Arc::clone(&stop_flag);
-        let server_handle = Arc::clone(&handle);
-        tokio::spawn(async move {
-            loop {
-                if server_stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                let accept_res =
-                    tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
-                let Ok(Ok((mut socket, _))) = accept_res else {
-                    continue;
-                };
-                let h = Arc::clone(&server_handle);
-                let s_stop = Arc::clone(&server_stop);
-                tokio::spawn(async move {
-                    if let Err(err) =
-                        serve_range_request(&mut socket, h, chosen_idx, file_size, &s_stop).await
-                        && err.kind() != std::io::ErrorKind::BrokenPipe
-                        && err.kind() != std::io::ErrorKind::ConnectionReset
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            file_idx = chosen_idx,
-                            "torrent HTTP Range request ended with error"
-                        );
-                    }
-                });
+        let source = ManagedRangeSource {
+            handle: Arc::clone(&handle),
+            index: chosen_idx,
+            length: file_size,
+        };
+        let bridge = streamforge_rs::torrent::http::Bridge::start(
+            Arc::new(source),
+            streamforge_rs::torrent::http::Config {
+                connections: 8,
+                timeout: Duration::from_secs(120),
+                ..streamforge_rs::torrent::http::Config::default()
+            },
+        )
+        .await
+        .map_err(crate::infrastructure::streamforge_media::media_error)?;
+        let url = bridge.url().to_owned();
+        let bridge = Arc::new(Mutex::new(Some(bridge)));
+        let cleanup_bridge = Arc::clone(&bridge);
+        let stopped = Arc::clone(&stop_flag);
+        let cleanup = tokio::spawn(async move {
+            while !stopped.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if let Some(bridge) = cleanup_bridge.lock().await.take()
+                && let Err(error) = bridge.shutdown().await
+            {
+                tracing::error!(%error, "Torrent Range bridge shutdown failed");
             }
         });
 
@@ -900,6 +914,8 @@ impl TorrentEngine {
             info_hash: parsed.info_hash,
             chosen_idx,
             stop_flag,
+            bridge,
+            cleanup: Mutex::new(Some(cleanup)),
             handle,
         })
     }
@@ -912,135 +928,26 @@ impl TorrentEngine {
     }
 }
 
-async fn serve_range_request(
-    socket: &mut tokio::net::TcpStream,
+/// Read-only adapter: `SoundBot` retains secure discovery, file selection and DHT persistence.
+struct ManagedRangeSource {
     handle: Arc<ManagedTorrent>,
-    file_idx: usize,
-    file_size: u64,
-    stop_flag: &AtomicBool,
-) -> std::io::Result<()> {
-    let mut req_buf = vec![0u8; 4096];
-    let n = socket.read(&mut req_buf).await?;
-    if n == 0 {
-        return Ok(());
-    }
-    let req_text = String::from_utf8_lossy(&req_buf[..n]);
-    let is_head = req_text.starts_with("HEAD ");
-    let range_header = req_text.lines().find_map(|line| {
-        let (k, v) = line.split_once(':')?;
-        if k.eq_ignore_ascii_case("range") {
-            Some(v.trim().to_owned())
-        } else {
-            None
-        }
-    });
-
-    let (start, end, is_partial) = parse_byte_range(range_header.as_deref(), file_size);
-    let content_len = if file_size == 0 || start > end {
-        0
-    } else {
-        end - start + 1
-    };
-
-    let mut stream = if !is_head && content_len > 0 {
-        match handle.stream(file_idx).await {
-            Ok(mut s) => {
-                if start > 0
-                    && let Err(err) = s.seek(SeekFrom::Start(start)).await
-                {
-                    let _ = socket
-                        .write_all(
-                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .await;
-                    let _ = socket.shutdown().await;
-                    return Err(err);
-                }
-                Some(s)
-            }
-            Err(err) => {
-                let _ = socket
-                    .write_all(
-                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .await;
-                let _ = socket.shutdown().await;
-                return Err(std::io::Error::other(err.to_string()));
-            }
-        }
-    } else {
-        None
-    };
-
-    let header = if is_partial {
-        format!(
-            "HTTP/1.1 206 Partial Content\r\n\
-             Content-Type: application/octet-stream\r\n\
-             Accept-Ranges: bytes\r\n\
-             Content-Range: bytes {start}-{end}/{file_size}\r\n\
-             Content-Length: {content_len}\r\n\
-             Connection: close\r\n\r\n"
-        )
-    } else {
-        format!(
-            "HTTP/1.1 200 OK\r\n\
-             Content-Type: application/octet-stream\r\n\
-             Accept-Ranges: bytes\r\n\
-             Content-Length: {content_len}\r\n\
-             Connection: close\r\n\r\n"
-        )
-    };
-    socket.write_all(header.as_bytes()).await?;
-    let Some(ref mut stream) = stream else {
-        let _ = socket.shutdown().await;
-        return Ok(());
-    };
-
-    let mut remaining = content_len;
-    let mut chunk = vec![0u8; 64 * 1024];
-    while remaining > 0 && !stop_flag.load(Ordering::SeqCst) {
-        #[allow(clippy::cast_possible_truncation)]
-        let to_read = (remaining as usize).min(chunk.len());
-        let read_n = stream.read(&mut chunk[..to_read]).await?;
-        if read_n == 0 {
-            break;
-        }
-        socket.write_all(&chunk[..read_n]).await?;
-        remaining = remaining.saturating_sub(read_n as u64);
-    }
-    let _ = socket.shutdown().await;
-    Ok(())
+    index: usize,
+    length: u64,
 }
-
-fn parse_byte_range(header: Option<&str>, file_size: u64) -> (u64, u64, bool) {
-    if file_size == 0 {
-        return (0, 0, false);
+impl streamforge_rs::torrent::http::RangeSource for ManagedRangeSource {
+    fn length(&self) -> u64 {
+        self.length
     }
-    let Some(raw) = header.and_then(|h| h.strip_prefix("bytes=")) else {
-        return (0, file_size - 1, false);
-    };
-    let Some((start_s, end_s)) = raw.split_once('-') else {
-        return (0, file_size - 1, false);
-    };
-    let (start, end) = if start_s.is_empty() {
-        // Suffix range: bytes=-N (last N bytes)
-        let suffix = end_s.parse::<u64>().unwrap_or(0);
-        if suffix == 0 {
-            return (0, file_size - 1, false);
-        }
-        (file_size.saturating_sub(suffix), file_size - 1)
-    } else {
-        let start = start_s.parse::<u64>().unwrap_or(0).min(file_size - 1);
-        let end = end_s
-            .parse::<u64>()
-            .ok()
-            .map_or(file_size - 1, |e| e.min(file_size - 1));
-        (start, end)
-    };
-    if start > end {
-        (0, file_size - 1, false)
-    } else {
-        (start, end, true)
+    fn reader(&self) -> streamforge_rs::torrent::http::ReaderFuture<'_> {
+        Box::pin(async move {
+            let reader = Arc::clone(&self.handle)
+                .stream(self.index)
+                .await
+                .map_err(|_| {
+                    streamforge_rs::Error::Provider("Torrent reader unavailable".into())
+                })?;
+            Ok(Box::new(reader) as Box<dyn streamforge_rs::SeekableRead>)
+        })
     }
 }
 
@@ -1109,3 +1016,7 @@ mod tests {
         assert_eq!(TorrentEngine::watchdog_backoff_ms(3), 120_000);
     }
 }
+
+#[cfg(test)]
+#[path = "streamforge_tests.rs"]
+mod streamforge_tests;

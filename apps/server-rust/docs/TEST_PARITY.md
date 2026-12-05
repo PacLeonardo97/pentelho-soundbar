@@ -1,5 +1,26 @@
 # Test Parity Matrix — TypeScript (110 scenarios) vs Rust
 
+## Streamforge ownership refactor — 2026-12-05
+
+This is an incomplete architectural migration. The authoritative inventory,
+compatibility classifications, current blockers and remaining implementations are
+in [Media Infrastructure Audit](MEDIA_INFRASTRUCTURE_AUDIT.md).
+
+The consumer now pins published `streamforge-rs =0.1.0`, disables default features,
+and enables only `torrent`, `ffmpeg`, `rtp` and `webrtc`. The root `http` source
+feature is not required by current application calls: `torrent::http` is provided
+by `torrent`. WebRTC backend/RTC dependencies are test-only independent peers.
+The obsolete standalone chunk cache and VP8 continuity implementation are removed;
+portable torrent path validation delegates directly to Streamforge.
+
+Existing queue/control, live pipe encoding, pacing, hardware validation and the
+actual torrent session implementation remain pending capability work. Historical
+claims of bounded torrent RAM and complete dynamic network filtering are not
+certification of those properties. The architecture CI guard freezes documented
+migration debt and rejects new detected violations; passing it does not mean the
+migration is complete. Real TeamSpeak, long-running decoded A/V synchronization
+and native hardware behavior require separate validation.
+
 Total original TypeScript tests inventoried: **110 tests** across **32 test files** (`apps/server/tests/*.test.ts`).
 
 | Original TS Test File        | Scenarios | Behavior Validated                                                                                                                                                | Rust Test Target                          | Status  |
@@ -48,3 +69,25 @@ O teste de integração tests/webrtc_tls.rs inicia em processo sem CryptoProvide
 ## Controles reais de reprodução de vídeo
 
 player_tests.rs valida os endpoints HTTP autenticados contra um pipeline FFmpeg real e um receptor WebRTC local: mede a energia do Opus decodificado para 100%, 25% e mute; verifica ausência de RTP e posição congelada no pause; seek durante pause preserva o estado; resume e seek para trás recuperam a região correta do áudio. Renomear a fonte aberta durante a mudança de volume prova que o vídeo não é reaberto. O teste também verifica continuidade RTP e permanência do peer. Há cobertura de seek até o fim, EOF natural, histórico concluído e comandos incompatíveis com estado idle.
+
+## Local StreamForge consumer validation — 2026-12-04
+
+The local full-feature streamforge-rs dependency now supplies bounded probing,
+JPEG thumbnails, RTP continuity, WebRTC publishing and torrent HTTP Range serving.
+Application protocol, queue, SQLite, controls, hardware and secure discovery stay
+in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
+opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
+and existing frontend lint findings still block release; real TeamSpeak and Docker
+execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+for compatibility, measured resource use, exact commands and manual checks.
+
+## 2026-12-05 local stage8 validation
+
+The all-targets/all-features local consumer rerun passed 94 tests; seven existing
+opt-in tests remained ignored and were not counted as passing. No public swarm or
+live TeamSpeak test was executed. The initial full run failed the unchanged
+managed_torrent_reader_serves_exact_ranges_and_joins_cleanup assertion once;
+the rerun passed. This intermittent cleanup observation remains unexplained,
+not fixed by a retry. The library gained a dedicated permanent cleanup regression.
+Format/check/Clippy/release build passed. See exact commands and security failures
+in [the validation record](STREAMFORGE_STAGE8_LOCAL.md).

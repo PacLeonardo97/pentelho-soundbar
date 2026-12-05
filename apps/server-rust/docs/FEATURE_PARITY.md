@@ -1,5 +1,26 @@
 # Feature Parity Matrix — TypeScript vs Rust
 
+## Streamforge ownership refactor — 2026-12-05
+
+This is an incomplete architectural migration. The authoritative inventory,
+compatibility classifications, current blockers and remaining implementations are
+in [Media Infrastructure Audit](MEDIA_INFRASTRUCTURE_AUDIT.md).
+
+The consumer now pins published `streamforge-rs =0.1.0`, disables default features,
+and enables only `torrent`, `ffmpeg`, `rtp` and `webrtc`. The root `http` source
+feature is not required by current application calls: `torrent::http` is provided
+by `torrent`. WebRTC backend/RTC dependencies are test-only independent peers.
+The obsolete standalone chunk cache and VP8 continuity implementation are removed;
+portable torrent path validation delegates directly to Streamforge.
+
+Existing queue/control, live pipe encoding, pacing, hardware validation and the
+actual torrent session implementation remain pending capability work. Historical
+claims of bounded torrent RAM and complete dynamic network filtering are not
+certification of those properties. The architecture CI guard freezes documented
+migration debt and rejects new detected violations; passing it does not mean the
+migration is complete. Real TeamSpeak, long-running decoded A/V synchronization
+and native hardware behavior require separate validation.
+
 | ID        | Module                            | TypeScript Reference                                                                                                                                           | Expected Behavior                                                                                                                                                                                                                              | Rust Implementation                                              | TS Tests                                                                                                                                           | Rust Tests | Impl Status | Validation Status | External Deps                 | Notes / Limitations                                    |
 | --------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------- | ----------------- | ----------------------------- | ------------------------------------------------------ |
 | `CORE-01` | Config & Env                      | `src/config/env.ts`, `environment.ts`, `operational.ts`, `settings.ts`, `storage-paths.ts`                                                                     | Typed env parsing, `DATA_PATH` resolution, legacy migration, runtime settings persisted in SQLite without exposing secrets                                                                                                                     | `src/config/*`                                                   | `configuration.test.ts`, `storage-paths.test.ts`                                                                                                   | Pending    | Not Started | Pending           | —                             | —                                                      |
@@ -34,3 +55,23 @@ A correção seleciona um provedor criptográfico explícito sem mudar SDP, VP8/
 ## Controles reais de reprodução de vídeo
 
 Pause encerra o segmento de mídia e congela a posição; resume retoma a partir desse ponto sem reconstruir peers/tracks WebRTC. Seek reinicia somente o segmento FFmpeg e mantém sequência, timestamps, SSRC e PictureID VP8 via VideoRtpContinuity. O volume usa ganho sobre PCM s16le antes de Opus, sem reiniciar/reabrir a fonte de vídeo. A posição vem do RTP de vídeo efetivamente encaminhado, não do tempo de vida do processo. Eventos video:state, video:progress, video:paused e video:resumed mantêm o frontend sincronizado.
+
+## Local StreamForge consumer validation — 2026-12-04
+
+The local full-feature streamforge-rs dependency now supplies bounded probing,
+JPEG thumbnails, RTP continuity, WebRTC publishing and torrent HTTP Range serving.
+Application protocol, queue, SQLite, controls, hardware and secure discovery stay
+in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
+opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
+and existing frontend lint findings still block release; real TeamSpeak and Docker
+execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+for compatibility, measured resource use, exact commands and manual checks.
+
+## 2026-12-05 local stage8 validation
+
+Existing metadata/JPEG/PCM/transcoding, two-viewer A/V, progressive local torrent,
+Range/seek and cleanup scenarios passed against the local library. Application
+queue/history, provider resolution and TeamSpeak signaling remain application-owned.
+No feature-parity claim is made for newly added library hardware/controller/Opus
+APIs until their production adapters replace the corresponding legacy paths.
+See [the current validation record](STREAMFORGE_STAGE8_LOCAL.md).

@@ -6,3 +6,5 @@ pub mod repositories;
 pub mod teamspeak;
 pub mod tls;
 pub mod video_probe;
+
+pub mod streamforge_media;
