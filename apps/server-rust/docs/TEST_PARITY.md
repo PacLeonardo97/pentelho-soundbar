@@ -80,3 +80,14 @@ opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
 and existing frontend lint findings still block release; real TeamSpeak and Docker
 execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
 for compatibility, measured resource use, exact commands and manual checks.
+
+## 2026-12-05 local stage8 validation
+
+The all-targets/all-features local consumer rerun passed 94 tests; seven existing
+opt-in tests remained ignored and were not counted as passing. No public swarm or
+live TeamSpeak test was executed. The initial full run failed the unchanged
+managed_torrent_reader_serves_exact_ranges_and_joins_cleanup assertion once;
+the rerun passed. This intermittent cleanup observation remains unexplained,
+not fixed by a retry. The library gained a dedicated permanent cleanup regression.
+Format/check/Clippy/release build passed. See exact commands and security failures
+in [the validation record](STREAMFORGE_STAGE8_LOCAL.md).

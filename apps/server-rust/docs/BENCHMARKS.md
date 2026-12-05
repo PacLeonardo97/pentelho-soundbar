@@ -45,3 +45,13 @@ opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
 and existing frontend lint findings still block release; real TeamSpeak and Docker
 execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
 for compatibility, measured resource use, exact commands and manual checks.
+
+## 2026-12-05 local stage8 validation
+
+The isolated local runner reported startup_ms=1579 and answered /api/health.
+A single idle macOS ARM64 snapshot at process age 49 seconds measured 25,040 KiB
+RSS, ps CPU 0.0%, no direct child processes and one network descriptor. These are
+one idle observation, not peak RSS, workload CPU, a baseline comparison or a soak
+result. The owned runner was stopped and the loopback health connection then
+failed as expected. No playback latency, seek latency or multi-hour benchmark was
+measured in this block. See [measurement scope](STREAMFORGE_STAGE8_LOCAL.md).

@@ -66,3 +66,12 @@ opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
 and existing frontend lint findings still block release; real TeamSpeak and Docker
 execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
 for compatibility, measured resource use, exact commands and manual checks.
+
+## 2026-12-05 local stage8 validation
+
+Existing metadata/JPEG/PCM/transcoding, two-viewer A/V, progressive local torrent,
+Range/seek and cleanup scenarios passed against the local library. Application
+queue/history, provider resolution and TeamSpeak signaling remain application-owned.
+No feature-parity claim is made for newly added library hardware/controller/Opus
+APIs until their production adapters replace the corresponding legacy paths.
+See [the current validation record](STREAMFORGE_STAGE8_LOCAL.md).

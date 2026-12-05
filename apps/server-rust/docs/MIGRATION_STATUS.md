@@ -68,3 +68,13 @@ opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
 and existing frontend lint findings still block release; real TeamSpeak and Docker
 execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
 for compatibility, measured resource use, exact commands and manual checks.
+
+## 2026-12-05 local stage8 validation
+
+The existing consumer was tested against the local StreamForge checkout and its
+vendored engine through a Git-excluded Cargo override. Production media paths and
+migration-debt entries were not replaced in this block. Hardware evidence,
+serialized playback and bounded Ogg/Opus APIs are implemented and tested in the
+library, but their application production migration remains pending. Publication
+is blocked by backend distribution and dependency security findings. See
+[the local validation record](STREAMFORGE_STAGE8_LOCAL.md).
