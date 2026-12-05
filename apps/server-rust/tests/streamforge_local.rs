@@ -1,4 +1,5 @@
 //! Real local consumer validation. No credentials, public swarm, STUN or `TeamSpeak` server.
+use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use soundbot_server::{
     domain::video::rtp_continuity::{RtpTrackKind, VideoRtpContinuity},
     infrastructure::{
@@ -27,12 +28,11 @@ use tokio::{
     net::{TcpStream, UdpSocket},
 };
 use webrtc::{
-    api::{APIBuilder, media_engine::MediaEngine},
+    media_stream::track_remote::{TrackRemote, TrackRemoteEvent},
     peer_connection::{
-        configuration::RTCConfiguration, peer_connection_state::RTCPeerConnectionState,
-        sdp::session_description::RTCSessionDescription,
+        MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+        RTCIceGatheringState, RTCPeerConnectionState, RTCSessionDescription,
     },
-    rtp_transceiver::rtp_codec::RTPCodecType,
 };
 
 async fn media(path: &Path, audio_only: bool) {
@@ -175,31 +175,63 @@ async fn consumer_metadata_jpeg_pcm_transcoding_concurrency_and_errors() {
     );
 }
 
+struct ReceiverEvents {
+    connected: tokio::sync::mpsc::Sender<()>,
+    id: u64,
+    packets: tokio::sync::mpsc::Sender<(u64, bool, Instant)>,
+    gathered: tokio::sync::mpsc::Sender<()>,
+}
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for ReceiverEvents {
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        if state == RTCPeerConnectionState::Connected {
+            let _ = self.connected.try_send(());
+        }
+    }
+    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+        if state == RTCIceGatheringState::Complete {
+            let _ = self.gathered.try_send(());
+        }
+    }
+    async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        let tx = self.packets.clone();
+        let id = self.id;
+        tokio::spawn(async move {
+            let audio = track.kind().await == RtpCodecKind::Audio;
+            while let Some(event) = track.poll().await {
+                if let TrackRemoteEvent::OnRtpPacket(packet) = event {
+                    assert!(!packet.payload.is_empty());
+                    tx.send((id, audio, Instant::now())).await.unwrap();
+                    break;
+                }
+            }
+        });
+    }
+}
+
 async fn connect(
     publisher: &WebRtcPublisher,
     id: u64,
     tx: tokio::sync::mpsc::Sender<(u64, bool, Instant)>,
-) -> Arc<webrtc::peer_connection::RTCPeerConnection> {
+) -> Arc<dyn PeerConnection> {
     let mut media = MediaEngine::default();
     media.register_default_codecs().unwrap();
-    let receiver = Arc::new(
-        APIBuilder::new()
+    let (gathered_tx, mut gathered) = tokio::sync::mpsc::channel(1);
+    let (connected, mut connected_rx) = tokio::sync::mpsc::channel(1);
+    let receiver = Box::pin(
+        PeerConnectionBuilder::new()
             .with_media_engine(media)
-            .build()
-            .new_peer_connection(RTCConfiguration::default())
-            .await
-            .unwrap(),
-    );
-    receiver.on_track(Box::new(move |track, _, _| {
-        let tx = tx.clone();
-        Box::pin(async move {
-            let audio = track.kind() == RTPCodecType::Audio;
-            if let Ok((packet, _)) = track.read_rtp().await {
-                assert!(!packet.payload.is_empty());
-                tx.send((id, audio, Instant::now())).await.unwrap();
-            }
-        })
-    }));
+            .with_handler(Arc::new(ReceiverEvents {
+                id,
+                packets: tx,
+                gathered: gathered_tx,
+                connected,
+            }))
+            .with_udp_addrs(vec!["0.0.0.0:0"])
+            .build(),
+    )
+    .await
+    .unwrap();
     let offer = publisher.create_offer_for_viewer(id).await.unwrap();
     assert!(offer.find("m=audio").unwrap() < offer.find("m=video").unwrap());
     assert!(offer.contains("a=sendonly"));
@@ -208,7 +240,6 @@ async fn connect(
         .set_remote_description(RTCSessionDescription::offer(offer).unwrap())
         .await
         .unwrap();
-    let mut gathered = receiver.gathering_complete_promise().await;
     let answer = receiver.create_answer(None).await.unwrap();
     receiver.set_local_description(answer).await.unwrap();
     gathered.recv().await;
@@ -216,14 +247,11 @@ async fn connect(
         .set_remote_answer(id, receiver.local_description().await.unwrap().sdp)
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while receiver.connection_state() != RTCPeerConnectionState::Connected {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    receiver
+    tokio::time::timeout(Duration::from_secs(10), connected_rx.recv())
+        .await
+        .expect("DTLS deadline")
+        .expect("DTLS connected");
+    Arc::new(receiver)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -7,7 +7,6 @@ use streamforge_rs::{
     webrtc::{Config, Publisher, Track},
 };
 use tokio::sync::Mutex;
-use webrtc::ice_transport::ice_server::RTCIceServer;
 
 pub const MAX_WEBRTC_VIEWERS: usize = 8;
 pub const STREAM_ID: &str = "soundbot-screen";
@@ -28,24 +27,6 @@ impl IceConfig {
             turn_username: env.webrtc_turn_username.clone(),
             turn_password: env.webrtc_turn_password.clone(),
         }
-    }
-
-    pub fn to_ice_servers(&self) -> Vec<RTCIceServer> {
-        let mut servers = Vec::new();
-        if !self.stun_url.is_empty() {
-            servers.push(RTCIceServer {
-                urls: vec![self.stun_url.clone()],
-                ..Default::default()
-            });
-        }
-        if !self.turn_url.is_empty() {
-            servers.push(RTCIceServer {
-                urls: vec![self.turn_url.clone()],
-                username: self.turn_username.clone(),
-                credential: self.turn_password.clone(),
-            });
-        }
-        servers
     }
 }
 
@@ -127,7 +108,9 @@ impl WebRtcPublisher {
         // Reconnect closes the old transport before admitting a replacement for the same viewer.
         self.pending_ice.lock().await.remove(&viewer_id);
         publisher.remove(viewer_id).await.map_err(signaling_error)?;
-        let sdp = publisher.offer(viewer_id).await.map_err(signaling_error)?;
+        let sdp = Box::pin(publisher.offer(viewer_id))
+            .await
+            .map_err(signaling_error)?;
         // StreamForge returns a fully gathered offer. TeamSpeak owns serialization
         // and routing of candidate notifications; no signaling transport enters the library.
         if let Some(sender) = ice_tx {

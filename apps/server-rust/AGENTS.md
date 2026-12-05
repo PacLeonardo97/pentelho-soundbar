@@ -20,3 +20,20 @@ This directory (`apps/server-rust/`) hosts the full Rust rewrite of the SoundBot
    - `cargo check --all-targets --all-features`
    - `cargo test --all-targets --all-features`
    - `cargo build --release --locked`
+
+## Media Infrastructure Ownership
+
+- Streamforge is the single source of truth for generic media infrastructure.
+- The application must consume public Streamforge APIs instead of duplicating their implementation.
+- Generic media capabilities missing from Streamforge must be implemented in Streamforge rather than permanently duplicated in the application.
+- TeamSpeak-specific signaling and business rules must remain in the application.
+- Direct dependencies on underlying media engines require explicit architectural justification.
+- Legacy implementations must be removed after successful migration.
+- Silent fallbacks to replaced implementations are prohibited.
+- Media infrastructure changes must preserve existing behavior and security guarantees.
+- Architectural boundary checks must pass in CI.
+- Publishing a new Streamforge version requires explicit user authorization.
+
+Migration status and temporary capability gaps are tracked in
+`apps/server-rust/docs/MEDIA_INFRASTRUCTURE_AUDIT.md` (relative to the repository root).
+Existing gaps are migration debt, not authorization to add parallel implementations.

@@ -9,22 +9,25 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
+use rtc::{rtp::packet::Packet, rtp_transceiver::rtp_sender::RtpCodecKind};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tower::ServiceExt;
-use webrtc::api::{APIBuilder, media_engine::MediaEngine};
-use webrtc::peer_connection::{
-    RTCPeerConnection, configuration::RTCConfiguration,
-    peer_connection_state::RTCPeerConnectionState, sdp::session_description::RTCSessionDescription,
+use webrtc::{
+    media_stream::track_remote::{TrackRemote, TrackRemoteEvent},
+    peer_connection::{
+        MediaEngine, PeerConnection as RTCPeerConnection, PeerConnectionBuilder,
+        PeerConnectionEventHandler, RTCIceGatheringState, RTCPeerConnectionState,
+        RTCSessionDescription,
+    },
 };
-use webrtc::rtp::packet::Packet;
-use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
 
 use super::*;
 use crate::{app::build_router, config::env::Environment, infrastructure::db::Database};
 
 #[derive(Default)]
 struct Capture {
+    connection: Option<RTCPeerConnectionState>,
     audio: Vec<Packet>,
     video: Vec<Packet>,
 }
@@ -75,35 +78,65 @@ async fn fixture(path: &Path) {
         .expect("fixture ffmpeg");
     assert!(status.success());
 }
-async fn viewer(publisher: &WebRtcPublisher, capture: Captured) -> Arc<RTCPeerConnection> {
-    let mut media = MediaEngine::default();
-    media.register_default_codecs().expect("codecs");
-    let api = APIBuilder::new().with_media_engine(media).build();
-    let peer = Arc::new(
-        api.new_peer_connection(RTCConfiguration::default())
-            .await
-            .expect("viewer"),
-    );
-    peer.on_track(Box::new(move |track, _, _| {
-        let capture = Arc::clone(&capture);
-        Box::pin(async move {
-            tokio::spawn(async move {
-                while let Ok((packet, _)) = track.read_rtp().await {
+struct CaptureEvents {
+    capture: Captured,
+    connected: tokio::sync::mpsc::Sender<()>,
+    gathered: tokio::sync::mpsc::Sender<()>,
+}
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for CaptureEvents {
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        self.capture.lock().expect("capture").connection = Some(state);
+        if state == RTCPeerConnectionState::Connected {
+            let _ = self.connected.try_send(());
+        }
+    }
+    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+        if state == RTCIceGatheringState::Complete {
+            let _ = self.gathered.try_send(());
+        }
+    }
+    async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        let capture = Arc::clone(&self.capture);
+        tokio::spawn(async move {
+            let kind = track.kind().await;
+            while let Some(event) = track.poll().await {
+                if let TrackRemoteEvent::OnRtpPacket(packet) = event {
                     let mut captured = capture.lock().expect("capture");
-                    match track.kind() {
-                        RTPCodecType::Audio => captured.audio.push(packet),
-                        RTPCodecType::Video => captured.video.push(packet),
-                        RTPCodecType::Unspecified => {}
+                    match kind {
+                        RtpCodecKind::Audio => captured.audio.push(packet),
+                        RtpCodecKind::Video => captured.video.push(packet),
+                        _ => {}
                     }
                 }
-            });
-        })
-    }));
+            }
+        });
+    }
+}
+
+async fn viewer(publisher: &WebRtcPublisher, capture: Captured) -> Arc<dyn RTCPeerConnection> {
+    let mut media = MediaEngine::default();
+    media.register_default_codecs().expect("codecs");
+    let (gathered, mut gather) = tokio::sync::mpsc::channel(1);
+    let (connected, mut connected_rx) = tokio::sync::mpsc::channel(1);
+    let peer = Box::pin(
+        PeerConnectionBuilder::new()
+            .with_media_engine(media)
+            .with_handler(Arc::new(CaptureEvents {
+                capture,
+                connected,
+                gathered,
+            }))
+            .with_udp_addrs(vec!["0.0.0.0:0"])
+            .build(),
+    )
+    .await
+    .expect("viewer");
     let offer = publisher.create_offer_for_viewer(1).await.expect("offer");
     peer.set_remote_description(RTCSessionDescription::offer(offer).expect("sdp"))
         .await
         .expect("offer");
-    let mut gather = peer.gathering_complete_promise().await;
     let answer = peer.create_answer(None).await.expect("answer");
     peer.set_local_description(answer)
         .await
@@ -115,14 +148,11 @@ async fn viewer(publisher: &WebRtcPublisher, capture: Captured) -> Arc<RTCPeerCo
         .set_remote_answer(1, peer.local_description().await.expect("local").sdp)
         .await
         .expect("remote");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while peer.connection_state() != RTCPeerConnectionState::Connected {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("DTLS");
-    peer
+    tokio::time::timeout(Duration::from_secs(5), connected_rx.recv())
+        .await
+        .expect("DTLS deadline")
+        .expect("DTLS connected");
+    Arc::new(peer)
 }
 async fn http(app: &Router, path: &str, cookie: &str, body: Value) -> (StatusCode, Value) {
     let response = app
@@ -307,7 +337,10 @@ async fn http_controls_change_real_media_and_preserve_webrtc() {
         .expect("volume");
     attach_pipeline(&state, &publisher, &path).await;
     verify_controls(&state, &app, &cookie, &captured, &path, dir.path()).await;
-    assert_eq!(peer.connection_state(), RTCPeerConnectionState::Connected);
+    assert_eq!(
+        captured.lock().expect("capture").connection,
+        Some(RTCPeerConnectionState::Connected)
+    );
     assert_eq!(publisher.viewer_count().await, 1);
     {
         let media = captured.lock().expect("capture");

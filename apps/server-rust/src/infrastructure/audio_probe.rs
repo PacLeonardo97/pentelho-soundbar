@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde::Deserialize;
+use streamforge_rs::Metadata;
 
 use crate::shared::error::{AppError, AppResult};
 
@@ -57,82 +57,31 @@ const ALLOWED_FORMATS: &[AllowedFormat] = &[
     },
 ];
 
-#[derive(Debug, Deserialize)]
-struct FfprobeOutput {
-    #[serde(default)]
-    streams: Vec<FfprobeStream>,
-    format: Option<FfprobeFormat>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FfprobeStream {
-    codec_name: Option<String>,
-    codec_type: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FfprobeFormat {
-    format_name: Option<String>,
-    duration: Option<String>,
-}
-
 pub async fn inspect_audio(path: &Path, max_duration_seconds: u32) -> AppResult<AudioFileInfo> {
     let metadata = super::streamforge_media::audio()?
         .probe(path, &streamforge_rs::CancellationToken::new())
         .await
         .map_err(super::streamforge_media::media_error)?;
-    inspect_parsed_audio(
-        &FfprobeOutput {
-            streams: metadata
-                .tracks
-                .into_iter()
-                .map(|track| FfprobeStream {
-                    codec_name: track.codec,
-                    codec_type: Some(track.kind),
-                })
-                .collect(),
-            format: Some(FfprobeFormat {
-                format_name: metadata.container,
-                duration: metadata
-                    .duration
-                    .map(|duration| duration.as_secs_f64().to_string()),
-            }),
-        },
-        max_duration_seconds,
-    )
+    inspect_metadata(&metadata, max_duration_seconds)
 }
 
-pub fn parse_ffprobe_audio(raw_json: &[u8], max_duration_seconds: u32) -> AppResult<AudioFileInfo> {
-    let data: FfprobeOutput = serde_json::from_slice(raw_json)
-        .map_err(|_| AppError::bad_request("Arquivo de áudio inválido"))?;
-    inspect_parsed_audio(&data, max_duration_seconds)
-}
-
-fn inspect_parsed_audio(
-    data: &FfprobeOutput,
-    max_duration_seconds: u32,
-) -> AppResult<AudioFileInfo> {
-    let audio_streams: Vec<&FfprobeStream> = data
-        .streams
+fn inspect_metadata(metadata: &Metadata, max_duration_seconds: u32) -> AppResult<AudioFileInfo> {
+    let audio_streams: Vec<_> = metadata
+        .tracks
         .iter()
-        .filter(|s| s.codec_type.as_deref() == Some("audio"))
+        .filter(|track| track.kind == "audio")
         .collect();
-    let has_video = data
-        .streams
-        .iter()
-        .any(|s| s.codec_type.as_deref() == Some("video"));
-
+    let has_video = metadata.tracks.iter().any(|track| track.kind == "video");
     if audio_streams.len() != 1 || has_video {
         return Err(AppError::bad_request(
             "O arquivo deve conter uma única faixa de áudio e nenhum vídeo",
         ));
     }
 
-    let codec = audio_streams[0].codec_name.as_deref().unwrap_or("");
-    let formats: Vec<&str> = data
-        .format
-        .as_ref()
-        .and_then(|f| f.format_name.as_deref())
+    let codec = audio_streams[0].codec.as_deref().unwrap_or("");
+    let formats: Vec<&str> = metadata
+        .container
+        .as_deref()
         .map_or_default(|s| s.split(',').collect());
 
     let matched = ALLOWED_FORMATS
@@ -146,12 +95,9 @@ fn inspect_parsed_audio(
             )
         })?;
 
-    let duration_secs = data
-        .format
-        .as_ref()
-        .and_then(|f| f.duration.as_deref())
-        .and_then(|d| d.parse::<f64>().ok())
-        .unwrap_or(f64::NAN);
+    let duration_secs = metadata
+        .duration
+        .map_or(f64::NAN, |duration| duration.as_secs_f64());
 
     let duration_ms_f64 = (duration_secs * 1000.0).round();
     #[allow(clippy::cast_possible_truncation)]

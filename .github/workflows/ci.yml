@@ -98,6 +98,11 @@ jobs:
             --all-features \
             --no-fail-fast
 
+      - name: Check media infrastructure boundaries
+        run: |
+          python3 -B ../../scripts/check-media-boundaries.py --metadata
+          python3 -B -m unittest discover -s ../../scripts/tests -p 'test_media_boundaries.py' -v
+
       - name: Build production binary
         run: cargo build --locked --release
 

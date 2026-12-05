@@ -1,5 +1,10 @@
 # Local StreamForge integration and validation
 
+> Historical validation record from 2026-12-04. Current Cargo integration uses
+> published `=0.1.0`, not the sibling path shown below. Current APIs, security
+> results, remaining gaps and checks are tracked in [the ownership audit](MEDIA_INFRASTRUCTURE_AUDIT.md).
+> These historical results must not be presented as results of the current refactor.
+
 Date: 2026-12-04. This is a native macOS consumer validation, not production certification or permission to publish/deploy.
 
 ## Repository baseline and scope

@@ -1,5 +1,7 @@
 # SoundBot Rust Migration Plan
 
+> Historical TypeScript-to-Rust plan. Current media ownership and storage/security gaps are tracked in [the ownership audit](MEDIA_INFRASTRUCTURE_AUDIT.md). The old standalone chunk cache did not back the active session and has been removed.
+
 ## Overview
 
 Full rewrite of `apps/server` (Node.js/TypeScript, 83 HTTP endpoints, `/ws` WebSocket, 9 SQLite migrations, 110 tests) into a production-ready Rust monolith at `apps/server-rust/`.
