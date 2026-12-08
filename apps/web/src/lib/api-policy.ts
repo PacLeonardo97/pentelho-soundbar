@@ -3,5 +3,10 @@ export function mayUseMock(debug: boolean, status?: number) {
 }
 
 export function mayMockRequest(path: string, method: string) {
-  return method === "GET" || path === "/auth/login" || path === "/auth/logout";
+  return (
+    method === "GET" ||
+    path === "/auth/login" ||
+    path === "/auth/logout" ||
+    path.startsWith("/voice-triggers")
+  );
 }

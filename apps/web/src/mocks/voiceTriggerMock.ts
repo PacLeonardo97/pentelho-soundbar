@@ -1,0 +1,394 @@
+import type {
+  VoiceHistoryEntry,
+  VoiceHistoryPage,
+  VoiceProvider,
+  VoiceRecognitionStatus,
+  VoiceSettings,
+  VoiceSimulationResult,
+  VoiceTrigger,
+  VoiceTriggerInput,
+} from "../types/voiceTriggers";
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const now = () => new Date().toISOString();
+
+const initialTriggers: VoiceTrigger[] = [
+  {
+    id: "voice-1",
+    name: "Tocar música",
+    description: "Pesquisa uma faixa pelo nome informado depois do comando.",
+    phrases: ["toca a música {query}", "pesquisa {query}"],
+    matchType: "pattern",
+    action: "music.play",
+    parameters: { query: "{query}" },
+    priority: 100,
+    cooldownSeconds: 3,
+    minConfidence: 0.75,
+    requireWakeWord: true,
+    permissions: ["admin", "moderador"],
+    responseTts: "Tocando {query}",
+    enabled: true,
+    createdAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:00:00.000Z",
+  },
+  {
+    id: "voice-2",
+    name: "Pausar música",
+    description: "Interrompe temporariamente a faixa atual.",
+    phrases: ["pausa a música", "pausar"],
+    matchType: "contains",
+    action: "music.pause",
+    parameters: {},
+    priority: 120,
+    cooldownSeconds: 1,
+    minConfidence: 0.8,
+    requireWakeWord: true,
+    permissions: ["admin", "moderador"],
+    responseTts: "Música pausada",
+    enabled: true,
+    createdAt: "2026-12-01T12:05:00.000Z",
+    updatedAt: "2026-12-01T12:05:00.000Z",
+  },
+  {
+    id: "voice-3",
+    name: "Buzina",
+    description: "Reproduz o efeito Buzina do Soundboard.",
+    phrases: ["toca a buzina"],
+    matchType: "exact",
+    action: "sound.play",
+    parameters: { soundId: 1 },
+    priority: 80,
+    cooldownSeconds: 5,
+    minConfidence: 0.7,
+    requireWakeWord: false,
+    permissions: ["todos"],
+    responseTts: "",
+    enabled: false,
+    createdAt: "2026-12-01T12:10:00.000Z",
+    updatedAt: "2026-12-01T12:10:00.000Z",
+  },
+];
+
+export function createVoiceTriggerMock() {
+  let sequence = 10;
+  let triggers = clone(initialTriggers);
+  let settings: VoiceSettings = {
+    enabled: true,
+    language: "pt-BR",
+    wakeWord: "Pentelho",
+    wakeWordSensitivity: 0.65,
+    wakeWordTimeoutSeconds: 5,
+    sttProvider: "whisper",
+    sttModel: "small",
+    ttsEnabled: true,
+    ttsProvider: "piper",
+    ttsModel: "pt_BR-faber-medium",
+    ttsVoice: "Faber",
+    ttsSpeed: 1,
+    ttsVolume: 70,
+  };
+  const providers: VoiceProvider[] = [
+    {
+      id: "whisper",
+      name: "Whisper local",
+      kind: "stt",
+      available: true,
+      latencyMs: 184,
+      error: null,
+    },
+    {
+      id: "piper",
+      name: "Piper local",
+      kind: "tts",
+      available: true,
+      latencyMs: 72,
+      error: null,
+    },
+    {
+      id: "openai-stt",
+      name: "OpenAI Speech-to-Text",
+      kind: "stt",
+      available: false,
+      latencyMs: null,
+      error: "Credencial não configurada no ambiente de demonstração",
+    },
+  ];
+  let history: VoiceHistoryEntry[] = [
+    {
+      id: "execution-3",
+      triggerId: "voice-1",
+      triggerName: "Tocar música",
+      phraseMatched: "toca a música {query}",
+      action: "music.play",
+      status: "completed",
+      confidence: 0.94,
+      latencyMs: 231,
+      executedAt: "2026-12-08T14:52:00.000Z",
+      error: null,
+    },
+    {
+      id: "execution-2",
+      triggerId: "voice-2",
+      triggerName: "Pausar música",
+      phraseMatched: "pausa a música",
+      action: "music.pause",
+      status: "completed",
+      confidence: 0.97,
+      latencyMs: 166,
+      executedAt: "2026-12-08T14:40:00.000Z",
+      error: null,
+    },
+    {
+      id: "execution-1",
+      triggerId: "voice-1",
+      triggerName: "Tocar música",
+      phraseMatched: "toca a música {query}",
+      action: "music.play",
+      status: "error",
+      confidence: 0.88,
+      latencyMs: 840,
+      executedAt: "2026-12-08T14:21:00.000Z",
+      error: "Provider de música indisponível",
+    },
+  ];
+
+  function status(): VoiceRecognitionStatus {
+    return settings.enabled
+      ? {
+          state: "listening",
+          detail: "Reconhecimento ativo no canal Laaal. Nenhum áudio passa pelo navegador.",
+          lastRecognizedAt: history[0]?.executedAt ?? null,
+          simulation: true,
+        }
+      : {
+          state: "disabled",
+          detail: "O reconhecimento global está desativado.",
+          lastRecognizedAt: history[0]?.executedAt ?? null,
+          simulation: true,
+        };
+  }
+
+  function addHistory(
+    trigger: VoiceTrigger | null,
+    phrase: string,
+    result: VoiceHistoryEntry["status"],
+    confidence: number,
+    error: string | null = null,
+  ) {
+    history.unshift({
+      id: `execution-${++sequence}`,
+      triggerId: trigger?.id ?? null,
+      triggerName: trigger?.name ?? "Sem correspondência",
+      phraseMatched: phrase,
+      action: trigger?.action ?? null,
+      status: result,
+      confidence,
+      latencyMs: 120 + (sequence % 5) * 23,
+      executedAt: now(),
+      error,
+    });
+    history = history.slice(0, 100);
+  }
+
+  function simulate(text: string): VoiceSimulationResult {
+    const started = Date.now();
+    const normalized = text.trim().toLocaleLowerCase("pt-BR");
+    const confidence = 0.95;
+    if (!settings.enabled) {
+      addHistory(null, "Reconhecimento desativado", "ignored", 0);
+      return {
+        recognized: false,
+        matchedTrigger: null,
+        phraseMatched: null,
+        parameters: {},
+        confidence: 0,
+        responseTts: null,
+        message: "Ative o reconhecimento global para testar um comando.",
+        simulation: true,
+      };
+    }
+
+    const wakePattern = new RegExp(`^${escapeRegExp(settings.wakeWord)}[,:]?\\s*`, "i");
+    const hasWakeWord = wakePattern.test(text.trim());
+    const commandText = text.trim().replace(wakePattern, "").toLocaleLowerCase("pt-BR");
+    const candidates = triggers
+      .filter((trigger) => trigger.enabled && confidence >= trigger.minConfidence)
+      .sort((a, b) => b.priority - a.priority);
+
+    for (const trigger of candidates) {
+      if (trigger.requireWakeWord && !hasWakeWord) continue;
+      for (const phrase of trigger.phrases) {
+        const match = matchPhrase(commandText, normalized, phrase, trigger.matchType);
+        if (!match) continue;
+        const parameters = interpolateParameters(trigger.parameters, match);
+        const responseTts = trigger.responseTts
+          ? interpolate(trigger.responseTts, parameters)
+          : null;
+        addHistory(trigger, phrase, "simulated", confidence);
+
+        return {
+          recognized: true,
+          matchedTrigger: { id: trigger.id, name: trigger.name, action: trigger.action },
+          phraseMatched: phrase,
+          parameters,
+          confidence,
+          responseTts,
+          message: `Comando reconhecido em ${Date.now() - started + 120} ms. Nenhuma ação foi executada.`,
+          simulation: true,
+        };
+      }
+    }
+
+    addHistory(null, "Nenhuma frase correspondente", "ignored", confidence);
+    return {
+      recognized: false,
+      matchedTrigger: null,
+      phraseMatched: null,
+      parameters: {},
+      confidence,
+      responseTts: null,
+      message: hasWakeWord
+        ? "Nenhum trigger habilitado correspondeu à frase."
+        : `Comece com “${settings.wakeWord}” ou use um trigger que não exija a palavra de ativação.`,
+      simulation: true,
+    };
+  }
+
+  function handle(path: string, method: string, body?: unknown): unknown {
+    const [pathname = "", query = ""] = path.split("?");
+    const idMatch = pathname.match(/^\/voice-triggers\/([^/]+)$/);
+    const duplicateMatch = pathname.match(/^\/voice-triggers\/([^/]+)\/duplicate$/);
+
+    if (pathname === "/voice-triggers/settings" && method === "GET") return clone(settings);
+    if (pathname === "/voice-triggers/settings" && method === "PATCH") {
+      settings = { ...settings, ...(body as Partial<VoiceSettings>) };
+      return clone(settings);
+    }
+    if (pathname === "/voice-triggers/status" && method === "GET") return status();
+    if (pathname === "/voice-triggers/providers" && method === "GET") return clone(providers);
+    if (pathname === "/voice-triggers" && method === "GET") return clone(triggers);
+    if (pathname === "/voice-triggers" && method === "POST") {
+      const input = body as VoiceTriggerInput;
+      const timestamp = now();
+      const trigger: VoiceTrigger = {
+        ...clone(input),
+        id: `voice-${++sequence}`,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      triggers.push(trigger);
+      return clone(trigger);
+    }
+    if (pathname === "/voice-triggers/simulate" && method === "POST") {
+      const text = typeof (body as { text?: unknown })?.text === "string"
+        ? (body as { text: string }).text
+        : "";
+      if (!text.trim()) throw new Error("Digite uma frase para simular");
+      return simulate(text);
+    }
+    if (pathname === "/voice-triggers/history" && method === "GET") {
+      return paginate(history, new URLSearchParams(query));
+    }
+    if (duplicateMatch && method === "POST") {
+      const original = triggers.find((trigger) => trigger.id === decodeURIComponent(duplicateMatch[1] ?? ""));
+      if (!original) throw new Error("Trigger não encontrado");
+      const timestamp = now();
+      const duplicate: VoiceTrigger = {
+        ...clone(original),
+        id: `voice-${++sequence}`,
+        name: `${original.name} (cópia)`,
+        enabled: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      triggers.push(duplicate);
+      return clone(duplicate);
+    }
+    if (idMatch) {
+      const id = decodeURIComponent(idMatch[1] ?? "");
+      const index = triggers.findIndex((trigger) => trigger.id === id);
+      if (index < 0) throw new Error("Trigger não encontrado");
+      if (method === "PATCH") {
+        const current = triggers[index]!;
+        triggers[index] = {
+          ...current,
+          ...(body as Partial<VoiceTriggerInput>),
+          id: current.id,
+          createdAt: current.createdAt,
+          updatedAt: now(),
+        };
+        return clone(triggers[index]);
+      }
+      if (method === "DELETE") {
+        triggers = triggers.filter((trigger) => trigger.id !== id);
+        return { ok: true };
+      }
+    }
+
+    throw new Error(`Mock não implementado: ${method} ${path}`);
+  }
+
+  return { handle };
+}
+
+function paginate(items: VoiceHistoryEntry[], query: URLSearchParams): VoiceHistoryPage {
+  const page = Number(query.get("page") ?? 1);
+  const limit = Number(query.get("limit") ?? 10);
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    throw new Error("Paginação inválida");
+  const totalPages = Math.ceil(items.length / limit);
+  return {
+    data: clone(items.slice((page - 1) * limit, page * limit)),
+    meta: {
+      page,
+      limit,
+      total: items.length,
+      totalPages,
+      hasNextPage: page < totalPages,
+      hasPreviousPage: page > 1,
+    },
+  };
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchPhrase(
+  commandText: string,
+  originalText: string,
+  phrase: string,
+  matchType: VoiceTrigger["matchType"],
+): Record<string, string> | null {
+  const normalizedPhrase = phrase.trim().toLocaleLowerCase("pt-BR");
+  if (matchType === "exact") return commandText === normalizedPhrase ? {} : null;
+  if (matchType === "contains")
+    return commandText.includes(normalizedPhrase) || originalText.includes(normalizedPhrase) ? {} : null;
+
+  const names: string[] = [];
+  const source = escapeRegExp(normalizedPhrase).replace(/\\\{([a-zA-Z_][\w]*)\\\}/g, (_match, name: string) => {
+    names.push(name);
+    return "(.+?)";
+  });
+  const matched = new RegExp(`^${source}$`, "i").exec(commandText);
+  if (!matched) return null;
+  return Object.fromEntries(names.map((name, index) => [name, matched[index + 1]?.trim() ?? ""]));
+}
+
+function interpolateParameters(
+  parameters: VoiceTrigger["parameters"],
+  captures: Record<string, string>,
+): VoiceTrigger["parameters"] {
+  return Object.fromEntries(
+    Object.entries(parameters).map(([key, value]) => [
+      key,
+      typeof value === "string" ? interpolate(value, captures) : value,
+    ]),
+  );
+}
+
+function interpolate(value: string, parameters: Record<string, unknown>) {
+  return value.replace(/\{([\w]+)\}/g, (match, key: string) => String(parameters[key] ?? match));
+}
+
+export const voiceTriggerMock = createVoiceTriggerMock();

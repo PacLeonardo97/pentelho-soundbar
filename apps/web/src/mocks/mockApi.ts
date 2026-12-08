@@ -9,6 +9,7 @@ import type { AutoChannelSettings, AutoChannelStatus } from "../types/autoChanne
 import type { MusicTrack, PlaybackStatus, Playlist, QueueItem } from "../types/music";
 import type { VideoQueueItem } from "../types/video";
 import { videoMock } from "./videoMock";
+import { voiceTriggerMock } from "./voiceTriggerMock";
 
 let videoMockActive = false;
 
@@ -744,6 +745,9 @@ function handle(path: string, method: string, body: MockBody): unknown {
 
 export async function mockApi<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   await delay();
+  if (path.split("?")[0]?.startsWith("/voice-triggers")) {
+    return clone(voiceTriggerMock.handle(path, method.toUpperCase(), body)) as T;
+  }
   if (path.split("?")[0]?.startsWith("/videos")) {
     videoMockActive = true;
 

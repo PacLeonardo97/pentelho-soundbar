@@ -4,6 +4,7 @@ import {
   Command,
   History,
   LogOut,
+  Mic2,
   Play,
   Plug,
   Settings,
@@ -23,6 +24,7 @@ import { Settings as SettingsView } from "../pages/settings";
 import { Sounds } from "../pages/sounds";
 import { TeamSpeak } from "../pages/teamspeak";
 import { Videos } from "../pages/videos";
+import { VoiceTriggers } from "../pages/voice-triggers";
 
 const nav = [
   ["/", "Dashboard", Activity],
@@ -30,6 +32,7 @@ const nav = [
   ["/music", "Music Player", Play],
   ["/videos", "Vídeos", Video],
   ["/commands", "Comandos", Command],
+  ["/voice-triggers", "Voice Triggers", Mic2],
   ["/teamspeak", "TeamSpeak", Users],
   ["/history", "Histórico", History],
   ["/settings", "Configurações", Settings],
@@ -91,6 +94,7 @@ export function Shell() {
             <Route path="/music" element={<Music />} />
             <Route path="/videos" element={<Videos />} />
             <Route path="/commands" element={<Commands />} />
+            <Route path="/voice-triggers" element={<VoiceTriggers />} />
             <Route path="/teamspeak" element={<TeamSpeak />} />
             <Route path="/history" element={<HistoryList />} />
             <Route path="/settings" element={<SettingsView />} />
