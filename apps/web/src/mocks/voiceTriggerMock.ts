@@ -1,6 +1,7 @@
 import type {
   VoiceHistoryEntry,
   VoiceHistoryPage,
+  VoiceModelInfo,
   VoiceProvider,
   VoiceRecognitionStatus,
   VoiceSettings,
@@ -87,7 +88,43 @@ export function createVoiceTriggerMock() {
     ttsVoice: "pt_BR-faber-medium",
     ttsSpeed: 1,
     ttsVolume: 80,
+    unrecognizedResponseTts: "não entendi",
   };
+  const models: VoiceModelInfo[] = [
+    {
+      id: "vosk-model-small-pt-0.3",
+      name: "Vosk Português Pequeno (0.3)",
+      provider: "vosk",
+      kind: "stt",
+      language: "pt-BR",
+      description: "Modelo compacto em português.",
+      sizeLabel: "31 MB",
+      installed: true,
+      removable: true,
+    },
+    {
+      id: "pt_BR-faber-medium",
+      name: "Piper PT-BR — Faber (Medium)",
+      provider: "piper",
+      kind: "tts",
+      language: "pt-BR",
+      description: "Voz masculina natural em português do Brasil.",
+      sizeLabel: "63 MB",
+      installed: true,
+      removable: true,
+    },
+    {
+      id: "pt_BR-cadu-medium",
+      name: "Piper PT-BR — Cadu (Medium)",
+      provider: "piper",
+      kind: "tts",
+      language: "pt-BR",
+      description: "Voz masculina Cadu em português do Brasil.",
+      sizeLabel: "63 MB",
+      installed: false,
+      removable: false,
+    },
+  ];
   const providers: VoiceProvider[] = [
     {
       id: "vosk",
@@ -273,6 +310,29 @@ export function createVoiceTriggerMock() {
 
     if (pathname === "/voice-triggers/status" && method === "GET") return status();
     if (pathname === "/voice-triggers/providers" && method === "GET") return clone(providers);
+    if (pathname === "/voice-triggers/models" && method === "GET") return clone(models);
+    if (pathname === "/voice-triggers/models/install" && method === "POST") {
+      const modelId = String((body as { modelId?: unknown })?.modelId ?? "");
+      const found = models.find((m) => m.id === modelId);
+      if (!found) throw new Error("Modelo não encontrado");
+      found.installed = true;
+      found.removable = found.provider !== "espeak-ng";
+
+      return clone(found);
+    }
+
+    const modelDeleteMatch = pathname.match(/^\/voice-triggers\/models\/([^/]+)\/([^/]+)$/);
+    if (modelDeleteMatch && method === "DELETE") {
+      const provider = decodeURIComponent(modelDeleteMatch[1] ?? "");
+      const id = decodeURIComponent(modelDeleteMatch[2] ?? "");
+      const found = models.find((m) => m.provider === provider && m.id === id);
+      if (!found) throw new Error("Modelo não encontrado");
+      found.installed = false;
+      found.removable = false;
+
+      return { ok: true };
+    }
+
     if (pathname === "/voice-triggers" && method === "GET") return clone(triggers);
     if (pathname === "/voice-triggers" && method === "POST") {
       const input = body as VoiceTriggerInput;

@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod bootstrap;
+pub mod models;
 pub mod ports;
 pub mod service;
 pub mod streamforge_adapter;

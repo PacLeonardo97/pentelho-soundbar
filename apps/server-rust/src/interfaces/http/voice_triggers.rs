@@ -9,6 +9,9 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
+use crate::domain::voice::models::{
+    VoiceModelInfo, install_catalog_model, list_voice_models, remove_installed_model,
+};
 use crate::domain::voice::ports::VoiceProvider;
 use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
 use crate::infrastructure::repositories::voice_triggers::{
@@ -31,6 +34,12 @@ const fn default_true() -> bool {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallVoiceModelRequest {
+    pub model_id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum UpdateVoiceTriggerBody {
     Full(Box<VoiceTriggerInput>),
@@ -45,6 +54,12 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/voice-triggers/status", get(get_voice_status))
         .route("/api/voice-triggers/providers", get(get_voice_providers))
+        .route("/api/voice-triggers/models", get(list_models))
+        .route("/api/voice-triggers/models/install", post(install_model))
+        .route(
+            "/api/voice-triggers/models/{provider}/{id}",
+            axum::routing::delete(delete_model),
+        )
         .route("/api/voice-triggers/simulate", post(simulate_voice_trigger))
         .route("/api/voice-triggers/history", get(list_voice_history))
         .route(
@@ -115,6 +130,59 @@ pub async fn get_voice_status(
 )]
 pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<VoiceProvider>> {
     Json(state.voice.providers())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/models",
+    responses((status = 200, body = Vec<VoiceModelInfo>))
+)]
+pub async fn list_models(State(state): State<AppState>) -> Json<Vec<VoiceModelInfo>> {
+    Json(list_voice_models(&state.env.storage.data_root))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/install",
+    request_body = InstallVoiceModelRequest,
+    responses(
+        (status = 200, body = VoiceModelInfo),
+        (status = 400, body = crate::shared::error::ErrorBody),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn install_model(
+    State(state): State<AppState>,
+    Json(body): Json<InstallVoiceModelRequest>,
+) -> AppResult<Json<VoiceModelInfo>> {
+    let model = install_catalog_model(&state.env.storage.data_root, &body.model_id).await?;
+    state.broadcast("voice_triggers.models.updated", json!({ "id": model.id }));
+    Ok(Json(model))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/voice-triggers/models/{provider}/{id}",
+    params(
+        ("provider" = String, Path, description = "Model provider (vosk | piper)"),
+        ("id" = String, Path, description = "Model identifier")
+    ),
+    responses(
+        (status = 200, body = OkResponse),
+        (status = 400, body = crate::shared::error::ErrorBody),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn delete_model(
+    State(state): State<AppState>,
+    Path((provider, id)): Path<(String, String)>,
+) -> AppResult<Json<OkResponse>> {
+    remove_installed_model(&state.env.storage.data_root, &provider, &id)?;
+    state.broadcast(
+        "voice_triggers.models.updated",
+        json!({ "provider": provider, "id": id }),
+    );
+    Ok(Json(OkResponse { ok: true }))
 }
 
 #[utoipa::path(
@@ -313,6 +381,13 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
     settings.tts_provider = settings.tts_provider.trim().to_ascii_lowercase();
     settings.tts_model = settings.tts_model.trim().to_owned();
     settings.tts_voice = settings.tts_voice.trim().to_owned();
+    settings.unrecognized_response_tts = settings.unrecognized_response_tts.trim().to_owned();
+
+    if settings.unrecognized_response_tts.len() > 500 {
+        return Err(AppError::bad_request(
+            "Resposta quando não entender excede 500 caracteres",
+        ));
+    }
 
     if settings.language.len() < 2 || settings.language.len() > 20 {
         return Err(AppError::bad_request("Idioma inválido"));

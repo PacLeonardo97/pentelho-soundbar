@@ -64,6 +64,10 @@ impl Database {
                 13,
                 include_str!("../../migrations/013_voice_trigger_unified_history.sql"),
             ),
+            (
+                14,
+                include_str!("../../migrations/014_voice_unrecognized_response.sql"),
+            ),
         ];
 
         for &(version, sql) in migrations {
@@ -127,7 +131,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runs_all_13_migrations_idempotently() {
+    fn runs_all_14_migrations_idempotently() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("soundbot.sqlite");
 
@@ -136,7 +140,7 @@ mod tests {
         let count: i64 = db1
             .with_conn(|c| c.query_row("SELECT COUNT(*) FROM migrations", [], |r| r.get(0)))
             .expect("migrations count");
-        assert_eq!(count, 13);
+        assert_eq!(count, 14);
         drop(db1);
 
         // Re-opening existing DB must be completely idempotent and preserve data.

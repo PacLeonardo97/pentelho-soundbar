@@ -80,6 +80,7 @@ export const voiceSettingsSchema = z.object({
   ttsVoice: z.string().trim().min(1),
   ttsSpeed: z.number().min(0.25).max(4),
   ttsVolume: z.number().int().min(0).max(100),
+  unrecognizedResponseTts: z.string().max(500),
 });
 
 export const voiceSimulatorSchema = z.object({

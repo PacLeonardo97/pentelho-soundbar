@@ -60,6 +60,19 @@ export type VoiceSettings = {
   ttsVoice: string;
   ttsSpeed: number;
   ttsVolume: number;
+  unrecognizedResponseTts: string;
+};
+
+export type VoiceModelInfo = {
+  id: string;
+  name: string;
+  provider: "vosk" | "piper" | "espeak-ng" | string;
+  kind: "stt" | "tts" | string;
+  language: string;
+  description: string;
+  sizeLabel: string;
+  installed: boolean;
+  removable: boolean;
 };
 
 export type VoiceRecognitionStatus = {

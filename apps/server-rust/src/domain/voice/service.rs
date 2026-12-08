@@ -64,6 +64,7 @@ pub enum LiveVoiceOutcome {
     Buffering,
     WakeWordDetected { confidence: f64 },
     Matched(Box<TriggerMatch>),
+    SpeakFallback { text: String },
     Rejected(TriggerRejection),
 }
 
@@ -243,6 +244,50 @@ impl VoiceTriggerService {
                                     packet.client_id,
                                     settings.wake_word_timeout_seconds,
                                 );
+                            }
+                        }
+                        LiveVoiceOutcome::SpeakFallback { text } => {
+                            tracing::info!(
+                                client_id = packet.client_id,
+                                "voice command unrecognized after wake word; speaking fallback prompt in TeamSpeak"
+                            );
+                            let voice_for_tts = state.voice.clone();
+                            let settings_for_tts = settings.clone();
+                            let synth = tokio::task::spawn_blocking(move || {
+                                voice_for_tts.synthesize_tts_with_fallback(&text, &settings_for_tts)
+                            })
+                            .await;
+                            match synth {
+                                Ok(Ok(tts_res)) => {
+                                    let wav_path = tts_res.wav_path;
+                                    if let Err(err) = crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak(
+                                        &state,
+                                        &wav_path,
+                                        settings.tts_volume,
+                                    )
+                                    .await
+                                    {
+                                        tracing::warn!(
+                                            client_id = packet.client_id,
+                                            error = %err,
+                                            "failed to play unrecognized fallback TTS in TeamSpeak"
+                                        );
+                                    }
+                                    let _ = std::fs::remove_file(&wav_path);
+                                }
+                                Ok(Err(err)) => {
+                                    tracing::warn!(
+                                        client_id = packet.client_id,
+                                        error = %err,
+                                        "local TTS unavailable for unrecognized fallback prompt"
+                                    );
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "unrecognized fallback TTS task join error"
+                                    );
+                                }
                             }
                         }
                         LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance) => {
@@ -741,6 +786,20 @@ impl VoiceTriggerService {
                 )])
             }
             Err(rejection) => {
+                let should_speak_fallback = wake_active
+                    && matches!(
+                        rejection,
+                        TriggerRejection::NoMatch | TriggerRejection::LowConfidence { .. }
+                    )
+                    && !settings.unrecognized_response_tts.trim().is_empty();
+                if should_speak_fallback {
+                    let mut rt = self
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    rt.wake_word.consume(frame.speaker_id);
+                }
+
                 self.repo.record_history(&NewVoiceHistoryEntry {
                     trigger_id: None,
                     trigger_name: "Ignorado".to_owned(),
@@ -751,7 +810,14 @@ impl VoiceTriggerService {
                     latency_ms: hyp.latency_ms,
                     error: None,
                 })?;
-                Ok(vec![LiveVoiceOutcome::Rejected(rejection)])
+
+                let mut outcomes = vec![LiveVoiceOutcome::Rejected(rejection)];
+                if should_speak_fallback {
+                    outcomes.push(LiveVoiceOutcome::SpeakFallback {
+                        text: settings.unrecognized_response_tts.trim().to_owned(),
+                    });
+                }
+                Ok(outcomes)
             }
         }
     }

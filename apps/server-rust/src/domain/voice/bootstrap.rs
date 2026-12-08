@@ -184,14 +184,7 @@ pub fn ensure_dev_voice_venv(venv_dir: &Path) -> Result<DevVoiceBootstrapReport,
         }
     }
 
-    let espeak_bin = std::env::var("ESPEAK_BIN").unwrap_or_else(|_| "espeak-ng".to_owned());
-    let espeak_available = Command::new(&espeak_bin)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+    let espeak_available = is_espeak_available();
 
     Ok(DevVoiceBootstrapReport {
         venv_dir: venv_dir.to_path_buf(),
@@ -199,6 +192,45 @@ pub fn ensure_dev_voice_venv(venv_dir: &Path) -> Result<DevVoiceBootstrapReport,
         installed_packages: missing,
         espeak_available,
     })
+}
+
+/// Returns whether the local offline `espeak-ng` binary is available on PATH.
+#[must_use]
+pub fn is_espeak_available() -> bool {
+    let espeak_bin = std::env::var("ESPEAK_BIN").unwrap_or_else(|_| "espeak-ng".to_owned());
+    Command::new(&espeak_bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Extracts a downloaded Vosk ZIP archive into `dest_dir` using Python's stdlib `zipfile`.
+pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let extract = Command::new("python3")
+        .args([
+            "-m",
+            "zipfile",
+            "-e",
+            &zip_path.to_string_lossy(),
+            &dest_dir.to_string_lossy(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| format!("Falha ao extrair modelo Vosk: {err}"))?;
+
+    if !extract.status.success() {
+        let stderr = String::from_utf8_lossy(&extract.stderr);
+        return Err(format!(
+            "Erro ao extrair arquivo ZIP do modelo Vosk: {}",
+            stderr.trim()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

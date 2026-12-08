@@ -1,6 +1,7 @@
 import { api } from "../../lib/api";
 import type {
   VoiceHistoryPage,
+  VoiceModelInfo,
   VoiceProvider,
   VoiceRecognitionStatus,
   VoiceSettings,
@@ -18,6 +19,15 @@ export const voiceTriggerApi = {
     api<VoiceRecognitionStatus>("/voice-triggers/status", "GET", undefined, { signal }),
   providers: (signal?: AbortSignal) =>
     api<VoiceProvider[]>("/voice-triggers/providers", "GET", undefined, { signal }),
+  models: (signal?: AbortSignal) =>
+    api<VoiceModelInfo[]>("/voice-triggers/models", "GET", undefined, { signal }),
+  installModel: (modelId: string) =>
+    api<VoiceModelInfo>("/voice-triggers/models/install", "POST", { modelId }),
+  removeModel: (provider: string, id: string) =>
+    api<{ ok: true }>(
+      `/voice-triggers/models/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`,
+      "DELETE",
+    ),
   history: (page: number, signal?: AbortSignal) =>
     api<VoiceHistoryPage>(`/voice-triggers/history?page=${page}&limit=10`, "GET", undefined, {
       signal,

@@ -134,6 +134,14 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
     return;
   }
 
+  if (type === "voice_triggers.models.updated") {
+    refresh("/voice-triggers/models");
+    refresh("/voice-triggers/providers");
+    refresh("/voice-triggers/status");
+
+    return;
+  }
+
   if (type === "voice_triggers.executed") {
     refresh("/voice-triggers/history");
     refresh("/voice-triggers/status");

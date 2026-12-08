@@ -97,6 +97,12 @@ pub struct VoiceSettings {
     pub tts_voice: String,
     pub tts_speed: f64,
     pub tts_volume: u8,
+    #[serde(default = "default_unrecognized_response_tts")]
+    pub unrecognized_response_tts: String,
+}
+
+fn default_unrecognized_response_tts() -> String {
+    "não entendi".to_owned()
 }
 
 impl Default for VoiceSettings {
@@ -116,6 +122,7 @@ impl Default for VoiceSettings {
             tts_voice: "pt_BR-faber-medium".to_owned(),
             tts_speed: 1.0,
             tts_volume: 80,
+            unrecognized_response_tts: default_unrecognized_response_tts(),
         }
     }
 }
@@ -258,7 +265,8 @@ impl VoiceTriggersRepository {
                 .query_row(
                     "SELECT enabled, language, recognition_mode, wake_word, \
                      wake_word_sensitivity, wake_word_timeout_seconds, stt_provider, stt_model, \
-                     tts_enabled, tts_provider, tts_model, tts_voice, tts_speed, tts_volume \
+                     tts_enabled, tts_provider, tts_model, tts_voice, tts_speed, tts_volume, \
+                     unrecognized_response_tts \
                      FROM voice_settings WHERE id = 1",
                     [],
                     |r| {
@@ -280,6 +288,7 @@ impl VoiceTriggersRepository {
                             tts_speed: r.get(12)?,
                             tts_volume: u8::try_from(r.get::<_, i64>(13)?.clamp(0, 100))
                                 .unwrap_or(80),
+                            unrecognized_response_tts: r.get(14)?,
                         })
                     },
                 )
@@ -295,8 +304,8 @@ impl VoiceTriggersRepository {
                 "INSERT INTO voice_settings ( \
                     id, enabled, language, recognition_mode, wake_word, wake_word_sensitivity, \
                     wake_word_timeout_seconds, stt_provider, stt_model, tts_enabled, tts_provider, \
-                    tts_model, tts_voice, tts_speed, tts_volume, updated_at \
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+                    tts_model, tts_voice, tts_speed, tts_volume, unrecognized_response_tts, updated_at \
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
                  ON CONFLICT(id) DO UPDATE SET \
                     enabled = excluded.enabled, \
                     language = excluded.language, \
@@ -312,6 +321,7 @@ impl VoiceTriggersRepository {
                     tts_voice = excluded.tts_voice, \
                     tts_speed = excluded.tts_speed, \
                     tts_volume = excluded.tts_volume, \
+                    unrecognized_response_tts = excluded.unrecognized_response_tts, \
                     updated_at = excluded.updated_at",
                 params![
                     i64::from(settings.enabled),
@@ -328,6 +338,7 @@ impl VoiceTriggersRepository {
                     settings.tts_voice,
                     settings.tts_speed,
                     i64::from(settings.tts_volume),
+                    settings.unrecognized_response_tts,
                     now,
                 ],
             )?;

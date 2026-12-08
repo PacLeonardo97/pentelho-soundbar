@@ -1023,6 +1023,132 @@ async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn unrecognized_command_after_wake_word_emits_configurable_fallback_and_models_endpoint_works()
+ {
+    struct UnrecognizedMockRecognizer;
+
+    impl SpeechRecognizer for UnrecognizedMockRecognizer {
+        fn recognize_restricted(
+            &self,
+            _pcm_16k_mono: &[i16],
+            grammar: &[String],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            let text = if grammar.len() <= 2 {
+                "pentelho".to_owned()
+            } else {
+                "pentelho comando inexistente".to_owned()
+            };
+            Ok(RecognitionHypothesis {
+                text,
+                confidence: 0.90,
+                latency_ms: 5,
+            })
+        }
+
+        fn recognize_free(
+            &self,
+            _pcm_16k_mono: &[i16],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            Ok(RecognitionHypothesis {
+                text: "pentelho comando inexistente".to_owned(),
+                confidence: 0.90,
+                latency_ms: 5,
+            })
+        }
+
+        fn probe(&self) -> VoiceProvider {
+            VoiceProvider {
+                id: "vosk".to_owned(),
+                name: "Vosk Unrecognized Mock".to_owned(),
+                kind: "stt".to_owned(),
+                available: true,
+                latency_ms: Some(5),
+                error: None,
+            }
+        }
+    }
+
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // Default unrecognizedResponseTts is "não entendi".
+    let (status, _, settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings["unrecognizedResponseTts"], json!("não entendi"));
+
+    // GET /api/voice-triggers/models lists curated Vosk, Piper, and eSpeak NG models.
+    let (status, _, models_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/models",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let models = models_json.as_array().expect("models array");
+    assert!(
+        models
+            .iter()
+            .any(|m| m["provider"] == "vosk" && m["id"] == "vosk-model-small-pt-0.3")
+    );
+    assert!(
+        models
+            .iter()
+            .any(|m| m["provider"] == "piper" && m["id"] == "pt_BR-faber-medium")
+    );
+
+    // Unrecognized command after wake word emits SpeakFallback with configured phrase.
+    let db = Database::open_in_memory().expect("db");
+    let svc = VoiceTriggerService::with_adapters(
+        db,
+        Arc::new(UnrecognizedMockRecognizer),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+    let mut cfg = svc.repo().get_settings().expect("settings");
+    cfg.enabled = true;
+    svc.repo().save_settings(&cfg).expect("save");
+
+    #[allow(clippy::cast_possible_truncation)]
+    let speech_pcm: Vec<i16> = (0..(320 * 20))
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            (f64::sin(2.0 * std::f64::consts::PI * 300.0 * t) * 14_000.0) as i16
+        })
+        .collect();
+    let _ = svc
+        .process_pcm_frame(&VoicePcmFrame {
+            speaker_id: 11,
+            speaker_uid: None,
+            speaker_name: None,
+            speaker_roles: vec!["todos".to_owned()],
+            sample_rate: 16_000,
+            samples: speech_pcm,
+        })
+        .expect("process");
+    let outcomes = svc
+        .flush_speaker_utterance(11, None, None, vec!["todos".to_owned()])
+        .expect("flush");
+    assert!(
+        outcomes.iter().any(|o| matches!(
+            o,
+            LiveVoiceOutcome::SpeakFallback { text } if text == "não entendi"
+        )),
+        "expected SpeakFallback('não entendi'), got {outcomes:?}"
+    );
+}
+
+#[tokio::test]
 async fn voice_trigger_executions_mirror_into_unified_history_entries() {
     let (state, _dir) = test_state();
     let app = build_router(state);
