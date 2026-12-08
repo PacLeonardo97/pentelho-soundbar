@@ -296,167 +296,240 @@ export function createVoiceTriggerMock() {
     };
   }
 
-  function handle(path: string, method: string, body?: unknown): unknown {
-    const [pathname = "", query = ""] = path.split("?");
-    const idMatch = pathname.match(/^\/voice-triggers\/([^/]+)$/);
-    const duplicateMatch = pathname.match(/^\/voice-triggers\/([^/]+)\/duplicate$/);
+  function updateSettings(body?: unknown): unknown {
+    settings = {
+      ...settings,
+      ...(body as Partial<VoiceSettings>),
+    };
 
-    if (pathname === "/voice-triggers/settings" && method === "GET") return clone(settings);
-    if (pathname === "/voice-triggers/settings" && method === "PATCH") {
-      settings = { ...settings, ...(body as Partial<VoiceSettings>) };
+    return clone(settings);
+  }
 
-      return clone(settings);
+  function installModel(body?: unknown): unknown {
+    const modelId = String((body as { modelId?: unknown })?.modelId ?? "");
+
+    const found = models.find((model) => model.id === modelId);
+
+    if (!found) {
+      throw new Error("Modelo não encontrado");
     }
 
-    if (pathname === "/voice-triggers/status" && method === "GET") return status();
-    if (pathname === "/voice-triggers/providers" && method === "GET") return clone(providers);
-    if (pathname === "/voice-triggers/models" && method === "GET") return clone(models);
-    if (pathname === "/voice-triggers/models/install" && method === "POST") {
-      const modelId = String((body as { modelId?: unknown })?.modelId ?? "");
-      const found = models.find((m) => m.id === modelId);
-      if (!found) throw new Error("Modelo não encontrado");
-      found.installed = true;
-      found.removable = found.provider !== "espeak-ng";
+    found.installed = true;
+    found.removable = found.provider !== "espeak-ng";
 
-      return {
-        id: found.id,
-        name: found.name,
-        provider: found.provider,
-        kind: found.kind,
-        status: "completed",
-        percent: 100,
-        downloadedBytes: 0,
-        totalBytes: null,
-        stage: "Instalação concluída",
-        error: null,
-      };
-    }
+    return {
+      id: found.id,
+      name: found.name,
+      provider: found.provider,
+      kind: found.kind,
+      status: "completed",
+      percent: 100,
+      downloadedBytes: 0,
+      totalBytes: null,
+      stage: "Instalação concluída",
+      error: null,
+    };
+  }
 
-    if (pathname === "/voice-triggers/models/install-external" && method === "POST") {
-      const input = body as { provider?: string; url?: string; modelId?: string };
-      const provider = input.provider === "vosk" ? "vosk" : "piper";
-      const id =
-        input.modelId?.trim() ||
-        input.url
-          ?.split("/")
-          .pop()
-          ?.replace(/\.(onnx|zip)$/i, "") ||
-        `external-${++sequence}`;
-      const existing = models.find((m) => m.provider === provider && m.id === id);
-      if (!existing) {
-        models.unshift({
-          id,
-          name: `${provider === "vosk" ? "Vosk" : "Piper"} (${id})`,
-          provider,
-          kind: provider === "vosk" ? "stt" : "tts",
-          language: "externo",
-          description: "Modelo externo instalado no modo de demonstração.",
-          sizeLabel: "Local",
-          installed: true,
-          removable: true,
-        });
-      } else {
-        existing.installed = true;
-        existing.removable = true;
-      }
+  function installExternalModel(body?: unknown): unknown {
+    const input = body as {
+      provider?: string;
+      url?: string;
+      modelId?: string;
+    };
 
-      return {
+    const provider = input.provider === "vosk" ? "vosk" : "piper";
+    const kind = provider === "vosk" ? "stt" : "tts";
+
+    const id =
+      input.modelId?.trim() ||
+      input.url
+        ?.split("/")
+        .pop()
+        ?.replace(/\.(onnx|zip)$/i, "") ||
+      `external-${++sequence}`;
+
+    const name = `${provider === "vosk" ? "Vosk" : "Piper"} (${id})`;
+
+    const existing = models.find((model) => model.provider === provider && model.id === id);
+
+    if (existing) {
+      existing.installed = true;
+      existing.removable = true;
+    } else {
+      models.unshift({
         id,
-        name: `${provider === "vosk" ? "Vosk" : "Piper"} (${id})`,
+        name,
         provider,
-        kind: provider === "vosk" ? "stt" : "tts",
-        status: "completed",
-        percent: 100,
-        downloadedBytes: 0,
-        totalBytes: null,
-        stage: "Instalação concluída",
-        error: null,
-      };
+        kind,
+        language: "externo",
+        description: "Modelo externo instalado no modo de demonstração.",
+        sizeLabel: "Local",
+        installed: true,
+        removable: true,
+      });
     }
 
-    const modelDeleteMatch = pathname.match(/^\/voice-triggers\/models\/([^/]+)\/([^/]+)$/);
-    if (modelDeleteMatch && method === "DELETE") {
-      const provider = decodeURIComponent(modelDeleteMatch[1] ?? "");
-      const id = decodeURIComponent(modelDeleteMatch[2] ?? "");
-      const found = models.find((m) => m.provider === provider && m.id === id);
-      if (!found) throw new Error("Modelo não encontrado");
-      found.installed = false;
-      found.removable = false;
+    return {
+      id,
+      name,
+      provider,
+      kind,
+      status: "completed",
+      percent: 100,
+      downloadedBytes: 0,
+      totalBytes: null,
+      stage: "Instalação concluída",
+      error: null,
+    };
+  }
+
+  function deleteModel(provider: string, id: string): unknown {
+    const found = models.find((model) => model.provider === provider && model.id === id);
+
+    if (!found) {
+      throw new Error("Modelo não encontrado");
+    }
+
+    found.installed = false;
+    found.removable = false;
+
+    return { ok: true };
+  }
+
+  function createTrigger(body?: unknown): unknown {
+    const input = body as VoiceTriggerInput;
+    const timestamp = now();
+
+    const trigger: VoiceTrigger = {
+      ...clone(input),
+      id: `voice-${++sequence}`,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+
+    triggers.push(trigger);
+
+    return clone(trigger);
+  }
+
+  function simulateTrigger(body?: unknown): unknown {
+    const input = body as { text?: unknown };
+
+    const text = typeof input?.text === "string" ? input.text : "";
+
+    if (!text.trim()) {
+      throw new Error("Digite uma frase para simular");
+    }
+
+    return simulate(text);
+  }
+
+  function duplicateTrigger(id: string): unknown {
+    const original = triggers.find((trigger) => trigger.id === id);
+
+    if (!original) {
+      throw new Error("Trigger não encontrado");
+    }
+
+    const timestamp = now();
+
+    const duplicate: VoiceTrigger = {
+      ...clone(original),
+      id: `voice-${++sequence}`,
+      name: `${original.name} (cópia)`,
+      enabled: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+
+    triggers.push(duplicate);
+
+    return clone(duplicate);
+  }
+
+  function handleTriggerById(id: string, method: string, body?: unknown): unknown {
+    const index = triggers.findIndex((trigger) => trigger.id === id);
+
+    if (index < 0) {
+      throw new Error("Trigger não encontrado");
+    }
+
+    if (method === "PATCH") {
+      const current = triggers[index]!;
+
+      triggers[index] = {
+        ...current,
+        ...(body as Partial<VoiceTriggerInput>),
+        id: current.id,
+        createdAt: current.createdAt,
+        updatedAt: now(),
+      };
+
+      return clone(triggers[index]);
+    }
+
+    if (method === "DELETE") {
+      triggers = triggers.filter((trigger) => trigger.id !== id);
 
       return { ok: true };
     }
 
-    if (pathname === "/voice-triggers" && method === "GET") return clone(triggers);
-    if (pathname === "/voice-triggers" && method === "POST") {
-      const input = body as VoiceTriggerInput;
-      const timestamp = now();
-      const trigger: VoiceTrigger = {
-        ...clone(input),
-        id: `voice-${++sequence}`,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-      triggers.push(trigger);
+    return undefined;
+  }
 
-      return clone(trigger);
+  function handleDynamicRoute(pathname: string, method: string, body?: unknown): unknown {
+    const modelDeleteMatch = pathname.match(/^\/voice-triggers\/models\/([^/]+)\/([^/]+)$/);
+
+    if (modelDeleteMatch && method === "DELETE") {
+      return deleteModel(
+        decodeURIComponent(modelDeleteMatch[1] ?? ""),
+        decodeURIComponent(modelDeleteMatch[2] ?? ""),
+      );
     }
 
-    if (pathname === "/voice-triggers/simulate" && method === "POST") {
-      const text =
-        typeof (body as { text?: unknown })?.text === "string"
-          ? (body as { text: string }).text
-          : "";
-      if (!text.trim()) throw new Error("Digite uma frase para simular");
-
-      return simulate(text);
-    }
-
-    if (pathname === "/voice-triggers/history" && method === "GET") {
-      return paginate(history, new URLSearchParams(query));
-    }
+    const duplicateMatch = pathname.match(/^\/voice-triggers\/([^/]+)\/duplicate$/);
 
     if (duplicateMatch && method === "POST") {
-      const original = triggers.find(
-        (trigger) => trigger.id === decodeURIComponent(duplicateMatch[1] ?? ""),
-      );
-      if (!original) throw new Error("Trigger não encontrado");
-
-      const timestamp = now();
-      const duplicate: VoiceTrigger = {
-        ...clone(original),
-        id: `voice-${++sequence}`,
-        name: `${original.name} (cópia)`,
-        enabled: false,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-      triggers.push(duplicate);
-
-      return clone(duplicate);
+      return duplicateTrigger(decodeURIComponent(duplicateMatch[1] ?? ""));
     }
 
+    const idMatch = pathname.match(/^\/voice-triggers\/([^/]+)$/);
+
     if (idMatch) {
-      const id = decodeURIComponent(idMatch[1] ?? "");
-      const index = triggers.findIndex((trigger) => trigger.id === id);
-      if (index < 0) throw new Error("Trigger não encontrado");
-      if (method === "PATCH") {
-        const current = triggers[index]!;
-        triggers[index] = {
-          ...current,
-          ...(body as Partial<VoiceTriggerInput>),
-          id: current.id,
-          createdAt: current.createdAt,
-          updatedAt: now(),
-        };
+      return handleTriggerById(decodeURIComponent(idMatch[1] ?? ""), method, body);
+    }
 
-        return clone(triggers[index]);
-      }
+    return undefined;
+  }
 
-      if (method === "DELETE") {
-        triggers = triggers.filter((trigger) => trigger.id !== id);
+  function handle(path: string, method: string, body?: unknown): unknown {
+    const [pathname = "", query = ""] = path.split("?");
 
-        return { ok: true };
-      }
+    const routes: Record<string, () => unknown> = {
+      "GET /voice-triggers/settings": () => clone(settings),
+      "PATCH /voice-triggers/settings": () => updateSettings(body),
+      "GET /voice-triggers/status": () => status(),
+      "GET /voice-triggers/providers": () => clone(providers),
+      "GET /voice-triggers/models": () => clone(models),
+      "POST /voice-triggers/models/install": () => installModel(body),
+      "POST /voice-triggers/models/install-external": () => installExternalModel(body),
+      "GET /voice-triggers": () => clone(triggers),
+      "POST /voice-triggers": () => createTrigger(body),
+      "POST /voice-triggers/simulate": () => simulateTrigger(body),
+      "GET /voice-triggers/history": () => paginate(history, new URLSearchParams(query)),
+    };
+
+    const route = routes[`${method} ${pathname}`];
+
+    if (route) {
+      return route();
+    }
+
+    const result = handleDynamicRoute(pathname, method, body);
+
+    if (result !== undefined) {
+      return result;
     }
 
     throw new Error(`Mock não implementado: ${method} ${path}`);
