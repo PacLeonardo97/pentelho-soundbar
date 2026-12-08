@@ -1,6 +1,8 @@
 pub mod actions;
+pub mod bootstrap;
 pub mod ports;
 pub mod service;
+pub mod streamforge_adapter;
 pub mod trigger_engine;
 pub mod tts;
 pub mod vad;

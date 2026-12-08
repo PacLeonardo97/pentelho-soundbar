@@ -666,3 +666,87 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
         .expect("process free");
     assert_eq!(*recognizer.free_calls.lock().expect("lock"), 1);
 }
+
+#[tokio::test]
+async fn streamforge_voice_audio_decoder_decodes_real_teamspeak_opus_packets_to_16khz_pcm() {
+    use soundbot_server::domain::voice::streamforge_adapter::{
+        StreamforgeVoiceAudioDecoder, TS_CODEC_OPUS_VOICE,
+    };
+    use streamforge_rs::core::CancellationToken;
+    use streamforge_rs::ffmpeg::{
+        Config as FfmpegConfig, Ffmpeg, opus_stream::Config as OpusStreamConfig,
+        pcm_convert::RawPcmInputConfig,
+    };
+
+    let ffmpeg = Ffmpeg::new(FfmpegConfig::default()).expect("ffmpeg");
+    let cancel = CancellationToken::new();
+
+    // Synthesize 200 ms of 48 kHz mono 440 Hz audio and encode to real Opus packets.
+    let mut pcm48 = Vec::with_capacity(9_600 * 2);
+    for i in 0..9_600u32 {
+        let t = f64::from(i) / 48_000.0;
+        #[allow(clippy::cast_possible_truncation)]
+        let sample = ((2.0 * PI * 440.0 * t).sin() * 18_000.0).round() as i16;
+        pcm48.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    let opus_packets = ffmpeg
+        .encode_raw_pcm_to_opus(
+            &pcm48,
+            RawPcmInputConfig {
+                sample_rate: 48_000,
+                channels: 1,
+                ..Default::default()
+            },
+            OpusStreamConfig {
+                channels: 1,
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .await
+        .expect("encode opus");
+    assert_ne!(opus_packets.len(), 0);
+
+    let decoder = StreamforgeVoiceAudioDecoder::new();
+    assert!(decoder.is_available());
+
+    let mut decoded_samples = Vec::new();
+    for opus_payload in opus_packets {
+        let pkt = RawTeamspeakVoicePacket {
+            client_id: 42,
+            codec: TS_CODEC_OPUS_VOICE,
+            opus_payload,
+        };
+        if let Some(chunk) = decoder.ingest_packet(&pkt).await.expect("ingest") {
+            decoded_samples.extend(chunk);
+        }
+    }
+    // Send TeamSpeak end-of-speech marker (empty Opus payload) to flush remaining packets.
+    if let Some(tail) = decoder
+        .ingest_packet(&RawTeamspeakVoicePacket {
+            client_id: 42,
+            codec: TS_CODEC_OPUS_VOICE,
+            opus_payload: Vec::new(),
+        })
+        .await
+        .expect("flush")
+    {
+        decoded_samples.extend(tail);
+    }
+
+    assert!(
+        decoded_samples.len() >= 2_400,
+        "expected ~3200 samples at 16 kHz mono, got {}",
+        decoded_samples.len()
+    );
+    let peak = decoded_samples
+        .iter()
+        .map(|s| s.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        peak > 1_000,
+        "decoded 16 kHz PCM must preserve audio energy"
+    );
+}

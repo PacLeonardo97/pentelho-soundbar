@@ -24,6 +24,7 @@ NETWORK_OWNERS = {
     "src/infrastructure/hardware/capabilities.rs",  # Explicit host socket probes.
 }
 VOICE_PROVIDER_OWNERS = {
+    "src/domain/voice/bootstrap.rs",  # Development-only .venv bootstrapper for vosk/piper-tts.
     "src/domain/voice/vosk.rs",  # Application-owned offline Vosk STT runner.
     "src/domain/voice/tts.rs",  # Application-owned local Piper / eSpeak NG TTS runner.
 }

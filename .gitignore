@@ -38,6 +38,8 @@ dist/
 
 # Rust backend (apps/server-rust)
 /apps/server-rust/target/
+/apps/server-rust/.venv/
+**/.venv/
 **/target/
 **/*.rs.bk
 **/*.profraw

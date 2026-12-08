@@ -3,7 +3,7 @@
 - **Worktree**: `/Users/pacheco/Desktop/pentelho-soundbar-voice`
 - **Branch**: `feat/voice-triggers`
 - **Last updated**: 2026-12-08
-- **Status**: Implemented & verified on `feat/voice-triggers` (REST API, SQLite, Vosk/VAD/Wake Word/Trigger Engine/Actions/Local TTS & Lovable frontend integration complete; live TeamSpeak Opus->PCM ingress adapter pending Streamforge merge)
+- **Status**: Implemented & verified on `feat/integrate-streamforge-voice-triggers` (D.3.A2/D.3.A3 StreamForge Opus->16 kHz PCM & raw PCM conversion implemented, bounded TeamSpeak `PT_VOICE` receive tap wired to `StreamforgeVoiceAudioDecoder` + live listener, Dockerfile + dev `.venv` auto-bootstrap complete)
 
 ---
 

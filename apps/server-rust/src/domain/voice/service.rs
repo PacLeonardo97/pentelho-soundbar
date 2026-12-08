@@ -6,10 +6,13 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::app::AppState;
+use crate::domain::voice::actions::ActionDispatcher;
 use crate::domain::voice::ports::{
-    LocalTtsSynthesizer, SpeechRecognizer, TtsSynthesisRequest, TtsSynthesisResult,
-    UnavailableAudioDecoder, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
+    LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
+    TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
 };
+use crate::domain::voice::streamforge_adapter::StreamforgeVoiceAudioDecoder;
 use crate::domain::voice::trigger_engine::{
     TriggerEngine, TriggerEvaluationContext, TriggerMatch, TriggerRejection,
 };
@@ -85,8 +88,96 @@ impl VoiceTriggerService {
             db,
             Arc::new(VoskRecognizer::from_env(data_root)),
             Arc::new(LocalTtsService::from_env(data_root)),
-            Arc::new(UnavailableAudioDecoder),
+            Arc::new(StreamforgeVoiceAudioDecoder::new()),
         )
+    }
+
+    /// Spawns the bounded live `TeamSpeak` `PT_VOICE` -> `StreamForge` Opus->PCM16k ->
+    /// WebRTC VAD -> Wake Word -> Vosk -> `TriggerEngine` -> `ActionDispatcher` pipeline.
+    pub fn spawn_teamspeak_voice_listener(state: AppState) {
+        let (voice_tx, mut voice_rx) = tokio::sync::mpsc::channel::<RawTeamspeakVoicePacket>(128);
+        state.teamspeak.set_voice_sender(voice_tx);
+        let decoder = StreamforgeVoiceAudioDecoder::new();
+
+        tokio::spawn(async move {
+            while let Some(packet) = voice_rx.recv().await {
+                let Ok(settings) = state.voice.repo().get_settings() else {
+                    continue;
+                };
+                if !settings.enabled {
+                    continue;
+                }
+
+                let pcm_samples = match decoder.ingest_packet(&packet).await {
+                    Ok(Some(samples)) => samples,
+                    Ok(None) => continue,
+                    Err(err) => {
+                        tracing::debug!(
+                            client_id = packet.client_id,
+                            error = %err,
+                            "voice packet decode skipped"
+                        );
+                        continue;
+                    }
+                };
+
+                let users = state.teamspeak.users();
+                let speaker = users
+                    .into_iter()
+                    .find(|u| u.id == u64::from(packet.client_id));
+                let frame = VoicePcmFrame {
+                    speaker_id: packet.client_id,
+                    speaker_uid: speaker.as_ref().map(|u| u.uid.clone()),
+                    speaker_name: speaker.as_ref().map(|u| u.name.clone()),
+                    speaker_roles: vec!["todos".to_owned()],
+                    sample_rate: VOICE_SAMPLE_RATE_HZ,
+                    samples: pcm_samples,
+                };
+
+                let voice_svc = state.voice.clone();
+                let outcomes =
+                    match tokio::task::spawn_blocking(move || voice_svc.process_pcm_frame(&frame))
+                        .await
+                    {
+                        Ok(Ok(list)) => list,
+                        Ok(Err(err)) => {
+                            tracing::debug!(error = %err, "live voice recognition error");
+                            continue;
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "live voice recognition task join error");
+                            continue;
+                        }
+                    };
+
+                for outcome in outcomes {
+                    if let LiveVoiceOutcome::Matched(matched) = outcome {
+                        let requested_by = speaker
+                            .as_ref()
+                            .map_or_else(|| format!("ts:{}", packet.client_id), |u| u.uid.clone());
+                        let requested_name = speaker.as_ref().map(|u| u.name.clone());
+                        if let Err(err) = ActionDispatcher::dispatch(
+                            &state,
+                            &matched.trigger.action,
+                            &matched.parameters,
+                            &settings,
+                            &requested_by,
+                            requested_name,
+                        )
+                        .await
+                        {
+                            tracing::warn!(
+                                trigger = %matched.trigger.name,
+                                action = %matched.trigger.action,
+                                error = %err,
+                                "voice trigger action dispatch failed"
+                            );
+                        }
+                        state.broadcast("voice_triggers.executed", serde_json::json!({}));
+                    }
+                }
+            }
+        });
     }
 
     #[must_use]

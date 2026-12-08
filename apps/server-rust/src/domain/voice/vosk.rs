@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
+use crate::domain::voice::bootstrap::{resolve_venv_dir, resolve_vosk_python_bin};
 use crate::domain::voice::ports::{
     RecognitionHypothesis, SpeechRecognizer, VOICE_SAMPLE_RATE_HZ, VoiceProvider,
 };
@@ -55,7 +56,8 @@ struct VoskJsonOutput {
 /// Supports both restricted grammar (default) and free recognition (optional).
 #[derive(Debug, Clone)]
 pub struct VoskRecognizer {
-    python_bin: String,
+    explicit_python_bin: Option<String>,
+    venv_dir: PathBuf,
     model_path: PathBuf,
     model_name: String,
 }
@@ -63,7 +65,11 @@ pub struct VoskRecognizer {
 impl VoskRecognizer {
     #[must_use]
     pub fn from_env(data_root: &Path) -> Self {
-        let python_bin = std::env::var("VOSK_PYTHON_BIN").unwrap_or_else(|_| "python3".to_owned());
+        let explicit_python_bin = std::env::var("VOSK_PYTHON_BIN")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let base_dir = std::env::current_dir().unwrap_or_else(|_| data_root.to_path_buf());
+        let venv_dir = resolve_venv_dir(&base_dir);
         let model_name =
             std::env::var("VOSK_MODEL_NAME").unwrap_or_else(|_| DEFAULT_VOSK_MODEL_NAME.to_owned());
         let model_path = std::env::var("VOSK_MODEL_PATH").map_or_else(
@@ -71,7 +77,8 @@ impl VoskRecognizer {
             PathBuf::from,
         );
         Self {
-            python_bin,
+            explicit_python_bin,
+            venv_dir,
             model_path,
             model_name,
         }
@@ -80,10 +87,16 @@ impl VoskRecognizer {
     #[must_use]
     pub fn new(python_bin: String, model_path: PathBuf, model_name: String) -> Self {
         Self {
-            python_bin,
+            explicit_python_bin: Some(python_bin),
+            venv_dir: PathBuf::new(),
             model_path,
             model_name,
         }
+    }
+
+    #[must_use]
+    pub fn python_bin(&self) -> String {
+        resolve_vosk_python_bin(self.explicit_python_bin.as_deref(), &self.venv_dir)
     }
 
     #[must_use]
@@ -104,8 +117,9 @@ impl VoskRecognizer {
             )));
         }
 
+        let python_bin = self.python_bin();
         let started = Instant::now();
-        let mut cmd = Command::new(&self.python_bin);
+        let mut cmd = Command::new(&python_bin);
         cmd.arg("-c")
             .arg(VOSK_RUNNER_SCRIPT)
             .arg(&self.model_path)
@@ -125,8 +139,7 @@ impl VoskRecognizer {
             .spawn()
             .map_err(|err| {
                 AppError::service_unavailable(format!(
-                    "Falha ao iniciar runtime Vosk ({}): {err}",
-                    self.python_bin
+                    "Falha ao iniciar runtime Vosk ({python_bin}): {err}"
                 ))
             })?;
 
@@ -177,8 +190,9 @@ impl SpeechRecognizer for VoskRecognizer {
     }
 
     fn probe(&self) -> VoiceProvider {
+        let python_bin = self.python_bin();
         let started = Instant::now();
-        let has_vosk = Command::new(&self.python_bin)
+        let has_vosk = Command::new(&python_bin)
             .args(["-c", "import vosk"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -193,8 +207,7 @@ impl SpeechRecognizer for VoskRecognizer {
             (false, _) => (
                 false,
                 Some(format!(
-                    "Pacote Python 'vosk' não instalado em '{}' (ARM64/RPi5: pip install vosk)",
-                    self.python_bin
+                    "Pacote Python 'vosk' não instalado em '{python_bin}' (ARM64/RPi5: pip install vosk)"
                 )),
             ),
             (true, false) => (

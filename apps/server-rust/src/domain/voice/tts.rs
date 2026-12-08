@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
+use crate::domain::voice::bootstrap::{resolve_piper_bin, resolve_venv_dir};
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, TtsSynthesisRequest, TtsSynthesisResult, VoiceProvider,
 };
@@ -16,7 +17,8 @@ use crate::shared::error::{AppError, AppResult};
 #[derive(Debug, Clone)]
 pub struct LocalTtsService {
     output_dir: PathBuf,
-    piper_bin: String,
+    explicit_piper_bin: Option<String>,
+    venv_dir: PathBuf,
     piper_models_dir: PathBuf,
     espeak_bin: String,
 }
@@ -25,16 +27,26 @@ impl LocalTtsService {
     #[must_use]
     pub fn from_env(data_root: &Path) -> Self {
         let output_dir = data_root.join("tts-cache");
-        let piper_bin = std::env::var("PIPER_BIN").unwrap_or_else(|_| "piper".to_owned());
+        let explicit_piper_bin = std::env::var("PIPER_BIN")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let base_dir = std::env::current_dir().unwrap_or_else(|_| data_root.to_path_buf());
+        let venv_dir = resolve_venv_dir(&base_dir);
         let piper_models_dir = std::env::var("PIPER_MODELS_DIR")
             .map_or_else(|_| data_root.join("models").join("piper"), PathBuf::from);
         let espeak_bin = std::env::var("ESPEAK_BIN").unwrap_or_else(|_| "espeak-ng".to_owned());
         Self {
             output_dir,
-            piper_bin,
+            explicit_piper_bin,
+            venv_dir,
             piper_models_dir,
             espeak_bin,
         }
+    }
+
+    #[must_use]
+    pub fn piper_bin(&self) -> String {
+        resolve_piper_bin(self.explicit_piper_bin.as_deref(), &self.venv_dir)
     }
 
     fn synthesize_piper(&self, req: &TtsSynthesisRequest, out_wav: &Path) -> AppResult<i64> {
@@ -50,7 +62,8 @@ impl LocalTtsService {
 
         // Piper uses length_scale = 1.0 / speed (higher speed => smaller length_scale).
         let length_scale = (1.0 / req.speed.clamp(0.25, 4.0)).clamp(0.25, 4.0);
-        let mut child = Command::new(&self.piper_bin)
+        let piper_bin = self.piper_bin();
+        let mut child = Command::new(&piper_bin)
             .args([
                 "--model",
                 &model_file.to_string_lossy(),
@@ -65,8 +78,7 @@ impl LocalTtsService {
             .spawn()
             .map_err(|err| {
                 AppError::service_unavailable(format!(
-                    "Binário Piper ('{}') indisponível: {err}",
-                    self.piper_bin
+                    "Binário Piper ('{piper_bin}') indisponível: {err}"
                 ))
             })?;
 
@@ -186,7 +198,8 @@ impl LocalTtsSynthesizer for LocalTtsService {
     }
 
     fn probe_providers(&self) -> Vec<VoiceProvider> {
-        let (piper_ok, piper_ms) = Self::probe_binary(&self.piper_bin, "--help");
+        let piper_bin = self.piper_bin();
+        let (piper_ok, piper_ms) = Self::probe_binary(&piper_bin, "--help");
         let (espeak_ok, espeak_ms) = Self::probe_binary(&self.espeak_bin, "--version");
 
         vec![
@@ -200,8 +213,7 @@ impl LocalTtsSynthesizer for LocalTtsService {
                     None
                 } else {
                     Some(format!(
-                        "Binário '{}' não encontrado (ARM64/RPi5: instale piper-tts)",
-                        self.piper_bin
+                        "Binário '{piper_bin}' não encontrado (ARM64/RPi5: instale piper-tts)"
                     ))
                 },
             },
