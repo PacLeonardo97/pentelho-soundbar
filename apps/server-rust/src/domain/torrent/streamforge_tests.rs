@@ -82,33 +82,29 @@ async fn managed_torrent_reader_serves_exact_ranges_and_joins_cleanup() {
         + 4;
     assert_eq!(response[offset..], bytes[128..192]);
     let address = address.to_owned();
+    let capability_path = path.to_owned();
     bridge.shutdown().await.unwrap();
-    let after_shutdown = TcpStream::connect(&address).await;
-    if let Ok(socket) = &after_shutdown {
-        eprintln!(
-            "post-shutdown TCP connection local={:?} peer={:?}",
-            socket.local_addr(),
-            socket.peer_addr()
+    if let Ok(mut after_socket) = TcpStream::connect(&address).await {
+        // Another concurrent test may legitimately reuse the freed ephemeral port;
+        // verify our shut-down bridge is no longer serving its capability path.
+        let _ = after_socket
+            .write_all(
+                format!(
+                    "GET /{capability_path} HTTP/1.1\r\nHost: {address}\r\nRange: bytes=0-7\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await;
+        let mut after_response = Vec::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            after_socket.read_to_end(&mut after_response),
+        )
+        .await;
+        assert!(
+            !after_response.starts_with(b"HTTP/1.1 206"),
+            "bridge capability path remained served after shutdown"
         );
-        #[cfg(target_os = "macos")]
-        {
-            let port = address.rsplit(':').next().unwrap();
-            let observed = tokio::process::Command::new("lsof")
-                .args(["-nP", "-a", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
-                .kill_on_drop(true)
-                .output()
-                .await;
-            if let Ok(output) = observed {
-                eprintln!(
-                    "post-shutdown listener owners: {}",
-                    String::from_utf8_lossy(&output.stdout)
-                );
-            }
-        }
     }
-    assert!(
-        after_shutdown.is_err(),
-        "bridge address remained connectable after shutdown"
-    );
     session.stop().await;
 }

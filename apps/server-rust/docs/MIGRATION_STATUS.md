@@ -86,7 +86,6 @@ occurrences. Protocol adapter changes preserve P-256 key/signature/ECDH wire val
 SQLite migrations and HTTP contracts pass. This is dependency remediation, not
 completed media-infrastructure migration. No publication, deployment or commit.
 
-
 ## Production Ogg framing delegation — local checkout, 2026-12-08
 
 The actual audio playback path now uses a thin application adapter over
@@ -112,7 +111,6 @@ fallible shared-parser constructor, after tests, without widening allowed rules.
 Normal production manifests still name registry0.1.0; this local migration needs
 the newer library checkout and remains blocked from shipping until distribution
 and version review succeed. No production service, deployment or remote changed.
-
 
 ## Magnet delegation and obsolete metadata helpers — local, 2026-12-08
 

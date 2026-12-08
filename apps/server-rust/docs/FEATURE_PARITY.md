@@ -83,7 +83,6 @@ compile against the current application. Known scalar identity, ECDH and signatu
 checks plus real Swagger HTML/JavaScript/CSS/OpenAPI endpoint tests pass. Existing
 TeamSpeak protocol fixtures pass; no live server validation is claimed.
 
-
 ## Production Ogg framing delegation — local checkout, 2026-12-08
 
 The actual audio playback path now uses a thin application adapter over
@@ -109,7 +108,6 @@ fallible shared-parser constructor, after tests, without widening allowed rules.
 Normal production manifests still name registry0.1.0; this local migration needs
 the newer library checkout and remains blocked from shipping until distribution
 and version review succeed. No production service, deployment or remote changed.
-
 
 ## Magnet delegation and obsolete metadata helpers — local, 2026-12-08
 

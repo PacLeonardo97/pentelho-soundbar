@@ -62,7 +62,6 @@ The dependency-upgrade block passed compilation,97 tests and release build. No
 new CPU/RSS/latency/drift/soak benchmark was run for that block. Earlier measurements
 remain historical and are not evidence of equivalent performance after upgrades.
 
-
 ## Production Ogg framing delegation — local checkout, 2026-12-08
 
 The actual audio playback path now uses a thin application adapter over
@@ -88,7 +87,6 @@ fallible shared-parser constructor, after tests, without widening allowed rules.
 Normal production manifests still name registry0.1.0; this local migration needs
 the newer library checkout and remains blocked from shipping until distribution
 and version review succeed. No production service, deployment or remote changed.
-
 
 ## Magnet delegation and obsolete metadata helpers — local, 2026-12-08
 
