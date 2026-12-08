@@ -63,6 +63,26 @@ export type VoiceSettings = {
   unrecognizedResponseTts: string;
 };
 
+export type VoiceModelDownloadProgress = {
+  id: string;
+  name: string;
+  provider: "vosk" | "piper" | "espeak-ng" | string;
+  kind: "stt" | "tts" | string;
+  status: "resolving" | "downloading" | "extracting" | "completed" | "error";
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  stage: string;
+  error: string | null;
+};
+
+export type InstallExternalVoiceModelInput = {
+  provider: "piper" | "vosk";
+  url: string;
+  configUrl?: string;
+  modelId?: string;
+};
+
 export type VoiceModelInfo = {
   id: string;
   name: string;
@@ -73,6 +93,7 @@ export type VoiceModelInfo = {
   sizeLabel: string;
   installed: boolean;
   removable: boolean;
+  download?: VoiceModelDownloadProgress;
 };
 
 export type VoiceRecognitionStatus = {

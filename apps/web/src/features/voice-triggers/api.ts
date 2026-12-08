@@ -1,6 +1,8 @@
 import { api } from "../../lib/api";
 import type {
+  InstallExternalVoiceModelInput,
   VoiceHistoryPage,
+  VoiceModelDownloadProgress,
   VoiceModelInfo,
   VoiceProvider,
   VoiceRecognitionStatus,
@@ -22,7 +24,9 @@ export const voiceTriggerApi = {
   models: (signal?: AbortSignal) =>
     api<VoiceModelInfo[]>("/voice-triggers/models", "GET", undefined, { signal }),
   installModel: (modelId: string) =>
-    api<VoiceModelInfo>("/voice-triggers/models/install", "POST", { modelId }),
+    api<VoiceModelDownloadProgress>("/voice-triggers/models/install", "POST", { modelId }),
+  installExternalModel: (input: InstallExternalVoiceModelInput) =>
+    api<VoiceModelDownloadProgress>("/voice-triggers/models/install-external", "POST", input),
   removeModel: (provider: string, id: string) =>
     api<{ ok: true }>(
       `/voice-triggers/models/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`,

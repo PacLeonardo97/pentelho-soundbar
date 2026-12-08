@@ -318,7 +318,60 @@ export function createVoiceTriggerMock() {
       found.installed = true;
       found.removable = found.provider !== "espeak-ng";
 
-      return clone(found);
+      return {
+        id: found.id,
+        name: found.name,
+        provider: found.provider,
+        kind: found.kind,
+        status: "completed",
+        percent: 100,
+        downloadedBytes: 0,
+        totalBytes: null,
+        stage: "Instalação concluída",
+        error: null,
+      };
+    }
+
+    if (pathname === "/voice-triggers/models/install-external" && method === "POST") {
+      const input = body as { provider?: string; url?: string; modelId?: string };
+      const provider = input.provider === "vosk" ? "vosk" : "piper";
+      const id =
+        input.modelId?.trim() ||
+        input.url
+          ?.split("/")
+          .pop()
+          ?.replace(/\.(onnx|zip)$/i, "") ||
+        `external-${++sequence}`;
+      const existing = models.find((m) => m.provider === provider && m.id === id);
+      if (!existing) {
+        models.unshift({
+          id,
+          name: `${provider === "vosk" ? "Vosk" : "Piper"} (${id})`,
+          provider,
+          kind: provider === "vosk" ? "stt" : "tts",
+          language: "externo",
+          description: "Modelo externo instalado no modo de demonstração.",
+          sizeLabel: "Local",
+          installed: true,
+          removable: true,
+        });
+      } else {
+        existing.installed = true;
+        existing.removable = true;
+      }
+
+      return {
+        id,
+        name: `${provider === "vosk" ? "Vosk" : "Piper"} (${id})`,
+        provider,
+        kind: provider === "vosk" ? "stt" : "tts",
+        status: "completed",
+        percent: 100,
+        downloadedBytes: 0,
+        totalBytes: null,
+        stage: "Instalação concluída",
+        error: null,
+      };
     }
 
     const modelDeleteMatch = pathname.match(/^\/voice-triggers\/models\/([^/]+)\/([^/]+)$/);

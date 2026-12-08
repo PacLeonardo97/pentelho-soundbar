@@ -10,7 +10,9 @@ use utoipa::ToSchema;
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
 use crate::domain::voice::models::{
-    VoiceModelInfo, install_catalog_model, list_voice_models, remove_installed_model,
+    InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
+    list_voice_models, remove_installed_model, start_catalog_model_install,
+    start_external_model_install,
 };
 use crate::domain::voice::ports::VoiceProvider;
 use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
@@ -56,6 +58,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/voice-triggers/providers", get(get_voice_providers))
         .route("/api/voice-triggers/models", get(list_models))
         .route("/api/voice-triggers/models/install", post(install_model))
+        .route(
+            "/api/voice-triggers/models/install-external",
+            post(install_external_model),
+        )
         .route(
             "/api/voice-triggers/models/{provider}/{id}",
             axum::routing::delete(delete_model),
@@ -146,7 +152,7 @@ pub async fn list_models(State(state): State<AppState>) -> Json<Vec<VoiceModelIn
     path = "/api/voice-triggers/models/install",
     request_body = InstallVoiceModelRequest,
     responses(
-        (status = 200, body = VoiceModelInfo),
+        (status = 200, body = VoiceModelDownloadProgress),
         (status = 400, body = crate::shared::error::ErrorBody),
         (status = 404, body = crate::shared::error::ErrorBody)
     )
@@ -154,10 +160,26 @@ pub async fn list_models(State(state): State<AppState>) -> Json<Vec<VoiceModelIn
 pub async fn install_model(
     State(state): State<AppState>,
     Json(body): Json<InstallVoiceModelRequest>,
-) -> AppResult<Json<VoiceModelInfo>> {
-    let model = install_catalog_model(&state.env.storage.data_root, &body.model_id).await?;
-    state.broadcast("voice_triggers.models.updated", json!({ "id": model.id }));
-    Ok(Json(model))
+) -> AppResult<Json<VoiceModelDownloadProgress>> {
+    let progress = start_catalog_model_install(state, &body.model_id)?;
+    Ok(Json(progress))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/install-external",
+    request_body = InstallExternalVoiceModelRequest,
+    responses(
+        (status = 200, body = VoiceModelDownloadProgress),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn install_external_model(
+    State(state): State<AppState>,
+    Json(body): Json<InstallExternalVoiceModelRequest>,
+) -> AppResult<Json<VoiceModelDownloadProgress>> {
+    let progress = start_external_model_install(state, &body)?;
+    Ok(Json(progress))
 }
 
 #[utoipa::path(
