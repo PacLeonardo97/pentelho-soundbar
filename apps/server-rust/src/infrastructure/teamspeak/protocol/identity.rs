@@ -2,8 +2,8 @@ use base64::Engine;
 use p256::ecdh::diffie_hellman;
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
-use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
-use p256::{EncodedPoint, PublicKey, SecretKey};
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::{PublicKey, SecretKey};
 use rand::RngCore;
 use sha1::{Digest as Sha1Digest, Sha1};
 
@@ -60,7 +60,7 @@ impl TsIdentity {
     /// Canonical `TeamSpeak` ASN.1 DER P-256 public key encoded as Base64.
     pub fn public_key_base64(&self) -> String {
         let pub_key = self.secret.public_key();
-        let point = pub_key.to_encoded_point(false);
+        let point = pub_key.to_sec1_point(false);
         let x = point.x().expect("uncompressed x");
         let y = point.y().expect("uncompressed y");
         encode_ts_public_key(x, y)
@@ -112,10 +112,8 @@ pub fn import_ts_public_key(der: &[u8]) -> AppResult<PublicKey> {
     uncompressed[0] = 0x04;
     uncompressed[1..33].copy_from_slice(&x);
     uncompressed[33..65].copy_from_slice(&y);
-    let point = EncodedPoint::from_bytes(uncompressed)
-        .map_err(|_| AppError::bad_request("Ponto P-256 inválido"))?;
-    Option::from(PublicKey::from_encoded_point(&point))
-        .ok_or_else(|| AppError::bad_request("Chave pública P-256 inválida"))
+    PublicKey::from_sec1_bytes(&uncompressed)
+        .map_err(|_| AppError::bad_request("Invalid P-256 public key"))
 }
 
 fn level_at(public_key_b64: &str, offset: u64) -> u32 {
@@ -247,6 +245,43 @@ fn parse_ts_legacy_public_key(data: &[u8]) -> AppResult<([u8; 32], [u8; 32])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_known_scalar_public_key_signature_and_ecdh_wire_values() {
+        let first = TsIdentity::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=:0").unwrap();
+        let second = TsIdentity::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI=:0").unwrap();
+        assert_eq!(
+            first.public_key_base64(),
+            "MEsDAgcAAgEgAiBrF9Hy4SxCR/i85uVjpEDydwN9gS3rM6D0oTlF2JjClgIgT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU="
+        );
+        let der = |identity: &TsIdentity| {
+            base64::engine::general_purpose::STANDARD
+                .decode(identity.public_key_base64())
+                .unwrap()
+        };
+        let shared = first.ecdh_sha1(&der(&second)).unwrap();
+        assert_eq!(
+            hex::encode(shared),
+            "b59d61fedc3b7a1ee22fde1780a595225e1d9843"
+        );
+        assert_eq!(second.ecdh_sha1(&der(&first)).unwrap(), shared);
+        let signature = first.sign_sha256(b"protocol compatibility");
+        assert!(verify_server_signature(
+            &der(&first),
+            b"protocol compatibility",
+            &signature
+        ));
+        assert!(!verify_server_signature(
+            &der(&first),
+            b"modified message",
+            &signature
+        ));
+        assert!(!verify_server_signature(
+            &der(&second),
+            b"protocol compatibility",
+            &signature
+        ));
+    }
 
     #[test]
     fn generates_upgrades_and_roundtrips_identity_and_pubkey() {

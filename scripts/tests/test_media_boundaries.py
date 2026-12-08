@@ -51,6 +51,17 @@ fn text() { let s = r##"use librqbit::Session;"##; }
         self.assertIn("rtp-rewrite", self.rules('fn f() { output[2..4].copy_from_slice(&seq.to_be_bytes()); }'))
         self.assertIn("legacy-mechanism", self.rules('fn legacy_media_fallback() {}'))
 
+    def test_migrated_ogg_framing_cannot_return_to_production_audio(self):
+        path = "src/domain/audio/ogg_opus.rs"
+        for marker in ['b"OggS"', 'b"OpusHead"', 'b"OpusTags"']:
+            self.assertIn("ogg-framing", self.rules(f"fn parse() {{ consume({marker}); }}", path))
+        self.assertEqual(self.rules(
+            '#[cfg(test)] mod tests { fn fixture() { consume(b"OggS"); } }', path
+        ), set())
+        self.assertEqual(self.rules(
+            'use streamforge_rs::ffmpeg::ogg_opus::OggOpusReader; fn read() {}', path
+        ), set())
+
     def test_dependency_aliases_and_target_tables_cannot_bypass_ownership(self):
         manifest = {"dependencies": {"streamforge-rs": {"version": "=0.1.0", "default-features": False}, "peer": {"package": "webrtc", "version": "0.21"}}}
         self.assertTrue(guard.manifest_errors(manifest, {}))

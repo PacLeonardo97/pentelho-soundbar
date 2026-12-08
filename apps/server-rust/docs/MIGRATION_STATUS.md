@@ -78,3 +78,57 @@ serialized playback and bounded Ogg/Opus APIs are implemented and tested in the
 library, but their application production migration remains pending. Publication
 is blocked by backend distribution and dependency security findings. See
 [the local validation record](STREAMFORGE_STAGE8_LOCAL.md).
+
+## Local dependency security remediation — 2026-12-08
+
+Current local consumer upgrades remove all eleven previously reported vulnerability
+occurrences. Protocol adapter changes preserve P-256 key/signature/ECDH wire values;
+SQLite migrations and HTTP contracts pass. This is dependency remediation, not
+completed media-infrastructure migration. No publication, deployment or commit.
+
+
+## Production Ogg framing delegation — local checkout, 2026-12-08
+
+The actual audio playback path now uses a thin application adapter over
+`streamforge_rs::ffmpeg::ogg_opus::OggOpusReader`. Removed the duplicated
+production page/lacing/header parser. The application still owns TeamSpeak raw
+packet delivery and its current 20 ms scheduling; this is not a completed live
+encoder/control migration. Coded packets remain unchanged; Ogg pre-skip/EOS trim
+metadata is not automatically representable in the raw TeamSpeak transport.
+
+The shared reader now validates CRC/headers/continuation and bounds packets/read
+inactivity. Malformed/truncated input returns an error rather than clean EOF. The
+old header-skipping scenario remains, with a valid CRC/header/Opus silence fixture
+instead of the previous malformed synthetic stream. Added explicit corruption and
+truncation assertions. Two parser adapter tests and15 real media/consumer tests
+passed, including actual FFmpeg Opus, gain and two WebRTC viewers. One existing
+live provider test in that subset was not executed. No performance/drift/soak
+measurement was made for this change.
+
+The architecture guard now rejects reintroduced Ogg capture/header framing in
+production audio code, while permitting public library APIs and test fixtures.
+The live-process debt entry remains: its fingerprint changed solely for the
+fallible shared-parser constructor, after tests, without widening allowed rules.
+Normal production manifests still name registry0.1.0; this local migration needs
+the newer library checkout and remains blocked from shipping until distribution
+and version review succeed. No production service, deployment or remote changed.
+
+
+## Magnet delegation and obsolete metadata helpers — local, 2026-12-08
+
+Production magnet parsing/canonicalization now delegates to public StreamForge
+APIs; application fields and HTTP error adaptation remain. Removed independent
+Base32/hash/percent-encoding helpers. Six torrent unit tests, five existing local
+integration tests and the permanent ADS path regression pass; three existing live
+swarm tests remain unexecuted. The existing literal canonical BTIH prefix assertion
+first failed and then passed unchanged after the library's registered regression
+and fix. Optional values and manually constructed hashes remain safely encoded.
+
+A complete source/test/example search found no callers of the old metadata
+validator or file helper. Removed those dead helpers and their three unused limit
+constants instead of creating an unused replacement API. The obsolete parser debt
+entry is removed only after delegation tests; actual direct-engine migration and
+its separate debt remain BLOCKED. The old unused constants never established
+application metadata admission bounds. Backend validation is separate and no
+stronger security or resource guarantee is claimed. No performance measurement,
+public swarm access, production deployment or publication was performed.

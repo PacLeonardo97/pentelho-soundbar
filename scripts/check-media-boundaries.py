@@ -180,6 +180,11 @@ def inspect_source(source: str, path: str) -> tuple[set[str], str]:
             nearby = code[max(0, i - 9):i]
             if any(nearby[j:j + 3] in (["2", "..", "4"], ["4", "..", "8"], ["8", "..", "12"]) for j in range(len(nearby) - 2)):
                 rules.add("rtp-rewrite")
+        if path.startswith("src/domain/audio/") and t in {
+            'b"OggS"', 'b"OpusHead"', 'b"OpusTags"',
+            '"OggS"', '"OpusHead"', '"OpusTags"',
+        }:
+            rules.add("ogg-framing")
         if t == "fn" and i + 1 < len(code) and re.search(r"(?:parse_range|normalize_btih|decode_base32|legacy.*fallback)", code[i + 1]):
             rules.add("legacy-mechanism")
     return rules, fingerprint(code)

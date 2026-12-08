@@ -83,6 +83,32 @@ async fn managed_torrent_reader_serves_exact_ranges_and_joins_cleanup() {
     assert_eq!(response[offset..], bytes[128..192]);
     let address = address.to_owned();
     bridge.shutdown().await.unwrap();
-    assert!(TcpStream::connect(address).await.is_err());
+    let after_shutdown = TcpStream::connect(&address).await;
+    if let Ok(socket) = &after_shutdown {
+        eprintln!(
+            "post-shutdown TCP connection local={:?} peer={:?}",
+            socket.local_addr(),
+            socket.peer_addr()
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let port = address.rsplit(':').next().unwrap();
+            let observed = tokio::process::Command::new("lsof")
+                .args(["-nP", "-a", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
+                .kill_on_drop(true)
+                .output()
+                .await;
+            if let Ok(output) = observed {
+                eprintln!(
+                    "post-shutdown listener owners: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+        }
+    }
+    assert!(
+        after_shutdown.is_err(),
+        "bridge address remained connectable after shutdown"
+    );
     session.stop().await;
 }

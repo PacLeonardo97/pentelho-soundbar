@@ -20,9 +20,6 @@ pub const VIDEO_MAX_CONCURRENT_STREAMS: usize = 1;
 pub const VIDEO_SEARCH_LIMIT: usize = 10;
 
 pub const TORRENT_INACTIVITY_WATCHDOG_MS: u64 = 15_000;
-pub const TORRENT_MAX_FILES: usize = 1000;
-pub const TORRENT_MAX_PIECES: usize = 262_144;
-pub const TORRENT_MAX_PIECE_BYTES: usize = 32 * 1024 * 1024;
 
 pub const DHT_MAX_PERSISTED_NODES: usize = 512;
 pub const DHT_MAX_NODE_AGE_DAYS: i64 = 7;
