@@ -23,6 +23,10 @@ NETWORK_OWNERS = {
     "src/infrastructure/teamspeak/protocol/connection.rs",  # TeamSpeak wire protocol.
     "src/infrastructure/hardware/capabilities.rs",  # Explicit host socket probes.
 }
+VOICE_PROVIDER_OWNERS = {
+    "src/domain/voice/vosk.rs",  # Application-owned offline Vosk STT runner.
+    "src/domain/voice/tts.rs",  # Application-owned local Piper / eSpeak NG TTS runner.
+}
 
 
 def tokens(source: str) -> list[str]:
@@ -167,7 +171,10 @@ def inspect_source(source: str, path: str) -> tuple[set[str], str]:
             rules.add("backend-api")
         if t in command_names and code[i + 1:i + 4] == ["::", "new", "("]:
             executable = code[i + 4] if i + 4 < len(code) else ""
-            if executable not in {'"yt-dlp"', '"curl"'}:
+            if path in VOICE_PROVIDER_OWNERS:
+                if executable in {'"ffmpeg"', '"ffprobe"'}:
+                    rules.add("media-process")
+            elif executable not in {'"yt-dlp"', '"curl"'}:
                 rules.add("media-process")
         if t in socket_names and code[i + 1:i + 4] == ["::", "bind", "("]:
             if path not in NETWORK_OWNERS:

@@ -1,0 +1,37 @@
+import { api } from "../../lib/api";
+import type {
+  VoiceHistoryPage,
+  VoiceProvider,
+  VoiceRecognitionStatus,
+  VoiceSettings,
+  VoiceSimulationResult,
+  VoiceTrigger,
+  VoiceTriggerInput,
+} from "../../types/voiceTriggers";
+
+export const voiceTriggerApi = {
+  list: (signal?: AbortSignal) =>
+    api<VoiceTrigger[]>("/voice-triggers", "GET", undefined, { signal }),
+  settings: (signal?: AbortSignal) =>
+    api<VoiceSettings>("/voice-triggers/settings", "GET", undefined, { signal }),
+  status: (signal?: AbortSignal) =>
+    api<VoiceRecognitionStatus>("/voice-triggers/status", "GET", undefined, { signal }),
+  providers: (signal?: AbortSignal) =>
+    api<VoiceProvider[]>("/voice-triggers/providers", "GET", undefined, { signal }),
+  history: (page: number, signal?: AbortSignal) =>
+    api<VoiceHistoryPage>(`/voice-triggers/history?page=${page}&limit=10`, "GET", undefined, {
+      signal,
+    }),
+  saveSettings: (settings: VoiceSettings) =>
+    api<VoiceSettings>("/voice-triggers/settings", "PATCH", settings),
+  create: (trigger: VoiceTriggerInput) => api<VoiceTrigger>("/voice-triggers", "POST", trigger),
+  update: (id: string, trigger: VoiceTriggerInput) =>
+    api<VoiceTrigger>(`/voice-triggers/${encodeURIComponent(id)}`, "PATCH", trigger),
+  setEnabled: (id: string, enabled: boolean) =>
+    api<VoiceTrigger>(`/voice-triggers/${encodeURIComponent(id)}`, "PATCH", { enabled }),
+  duplicate: (id: string) =>
+    api<VoiceTrigger>(`/voice-triggers/${encodeURIComponent(id)}/duplicate`, "POST"),
+  remove: (id: string) => api<{ ok: true }>(`/voice-triggers/${encodeURIComponent(id)}`, "DELETE"),
+  simulate: (text: string) =>
+    api<VoiceSimulationResult>("/voice-triggers/simulate", "POST", { text, dryRun: true }),
+};

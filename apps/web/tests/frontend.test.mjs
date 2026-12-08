@@ -154,7 +154,7 @@ test("one WebSocket per client, controlled reconnect, active-only resync and cle
   else globalThis.location = originalLocation;
 });
 
-test("mock fallback allows authentication writes but not other mutations", () => {
+test("mock fallback keeps unrelated mutations on the real backend", () => {
   assert.equal(mayMockRequest("/auth/login", "POST"), true);
   assert.equal(mayMockRequest("/auth/logout", "POST"), true);
   assert.equal(mayMockRequest("/settings", "GET"), true);

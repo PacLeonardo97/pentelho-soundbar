@@ -1,5 +1,12 @@
 # Roadmap — TeamSpeak Soundbot
 
+## Ajuste atual — Voice Triggers
+
+- [ ] Criar a página Voice Triggers e integrar configurações, status e provedores por HTTP.
+- [ ] Implementar CRUD, duplicação, ativação, parâmetros dinâmicos e simulador textual.
+- [ ] Adicionar histórico paginado, mocks tipados com DEBUG e contratos para o backend.
+- [ ] Executar testes, verificar a interface e commitar somente as alterações autorizadas.
+
 ## Ajustes atuais — mocks e envio de vídeos
 
 - [x] Permitir login e logout pelo mock com `DEBUG=TRUE`, sem liberar outras escritas.

@@ -13,12 +13,13 @@ use crate::domain::auto_channel::AutoChannelManager;
 use crate::domain::prefetch::MediaPrefetchService;
 use crate::domain::torrent::engine::TorrentEngine;
 use crate::domain::video::player::VideoPlayerService;
+use crate::domain::voice::service::VoiceTriggerService;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::repositories::settings::SettingsService;
 use crate::infrastructure::teamspeak::client::TeamSpeakManager;
 use crate::interfaces::http::{
     audio, auth, events, health, history, middleware, music, queue, settings, soundboard,
-    teamspeak, video,
+    teamspeak, video, voice_triggers,
 };
 use crate::interfaces::ws::{self, WsEnvelope};
 use crate::shared::error::AppResult;
@@ -39,6 +40,7 @@ pub struct AppState {
     pub video_player: VideoPlayerService,
     pub torrent: TorrentEngine,
     pub prefetch: MediaPrefetchService,
+    pub voice: VoiceTriggerService,
     pub ws_tx: broadcast::Sender<WsEnvelope>,
 }
 
@@ -68,6 +70,7 @@ impl AppState {
         let torrent = TorrentEngine::new(db.clone());
         let _ = torrent.restore_dht_nodes();
         let prefetch = MediaPrefetchService::new();
+        let voice = VoiceTriggerService::new(db.clone(), &env.storage.data_root);
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
         Ok(Self {
             failed_accelerators: Arc::default(),
@@ -82,6 +85,7 @@ impl AppState {
             video_player,
             torrent,
             prefetch,
+            voice,
             ws_tx,
         })
     }
@@ -186,6 +190,17 @@ impl AppState {
         video::repeat_video,
         video::resolve_torrent,
         video::list_torrent_files,
+        voice_triggers::get_voice_settings,
+        voice_triggers::patch_voice_settings,
+        voice_triggers::get_voice_status,
+        voice_triggers::get_voice_providers,
+        voice_triggers::list_voice_triggers,
+        voice_triggers::create_voice_trigger,
+        voice_triggers::update_voice_trigger,
+        voice_triggers::delete_voice_trigger,
+        voice_triggers::duplicate_voice_trigger,
+        voice_triggers::simulate_voice_trigger,
+        voice_triggers::list_voice_history,
     ),
     components(schemas(
         health::HealthResponse,
@@ -238,6 +253,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(audio::routes())
         .merge(music::routes())
         .merge(video::routes())
+        .merge(voice_triggers::routes())
         .route_layer(axum_mw::from_fn_with_state(
             state.clone(),
             middleware::require_auth,

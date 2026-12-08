@@ -10,3 +10,4 @@ pub mod settings;
 pub mod soundboard;
 pub mod teamspeak;
 pub mod video;
+pub mod voice_triggers;

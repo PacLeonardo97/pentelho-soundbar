@@ -1,0 +1,115 @@
+export type VoiceMatchType = "exact" | "contains" | "pattern";
+
+export type VoiceAction =
+  | "sound.play"
+  | "music.play"
+  | "music.pause"
+  | "music.resume"
+  | "music.skip"
+  | "playback.stop"
+  | "playback.volume"
+  | "video.play"
+  | "video.stop"
+  | "bot.move"
+  | "tts.speak";
+
+export type VoiceActionParameters = {
+  soundId?: number;
+  query?: string;
+  volume?: number;
+  videoId?: string;
+  channelId?: string;
+  text?: string;
+};
+
+export type VoiceTrigger = {
+  id: string;
+  name: string;
+  description: string;
+  phrases: string[];
+  matchType: VoiceMatchType;
+  action: VoiceAction;
+  parameters: VoiceActionParameters;
+  priority: number;
+  cooldownSeconds: number;
+  minConfidence: number;
+  requireWakeWord: boolean;
+  permissions: string[];
+  responseTts: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type VoiceTriggerInput = Omit<VoiceTrigger, "id" | "createdAt" | "updatedAt">;
+
+export type VoiceRecognitionMode = "restricted" | "free";
+
+export type VoiceSettings = {
+  enabled: boolean;
+  language: string;
+  recognitionMode: VoiceRecognitionMode;
+  wakeWord: string;
+  wakeWordSensitivity: number;
+  wakeWordTimeoutSeconds: number;
+  sttProvider: string;
+  sttModel: string;
+  ttsEnabled: boolean;
+  ttsProvider: string;
+  ttsModel: string;
+  ttsVoice: string;
+  ttsSpeed: number;
+  ttsVolume: number;
+};
+
+export type VoiceRecognitionStatus = {
+  state: "listening" | "disabled" | "degraded" | "unavailable";
+  detail: string;
+  lastRecognizedAt: string | null;
+  simulation?: boolean;
+};
+
+export type VoiceProvider = {
+  id: string;
+  name: string;
+  kind: "stt" | "tts";
+  available: boolean;
+  latencyMs: number | null;
+  error: string | null;
+};
+
+export type VoiceSimulationResult = {
+  recognized: boolean;
+  matchedTrigger: { id: string; name: string; action: VoiceAction } | null;
+  phraseMatched: string | null;
+  parameters: VoiceActionParameters;
+  confidence: number;
+  responseTts: string | null;
+  message: string;
+  simulation?: boolean;
+};
+
+export type VoiceHistoryEntry = {
+  id: string;
+  triggerId: string | null;
+  triggerName: string;
+  phraseMatched: string;
+  action: VoiceAction | null;
+  status: "simulated" | "completed" | "error" | "ignored";
+  confidence: number;
+  latencyMs: number;
+  executedAt: string;
+  error: string | null;
+};
+
+export type VoiceHistoryPage = {
+  data: VoiceHistoryEntry[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasNextPage: boolean;
+    hasPreviousPage: boolean;
+  };
+};
