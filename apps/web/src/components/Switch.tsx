@@ -2,12 +2,14 @@ import type { InputHTMLAttributes, ReactNode } from "react";
 import { useId } from "react";
 
 import { cx } from "../lib/class-names";
+import { FieldHelp } from "./Tooltip";
 
 export type SwitchProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "onChange"> & {
   checked: boolean;
   onChange: (checked: boolean) => void;
   label?: ReactNode;
   description?: ReactNode;
+  tooltip?: string;
   labelPlacement?: "start" | "end";
   containerClassName?: string;
 };
@@ -17,6 +19,7 @@ export function Switch({
   onChange,
   label,
   description,
+  tooltip,
   labelPlacement = "start",
   disabled = false,
   id,
@@ -85,7 +88,14 @@ export function Switch({
       )}
     >
       <span className="min-w-0">
-        {label && <span className="block text-sm font-medium text-slate-200">{label}</span>}
+        {label && (
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-200">
+            {label}
+            {tooltip && (
+              <FieldHelp label={typeof label === "string" ? label : "opção"} text={tooltip} />
+            )}
+          </span>
+        )}
         {description && <span className="mt-0.5 block text-xs text-slate-400">{description}</span>}
       </span>
       {control}

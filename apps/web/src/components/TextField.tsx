@@ -8,10 +8,12 @@ import type {
 import { useId, useState } from "react";
 
 import { cx } from "../lib/class-names";
+import { FieldHelp } from "./Tooltip";
 
 type BaseProps = {
   label?: ReactNode;
   helperText?: ReactNode;
+  tooltip?: string;
   error?: boolean;
   shrinkLabel?: boolean;
   fullWidth?: boolean;
@@ -64,6 +66,7 @@ function useFieldFocusState(value: unknown, defaultValue: unknown) {
 function OutlineFrame({
   label,
   helperText,
+  tooltip,
   helperId,
   inputId,
   error,
@@ -78,6 +81,7 @@ function OutlineFrame({
 }: {
   label?: ReactNode;
   helperText?: ReactNode;
+  tooltip?: string;
   helperId: string;
   inputId: string;
   error: boolean;
@@ -100,6 +104,15 @@ function OutlineFrame({
         )}
       >
         {children}
+        {tooltip && (
+          <span className={cx("z-20 shrink-0 pr-2.5", multiline && "pt-2.5")}>
+            <FieldHelp
+              label={typeof label === "string" ? label : "campo"}
+              text={tooltip}
+              align="end"
+            />
+          </span>
+        )}
         {label && (
           <label
             htmlFor={inputId}
@@ -149,6 +162,7 @@ function MultilineTextField(props: MultiLineProps) {
   const {
     label,
     helperText,
+    tooltip,
     error = false,
     shrinkLabel = false,
     fullWidth = true,
@@ -175,6 +189,7 @@ function MultilineTextField(props: MultiLineProps) {
     <OutlineFrame
       label={label}
       helperText={helperText}
+      tooltip={tooltip}
       helperId={helperId}
       inputId={inputId}
       error={error}
@@ -218,6 +233,7 @@ function SingleLineTextField(props: SingleLineProps) {
   const {
     label,
     helperText,
+    tooltip,
     error = false,
     shrinkLabel = false,
     fullWidth = true,
@@ -244,6 +260,7 @@ function SingleLineTextField(props: SingleLineProps) {
     <OutlineFrame
       label={label}
       helperText={helperText}
+      tooltip={tooltip}
       helperId={helperId}
       inputId={inputId}
       error={error}

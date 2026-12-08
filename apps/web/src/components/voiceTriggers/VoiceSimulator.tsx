@@ -45,6 +45,7 @@ export function VoiceSimulator() {
           <input.TextArea
             id="voice-simulator-text"
             label="Frase de teste"
+            tooltip="Digite uma frase como você falaria no TeamSpeak (ex.: 'Pentelho, toca a música Daft Punk'). Testa a wake word, o match e os parâmetros sem executar a ação real."
             rows={3}
             required
             placeholder="Pentelho, toca a música Daft Punk"
