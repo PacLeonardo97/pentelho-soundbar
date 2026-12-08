@@ -4853,6 +4853,8 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "streamforge-rs"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d06056da192af88d030a3bf6b512d060ef267f54a4acae81a499584bc88654a"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6043,3 +6045,7 @@ dependencies = [
  "log",
  "simd-adler32",
 ]
+
+[[patch.unused]]
+name = "streamforge-rs"
+version = "0.2.0"
