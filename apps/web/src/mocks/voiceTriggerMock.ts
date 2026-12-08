@@ -73,44 +73,45 @@ export function createVoiceTriggerMock() {
   let sequence = 10;
   let triggers = clone(initialTriggers);
   let settings: VoiceSettings = {
-    enabled: true,
+    enabled: false,
     language: "pt-BR",
+    recognitionMode: "restricted",
     wakeWord: "Pentelho",
-    wakeWordSensitivity: 0.65,
-    wakeWordTimeoutSeconds: 5,
-    sttProvider: "whisper",
-    sttModel: "small",
-    ttsEnabled: true,
+    wakeWordSensitivity: 0.7,
+    wakeWordTimeoutSeconds: 6,
+    sttProvider: "vosk",
+    sttModel: "vosk-model-small-pt-0.3",
+    ttsEnabled: false,
     ttsProvider: "piper",
     ttsModel: "pt_BR-faber-medium",
-    ttsVoice: "Faber",
+    ttsVoice: "pt_BR-faber-medium",
     ttsSpeed: 1,
-    ttsVolume: 70,
+    ttsVolume: 80,
   };
   const providers: VoiceProvider[] = [
     {
-      id: "whisper",
-      name: "Whisper local",
+      id: "vosk",
+      name: "Vosk Offline (vosk-model-small-pt-0.3)",
       kind: "stt",
       available: true,
-      latencyMs: 184,
+      latencyMs: 92,
       error: null,
     },
     {
       id: "piper",
-      name: "Piper local",
+      name: "Piper TTS (Local Offline)",
       kind: "tts",
       available: true,
       latencyMs: 72,
       error: null,
     },
     {
-      id: "openai-stt",
-      name: "OpenAI Speech-to-Text",
-      kind: "stt",
+      id: "espeak-ng",
+      name: "eSpeak NG (Local Offline)",
+      kind: "tts",
       available: false,
       latencyMs: null,
-      error: "Credencial não configurada no ambiente de demonstração",
+      error: "Binário espeak-ng não instalado no ambiente de demonstração",
     },
   ];
   let history: VoiceHistoryEntry[] = [
@@ -196,6 +197,7 @@ export function createVoiceTriggerMock() {
     const confidence = 0.95;
     if (!settings.enabled) {
       addHistory(null, "Reconhecimento desativado", "ignored", 0);
+
       return {
         recognized: false,
         matchedTrigger: null,
@@ -217,9 +219,11 @@ export function createVoiceTriggerMock() {
 
     for (const trigger of candidates) {
       if (trigger.requireWakeWord && !hasWakeWord) continue;
+
       for (const phrase of trigger.phrases) {
         const match = matchPhrase(commandText, normalized, phrase, trigger.matchType);
         if (!match) continue;
+
         const parameters = interpolateParameters(trigger.parameters, match);
         const responseTts = trigger.responseTts
           ? interpolate(trigger.responseTts, parameters)
@@ -240,6 +244,7 @@ export function createVoiceTriggerMock() {
     }
 
     addHistory(null, "Nenhuma frase correspondente", "ignored", confidence);
+
     return {
       recognized: false,
       matchedTrigger: null,
@@ -262,8 +267,10 @@ export function createVoiceTriggerMock() {
     if (pathname === "/voice-triggers/settings" && method === "GET") return clone(settings);
     if (pathname === "/voice-triggers/settings" && method === "PATCH") {
       settings = { ...settings, ...(body as Partial<VoiceSettings>) };
+
       return clone(settings);
     }
+
     if (pathname === "/voice-triggers/status" && method === "GET") return status();
     if (pathname === "/voice-triggers/providers" && method === "GET") return clone(providers);
     if (pathname === "/voice-triggers" && method === "GET") return clone(triggers);
@@ -277,21 +284,30 @@ export function createVoiceTriggerMock() {
         updatedAt: timestamp,
       };
       triggers.push(trigger);
+
       return clone(trigger);
     }
+
     if (pathname === "/voice-triggers/simulate" && method === "POST") {
-      const text = typeof (body as { text?: unknown })?.text === "string"
-        ? (body as { text: string }).text
-        : "";
+      const text =
+        typeof (body as { text?: unknown })?.text === "string"
+          ? (body as { text: string }).text
+          : "";
       if (!text.trim()) throw new Error("Digite uma frase para simular");
+
       return simulate(text);
     }
+
     if (pathname === "/voice-triggers/history" && method === "GET") {
       return paginate(history, new URLSearchParams(query));
     }
+
     if (duplicateMatch && method === "POST") {
-      const original = triggers.find((trigger) => trigger.id === decodeURIComponent(duplicateMatch[1] ?? ""));
+      const original = triggers.find(
+        (trigger) => trigger.id === decodeURIComponent(duplicateMatch[1] ?? ""),
+      );
       if (!original) throw new Error("Trigger não encontrado");
+
       const timestamp = now();
       const duplicate: VoiceTrigger = {
         ...clone(original),
@@ -302,8 +318,10 @@ export function createVoiceTriggerMock() {
         updatedAt: timestamp,
       };
       triggers.push(duplicate);
+
       return clone(duplicate);
     }
+
     if (idMatch) {
       const id = decodeURIComponent(idMatch[1] ?? "");
       const index = triggers.findIndex((trigger) => trigger.id === id);
@@ -317,10 +335,13 @@ export function createVoiceTriggerMock() {
           createdAt: current.createdAt,
           updatedAt: now(),
         };
+
         return clone(triggers[index]);
       }
+
       if (method === "DELETE") {
         triggers = triggers.filter((trigger) => trigger.id !== id);
+
         return { ok: true };
       }
     }
@@ -334,9 +355,17 @@ export function createVoiceTriggerMock() {
 function paginate(items: VoiceHistoryEntry[], query: URLSearchParams): VoiceHistoryPage {
   const page = Number(query.get("page") ?? 1);
   const limit = Number(query.get("limit") ?? 10);
-  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100
+  )
     throw new Error("Paginação inválida");
+
   const totalPages = Math.ceil(items.length / limit);
+
   return {
     data: clone(items.slice((page - 1) * limit, page * limit)),
     meta: {
@@ -363,15 +392,22 @@ function matchPhrase(
   const normalizedPhrase = phrase.trim().toLocaleLowerCase("pt-BR");
   if (matchType === "exact") return commandText === normalizedPhrase ? {} : null;
   if (matchType === "contains")
-    return commandText.includes(normalizedPhrase) || originalText.includes(normalizedPhrase) ? {} : null;
+    return commandText.includes(normalizedPhrase) || originalText.includes(normalizedPhrase)
+      ? {}
+      : null;
 
   const names: string[] = [];
-  const source = escapeRegExp(normalizedPhrase).replace(/\\\{([a-zA-Z_][\w]*)\\\}/g, (_match, name: string) => {
-    names.push(name);
-    return "(.+?)";
-  });
+  const source = escapeRegExp(normalizedPhrase).replace(
+    /\\\{([a-zA-Z_][\w]*)\\\}/g,
+    (_match, name: string) => {
+      names.push(name);
+
+      return "(.+?)";
+    },
+  );
   const matched = new RegExp(`^${source}$`, "i").exec(commandText);
   if (!matched) return null;
+
   return Object.fromEntries(names.map((name, index) => [name, matched[index + 1]?.trim() ?? ""]));
 }
 

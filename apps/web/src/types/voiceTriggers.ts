@@ -43,9 +43,12 @@ export type VoiceTrigger = {
 
 export type VoiceTriggerInput = Omit<VoiceTrigger, "id" | "createdAt" | "updatedAt">;
 
+export type VoiceRecognitionMode = "restricted" | "free";
+
 export type VoiceSettings = {
   enabled: boolean;
   language: string;
+  recognitionMode: VoiceRecognitionMode;
   wakeWord: string;
   wakeWordSensitivity: number;
   wakeWordTimeoutSeconds: number;

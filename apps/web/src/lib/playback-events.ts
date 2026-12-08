@@ -114,6 +114,33 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
     return;
   }
 
+  if (type === "voice_triggers.settings.updated") {
+    refresh("/voice-triggers/settings");
+    refresh("/voice-triggers/status");
+    refresh("/voice-triggers/providers");
+
+    return;
+  }
+
+  if (type === "voice_triggers.status.updated") {
+    refresh("/voice-triggers/status");
+
+    return;
+  }
+
+  if (type === "voice_triggers.changed") {
+    refresh("/voice-triggers");
+
+    return;
+  }
+
+  if (type === "voice_triggers.executed") {
+    refresh("/voice-triggers/history");
+    refresh("/voice-triggers/status");
+
+    return;
+  }
+
   for (const [prefix, keys] of prefixRefreshes) {
     if (type.startsWith(prefix)) {
       for (const key of keys) refresh(key);

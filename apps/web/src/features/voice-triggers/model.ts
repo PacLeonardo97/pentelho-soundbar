@@ -1,10 +1,6 @@
 import type { Sound } from "@soundbot/shared";
 
-import type {
-  VoiceAction,
-  VoiceTrigger,
-  VoiceTriggerInput,
-} from "../../types/voiceTriggers";
+import type { VoiceAction, VoiceTrigger, VoiceTriggerInput } from "../../types/voiceTriggers";
 
 export const voiceActions: Array<{
   value: VoiceAction;

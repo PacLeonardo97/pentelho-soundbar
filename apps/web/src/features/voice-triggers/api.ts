@@ -1,3 +1,4 @@
+import { api } from "../../lib/api";
 import type {
   VoiceHistoryPage,
   VoiceProvider,
@@ -7,7 +8,6 @@ import type {
   VoiceTrigger,
   VoiceTriggerInput,
 } from "../../types/voiceTriggers";
-import { api } from "../../lib/api";
 
 export const voiceTriggerApi = {
   list: (signal?: AbortSignal) =>
@@ -24,8 +24,7 @@ export const voiceTriggerApi = {
     }),
   saveSettings: (settings: VoiceSettings) =>
     api<VoiceSettings>("/voice-triggers/settings", "PATCH", settings),
-  create: (trigger: VoiceTriggerInput) =>
-    api<VoiceTrigger>("/voice-triggers", "POST", trigger),
+  create: (trigger: VoiceTriggerInput) => api<VoiceTrigger>("/voice-triggers", "POST", trigger),
   update: (id: string, trigger: VoiceTriggerInput) =>
     api<VoiceTrigger>(`/voice-triggers/${encodeURIComponent(id)}`, "PATCH", trigger),
   setEnabled: (id: string, enabled: boolean) =>

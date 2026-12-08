@@ -1,9 +1,9 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 
+import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import type { VoiceHistoryPage } from "../../types/voiceTriggers";
-import { cx } from "../../lib/class-names";
 import { CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoPagination } from "../video/VideoPagination";
 
@@ -39,11 +39,18 @@ export function VoiceHistory() {
       ) : (
         <ul className="divide-y divide-[#2c3749]">
           {data.data.map((entry) => (
-            <li key={entry.id} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
+            <li
+              key={entry.id}
+              className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center"
+            >
               <div className="min-w-0 flex-1">
-                <strong className="block truncate text-sm text-slate-100">{entry.triggerName}</strong>
+                <strong className="block truncate text-sm text-slate-100">
+                  {entry.triggerName}
+                </strong>
                 <span className="block truncate text-xs text-slate-400">{entry.phraseMatched}</span>
-                {entry.error && <span className="mt-1 block text-xs text-rose-300">{entry.error}</span>}
+                {entry.error && (
+                  <span className="mt-1 block text-xs text-rose-300">{entry.error}</span>
+                )}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-3 text-xs text-slate-400">
                 <span className="tabular-nums">{Math.round(entry.confidence * 100)}%</span>
@@ -75,6 +82,7 @@ export function VoiceHistory() {
             (current) => {
               const updated = new URLSearchParams(current);
               updated.set("voiceHistoryPage", String(next));
+
               return updated;
             },
             { replace: true },

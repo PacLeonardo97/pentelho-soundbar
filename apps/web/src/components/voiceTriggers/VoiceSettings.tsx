@@ -6,8 +6,8 @@ import { voiceSettingsSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import type { VoiceSettings as Settings } from "../../types/voiceTriggers";
-import { field, labelText } from "../ui-styles";
 import { Alert, Button, Panel, SectionHeading } from "../ui";
+import { field, labelText } from "../ui-styles";
 
 export function VoiceSettings() {
   const { data, error } = useApi<Settings>("/voice-triggers/settings");
@@ -32,6 +32,7 @@ function VoiceSettingsForm({ initial }: { initial: Settings }) {
     onSuccess: (settings) => {
       client.setQueryData(["/voice-triggers/settings"], settings);
       void client.invalidateQueries({ queryKey: ["/voice-triggers/status"], exact: true });
+      void client.invalidateQueries({ queryKey: ["/voice-triggers/providers"], exact: true });
     },
   });
   const form = useAppForm({
@@ -62,7 +63,10 @@ function VoiceSettingsForm({ initial }: { initial: Settings }) {
       />
       <div className="grid gap-6">
         <section aria-labelledby="voice-recognition-title">
-          <h3 id="voice-recognition-title" className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">
+          <h3
+            id="voice-recognition-title"
+            className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
+          >
             Reconhecimento de voz
           </h3>
           <form.AppField name="enabled">
@@ -87,9 +91,27 @@ function VoiceSettingsForm({ initial }: { initial: Settings }) {
                 )}
               </form.AppField>
             </label>
-            <form.AppField name="sttProvider">
-              {(input) => <input.TextInput id="voice-stt-provider" label="Provider STT" required />}
-            </form.AppField>
+            <label className="grid gap-2" htmlFor="voice-recognition-mode">
+              <span className={labelText}>Modo de reconhecimento</span>
+              <form.AppField name="recognitionMode">
+                {(input) => (
+                  <input.SelectInput id="voice-recognition-mode" className={field}>
+                    <option value="restricted">Gramática restrita (padrão)</option>
+                    <option value="free">Reconhecimento livre (Vosk)</option>
+                  </input.SelectInput>
+                )}
+              </form.AppField>
+            </label>
+            <label className="grid gap-2" htmlFor="voice-stt-provider">
+              <span className={labelText}>Provider STT (Offline)</span>
+              <form.AppField name="sttProvider">
+                {(input) => (
+                  <input.SelectInput id="voice-stt-provider" className={field}>
+                    <option value="vosk">Vosk Offline</option>
+                  </input.SelectInput>
+                )}
+              </form.AppField>
+            </label>
             <form.AppField name="sttModel">
               {(input) => <input.TextInput id="voice-stt-model" label="Modelo STT" required />}
             </form.AppField>
@@ -97,12 +119,17 @@ function VoiceSettingsForm({ initial }: { initial: Settings }) {
         </section>
 
         <section className="border-t border-[#2c3749] pt-6" aria-labelledby="wake-word-title">
-          <h3 id="wake-word-title" className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">
+          <h3
+            id="wake-word-title"
+            className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
+          >
             Wake Word e Speech-to-Text
           </h3>
           <div className="grid gap-4 sm:grid-cols-3">
             <form.AppField name="wakeWord">
-              {(input) => <input.TextInput id="voice-wake-word" label="Palavra de ativação" required />}
+              {(input) => (
+                <input.TextInput id="voice-wake-word" label="Palavra de ativação" required />
+              )}
             </form.AppField>
             <form.AppField name="wakeWordSensitivity">
               {(input) => (
@@ -129,7 +156,10 @@ function VoiceSettingsForm({ initial }: { initial: Settings }) {
         </section>
 
         <section className="border-t border-[#2c3749] pt-6" aria-labelledby="voice-tts-title">
-          <h3 id="voice-tts-title" className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">
+          <h3
+            id="voice-tts-title"
+            className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
+          >
             Text-to-Speech
           </h3>
           <form.AppField name="ttsEnabled">
@@ -142,9 +172,17 @@ function VoiceSettingsForm({ initial }: { initial: Settings }) {
             )}
           </form.AppField>
           <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <form.AppField name="ttsProvider">
-              {(input) => <input.TextInput id="voice-tts-provider" label="Provider TTS" required />}
-            </form.AppField>
+            <label className="grid gap-2" htmlFor="voice-tts-provider">
+              <span className={labelText}>Provider TTS (Local)</span>
+              <form.AppField name="ttsProvider">
+                {(input) => (
+                  <input.SelectInput id="voice-tts-provider" className={field}>
+                    <option value="piper">Piper TTS (Local Offline)</option>
+                    <option value="espeak-ng">eSpeak NG (Local Offline)</option>
+                  </input.SelectInput>
+                )}
+              </form.AppField>
+            </label>
             <form.AppField name="ttsModel">
               {(input) => <input.TextInput id="voice-tts-model" label="Modelo TTS" required />}
             </form.AppField>

@@ -748,6 +748,7 @@ export async function mockApi<T>(path: string, method = "GET", body?: unknown): 
   if (path.split("?")[0]?.startsWith("/voice-triggers")) {
     return clone(voiceTriggerMock.handle(path, method.toUpperCase(), body)) as T;
   }
+
   if (path.split("?")[0]?.startsWith("/videos")) {
     videoMockActive = true;
 

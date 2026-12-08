@@ -67,7 +67,12 @@ export function VoiceTriggerModal({
         <div className="grid gap-4 sm:grid-cols-2">
           <form.AppField name="name">
             {(input) => (
-              <input.TextInput id="voice-trigger-name" label="Nome" required placeholder="Ex.: Play Music" />
+              <input.TextInput
+                id="voice-trigger-name"
+                label="Nome"
+                required
+                placeholder="Ex.: Play Music"
+              />
             )}
           </form.AppField>
           <label className="grid gap-2" htmlFor="voice-trigger-match">
@@ -100,7 +105,7 @@ export function VoiceTriggerModal({
               <input.TextArea
                 id="voice-trigger-phrases"
                 label="Frases de reconhecimento"
-                helperText={'Uma por linha. Em padrões, use parâmetros como {query}.'}
+                helperText={"Uma por linha. Em padrões, use parâmetros como {query}."}
                 rows={4}
                 required
                 placeholder={"toca a música {query}\npesquisa {query}"}
@@ -121,14 +126,18 @@ export function VoiceTriggerModal({
         </div>
 
         <div className="mt-6 rounded-xl border border-[#2c3749] bg-[#111a29] p-4">
-          <h3 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">Ação e parâmetros</h3>
+          <h3 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">
+            Ação e parâmetros
+          </h3>
           <label className="grid gap-2" htmlFor="voice-trigger-action">
             <span className={labelText}>Ação executada</span>
             <form.AppField name="action">
               {(input) => (
                 <input.SelectInput id="voice-trigger-action" className={field}>
                   {voiceActions.map((action) => (
-                    <option key={action.value} value={action.value}>{action.label}</option>
+                    <option key={action.value} value={action.value}>
+                      {action.label}
+                    </option>
                   ))}
                 </input.SelectInput>
               )}
@@ -147,7 +156,9 @@ export function VoiceTriggerModal({
                           <input.SelectInput id="voice-trigger-sound" className={field} required>
                             <option value="">Selecione um som</option>
                             {sounds.map((sound) => (
-                              <option key={sound.id} value={sound.id}>{sound.name}</option>
+                              <option key={sound.id} value={sound.id}>
+                                {sound.name}
+                              </option>
                             ))}
                           </input.SelectInput>
                         )}
@@ -160,7 +171,11 @@ export function VoiceTriggerModal({
                       {(input) => (
                         <input.TextInput
                           id="voice-trigger-query"
-                          label={action === "video.play" ? "Vídeo, URL ou parâmetro de busca" : "Busca ou parâmetro dinâmico"}
+                          label={
+                            action === "video.play"
+                              ? "Vídeo, URL ou parâmetro de busca"
+                              : "Busca ou parâmetro dinâmico"
+                          }
                           helperText="Use {query} para receber o valor extraído da frase."
                           required
                           placeholder="{query}"
@@ -172,7 +187,12 @@ export function VoiceTriggerModal({
                   return (
                     <form.AppField name="volume">
                       {(input) => (
-                        <input.NumberInput id="voice-trigger-volume" label="Volume (%)" min={0} max={100} />
+                        <input.NumberInput
+                          id="voice-trigger-volume"
+                          label="Volume (%)"
+                          min={0}
+                          max={100}
+                        />
                       )}
                     </form.AppField>
                   );
@@ -185,7 +205,9 @@ export function VoiceTriggerModal({
                           <input.SelectInput id="voice-trigger-channel" className={field} required>
                             <option value="">Selecione um canal</option>
                             {channels.map((channel) => (
-                              <option key={channel.id} value={channel.id}>{channel.name}</option>
+                              <option key={channel.id} value={channel.id}>
+                                {channel.name}
+                              </option>
                             ))}
                           </input.SelectInput>
                         )}
@@ -206,6 +228,7 @@ export function VoiceTriggerModal({
                       )}
                     </form.AppField>
                   );
+
                 return <p className="text-sm text-slate-400">Esta ação não exige parâmetros.</p>;
               }}
             </form.Subscribe>
@@ -214,10 +237,24 @@ export function VoiceTriggerModal({
 
         <div className="mt-5 grid gap-4 sm:grid-cols-3">
           <form.AppField name="priority">
-            {(input) => <input.NumberInput id="voice-trigger-priority" label="Prioridade" min={0} max={10000} />}
+            {(input) => (
+              <input.NumberInput
+                id="voice-trigger-priority"
+                label="Prioridade"
+                min={0}
+                max={10000}
+              />
+            )}
           </form.AppField>
           <form.AppField name="cooldownSeconds">
-            {(input) => <input.NumberInput id="voice-trigger-cooldown" label="Cooldown (segundos)" min={0} max={86400} />}
+            {(input) => (
+              <input.NumberInput
+                id="voice-trigger-cooldown"
+                label="Cooldown (segundos)"
+                min={0}
+                max={86400}
+              />
+            )}
           </form.AppField>
           <form.AppField name="minConfidence">
             {(input) => (
@@ -266,11 +303,23 @@ export function VoiceTriggerModal({
           </form.AppField>
         </div>
         <form.Subscribe selector={(state) => state.errors.length > 0}>
-          {(hasErrors) => hasErrors && <div className="mt-4"><Alert>Revise os campos obrigatórios e os valores informados.</Alert></div>}
+          {(hasErrors) =>
+            hasErrors && (
+              <div className="mt-4">
+                <Alert>Revise os campos obrigatórios e os valores informados.</Alert>
+              </div>
+            )
+          }
         </form.Subscribe>
-        {save.isError && <div className="mt-4"><Alert>{save.error.message}</Alert></div>}
+        {save.isError && (
+          <div className="mt-4">
+            <Alert>{save.error.message}</Alert>
+          </div>
+        )}
         <div className="mt-6 flex flex-wrap justify-end gap-2">
-          <Button variant="subtle" disabled={save.isPending} onClick={onClose}>Cancelar</Button>
+          <Button variant="subtle" disabled={save.isPending} onClick={onClose}>
+            Cancelar
+          </Button>
           <Button type="submit" disabled={save.isPending}>
             {save.isPending ? "Salvando…" : trigger ? "Salvar alterações" : "Criar trigger"}
           </Button>
