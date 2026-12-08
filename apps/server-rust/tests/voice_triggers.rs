@@ -574,7 +574,7 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
 
     // 2. Grammar builder produces compact restricted grammar with wake word + triggers + [unk].
     let db = Database::open_in_memory().expect("db");
-    let recognizer = Arc::new(MockVoskRecognizer::new("pentelho pausa a musica", 0.92));
+    let recognizer = Arc::new(MockVoskRecognizer::new("pentelho silencio total", 0.92));
     let service_degraded = VoiceTriggerService::with_adapters(
         db.clone(),
         recognizer.clone(),
@@ -593,9 +593,9 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
     let trigger = service_degraded
         .repo()
         .create_trigger(&VoiceTriggerInput {
-            name: "Pausar".to_owned(),
+            name: "Silencio Total".to_owned(),
             description: String::new(),
-            phrases: vec!["pausa a música".to_owned()],
+            phrases: vec!["silêncio total".to_owned()],
             match_type: VoiceMatchType::Contains,
             action: "music.pause".to_owned(),
             parameters: VoiceActionParameters::default(),
@@ -611,7 +611,7 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
 
     let grammar = build_restricted_grammar(&cfg.wake_word, &[trigger]);
     assert!(grammar.contains(&normalize_text("Pentelho")));
-    assert!(grammar.contains(&"pausa a musica".to_owned()));
+    assert!(grammar.contains(&"silencio total".to_owned()));
     assert_eq!(grammar.last().map(String::as_str), Some("[unk]"));
     assert_eq!(
         build_wake_word_grammar("Pentelho"),
@@ -640,8 +640,12 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
     };
     let outcomes = service_ready.process_pcm_frame(&frame).expect("process");
     assert!(
-        matches!(outcomes.as_slice(), [LiveVoiceOutcome::Matched(m)] if m.trigger.action == "music.pause"),
-        "expected matched music.pause, got {outcomes:?}"
+        matches!(
+            outcomes.as_slice(),
+            [LiveVoiceOutcome::WakeWordDetected { .. }, LiveVoiceOutcome::Matched(m)]
+                if m.trigger.action == "music.pause"
+        ),
+        "expected WakeWordDetected then matched music.pause, got {outcomes:?}"
     );
     assert!(
         recognizer.restricted_calls.lock().expect("lock").len() >= 2,
@@ -748,5 +752,348 @@ async fn streamforge_voice_audio_decoder_decodes_real_teamspeak_opus_packets_to_
     assert!(
         peak > 1_000,
         "decoded 16 kHz PCM must preserve audio energy"
+    );
+}
+
+#[tokio::test]
+async fn fresh_database_seeds_all_supported_voice_trigger_actions() {
+    use soundbot_server::domain::voice::actions::{ActionRegistry, SUPPORTED_VOICE_ACTIONS};
+
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    let (status, _, triggers_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let triggers = state.voice.repo().list_triggers().expect("list triggers");
+    assert_eq!(
+        triggers_json.as_array().map(Vec::len),
+        Some(SUPPORTED_VOICE_ACTIONS.len())
+    );
+
+    // Every supported action must have a seeded trigger that passes ActionRegistry validation.
+    for action in SUPPORTED_VOICE_ACTIONS {
+        let seeded = triggers
+            .iter()
+            .find(|t| t.action == *action)
+            .unwrap_or_else(|| panic!("missing seeded voice trigger for action '{action}'"));
+        let as_input = VoiceTriggerInput {
+            name: seeded.name.clone(),
+            description: seeded.description.clone(),
+            phrases: seeded.phrases.clone(),
+            match_type: seeded.match_type,
+            action: seeded.action.clone(),
+            parameters: seeded.parameters.clone(),
+            priority: seeded.priority,
+            cooldown_seconds: seeded.cooldown_seconds,
+            min_confidence: seeded.min_confidence,
+            require_wake_word: seeded.require_wake_word,
+            permissions: seeded.permissions.clone(),
+            response_tts: seeded.response_tts.clone(),
+            enabled: seeded.enabled,
+        };
+        ActionRegistry::validate_trigger_input(&as_input)
+            .unwrap_or_else(|err| panic!("seeded trigger '{action}' invalid: {err}"));
+
+        // Server-specific triggers start disabled; generic actions start enabled.
+        if matches!(*action, "sound.play" | "bot.move") {
+            assert!(!seeded.enabled, "'{action}' seed should start disabled");
+        } else {
+            assert!(seeded.enabled, "'{action}' seed should start enabled");
+        }
+    }
+}
+
+#[tokio::test]
+async fn restricted_mode_falls_back_to_free_for_pattern_query_and_flushes_on_end_of_speech() {
+    struct PatternFallbackMockRecognizer;
+
+    impl SpeechRecognizer for PatternFallbackMockRecognizer {
+        fn recognize_restricted(
+            &self,
+            _pcm_16k_mono: &[i16],
+            grammar: &[String],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            // Wake-word pass has only [wake_word, "[unk]"]; command pass has full trigger grammar.
+            let text = if grammar.len() <= 2 {
+                "pentelho".to_owned()
+            } else {
+                "pentelho toca a musica [unk]".to_owned()
+            };
+            Ok(RecognitionHypothesis {
+                text,
+                confidence: 0.91,
+                latency_ms: 8,
+            })
+        }
+
+        fn recognize_free(
+            &self,
+            _pcm_16k_mono: &[i16],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            Ok(RecognitionHypothesis {
+                text: "pentelho toca a musica daft punk".to_owned(),
+                confidence: 0.89,
+                latency_ms: 14,
+            })
+        }
+
+        fn probe(&self) -> VoiceProvider {
+            VoiceProvider {
+                id: "vosk".to_owned(),
+                name: "Vosk Mock".to_owned(),
+                kind: "stt".to_owned(),
+                available: true,
+                latency_ms: Some(8),
+                error: None,
+            }
+        }
+    }
+
+    let db = Database::open_in_memory().expect("db");
+    let svc = VoiceTriggerService::with_adapters(
+        db,
+        Arc::new(PatternFallbackMockRecognizer),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+    let mut settings = svc.repo().get_settings().expect("settings");
+    settings.enabled = true;
+    svc.repo().save_settings(&settings).expect("save settings");
+
+    // Feed speech PCM WITHOUT trailing silence (simulating TeamSpeak stopping UDP packets on release).
+    #[allow(clippy::cast_possible_truncation)]
+    let speech_pcm: Vec<i16> = (0..(320 * 20))
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            (f64::sin(2.0 * std::f64::consts::PI * 300.0 * t) * 14_000.0) as i16
+        })
+        .collect();
+    let buffering = svc
+        .process_pcm_frame(&VoicePcmFrame {
+            speaker_id: 7,
+            speaker_uid: Some("uid-7".to_owned()),
+            speaker_name: Some("Pacheco".to_owned()),
+            speaker_roles: vec!["todos".to_owned()],
+            sample_rate: 16_000,
+            samples: speech_pcm,
+        })
+        .expect("process_pcm_frame");
+    assert_eq!(buffering, vec![LiveVoiceOutcome::Buffering]);
+
+    // End-of-speech marker flushes the speaker's VAD buffer and triggers restricted -> free fallback.
+    let flushed = svc
+        .flush_speaker_utterance(
+            7,
+            Some("uid-7".to_owned()),
+            Some("Pacheco".to_owned()),
+            vec!["todos".to_owned()],
+        )
+        .expect("flush_speaker_utterance");
+
+    // Wake word + command emits WakeWordDetected first (for "Como posso ajudar?"), then Matched.
+    assert!(
+        matches!(
+            flushed.first(),
+            Some(LiveVoiceOutcome::WakeWordDetected { .. })
+        ),
+        "expected WakeWordDetected before Matched, got {flushed:?}"
+    );
+    let matched = flushed
+        .into_iter()
+        .find_map(|o| match o {
+            LiveVoiceOutcome::Matched(m) => Some(m),
+            _ => None,
+        })
+        .expect("expected music.play trigger match after end-of-speech flush");
+
+    assert_eq!(matched.trigger.action, "music.play");
+    assert_eq!(matched.parameters.query.as_deref(), Some("daft punk"));
+}
+
+#[tokio::test]
+async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
+    struct EmptyMockRecognizer;
+
+    impl SpeechRecognizer for EmptyMockRecognizer {
+        fn recognize_restricted(
+            &self,
+            _pcm_16k_mono: &[i16],
+            _grammar: &[String],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            Ok(RecognitionHypothesis {
+                text: String::new(),
+                confidence: 0.0,
+                latency_ms: 4,
+            })
+        }
+
+        fn recognize_free(
+            &self,
+            _pcm_16k_mono: &[i16],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            Ok(RecognitionHypothesis {
+                text: String::new(),
+                confidence: 0.0,
+                latency_ms: 4,
+            })
+        }
+
+        fn probe(&self) -> VoiceProvider {
+            VoiceProvider {
+                id: "vosk".to_owned(),
+                name: "Vosk Empty Mock".to_owned(),
+                kind: "stt".to_owned(),
+                available: true,
+                latency_ms: Some(4),
+                error: None,
+            }
+        }
+    }
+
+    let db = Database::open_in_memory().expect("db");
+    let svc = VoiceTriggerService::with_adapters(
+        db.clone(),
+        Arc::new(EmptyMockRecognizer),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+    let mut settings = svc.repo().get_settings().expect("settings");
+    settings.enabled = true;
+    svc.repo().save_settings(&settings).expect("save settings");
+
+    #[allow(clippy::cast_possible_truncation)]
+    let speech_pcm: Vec<i16> = (0..(320 * 20))
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            (f64::sin(2.0 * std::f64::consts::PI * 300.0 * t) * 14_000.0) as i16
+        })
+        .collect();
+    let _ = svc
+        .process_pcm_frame(&VoicePcmFrame {
+            speaker_id: 9,
+            speaker_uid: None,
+            speaker_name: None,
+            speaker_roles: vec!["todos".to_owned()],
+            sample_rate: 16_000,
+            samples: speech_pcm,
+        })
+        .expect("process_pcm_frame");
+
+    let outcomes = svc
+        .flush_speaker_utterance(9, None, None, vec!["todos".to_owned()])
+        .expect("flush");
+    assert_eq!(
+        outcomes,
+        vec![LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance)]
+    );
+
+    let voice_hist_count: i64 = db
+        .with_conn(|c| {
+            c.query_row("SELECT COUNT(*) FROM voice_trigger_history", [], |r| {
+                r.get(0)
+            })
+        })
+        .expect("count voice_trigger_history");
+    let unified_hist_count: i64 = db
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM history_entries WHERE category = 'voice'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .expect("count history_entries");
+
+    assert_eq!(
+        voice_hist_count, 0,
+        "fala_vazia must not be inserted into voice_trigger_history"
+    );
+    assert_eq!(
+        unified_hist_count, 0,
+        "fala_vazia must not be mirrored into history_entries"
+    );
+}
+
+#[tokio::test]
+async fn voice_trigger_executions_mirror_into_unified_history_entries() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    let (_, _, mut settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    settings["enabled"] = json!(true);
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Trigger 1: matches seeded "Tocar música" pattern.
+    let (status, _, sim_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({ "text": "Pentelho, toca a música Daft Punk", "dryRun": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sim_ok["recognized"], json!(true));
+    assert_eq!(sim_ok["parameters"]["query"], json!("daft punk"));
+
+    // Trigger 2: unmatched private conversation must NOT leak raw text into unified history.
+    let (status, _, sim_miss) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({ "text": "segredo super confidencial", "dryRun": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sim_miss["recognized"], json!(false));
+
+    // Unified GET /api/history?kind=voice returns both mirrored voice trigger entries.
+    let (status, _, unified) = send_json(
+        &app,
+        Method::GET,
+        "/api/history?kind=voice&page=1&limit=20",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = unified["data"].as_array().expect("history data array");
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|e| e["kind"] == "voice"));
+    assert!(items.iter().any(|e| {
+        e["title"] == "Tocar música"
+            && e["status"] == "simulated"
+            && e["metadata"]["action"] == "music.play"
+            && e["metadata"]["phrase_matched"] == "toca a música {query}"
+    }));
+    let serialized = serde_json::to_string(&unified).expect("serialize");
+    assert!(
+        !serialized.contains("segredo super confidencial"),
+        "unified history must never store raw speech text"
     );
 }

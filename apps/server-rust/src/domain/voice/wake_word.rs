@@ -104,5 +104,13 @@ pub fn strip_wake_word_prefix(raw_text: &str, wake_word: &str) -> (bool, String)
     if let Some(rest) = norm_full.strip_prefix(&format!("{norm_wake} ")) {
         return (true, rest.trim().to_owned());
     }
+    let needle = format!(" {norm_wake} ");
+    if let Some(idx) = norm_full.find(&needle) {
+        let rest = &norm_full[idx + needle.len()..];
+        return (true, rest.trim().to_owned());
+    }
+    if norm_full.ends_with(&format!(" {norm_wake}")) {
+        return (true, String::new());
+    }
     (false, norm_full)
 }

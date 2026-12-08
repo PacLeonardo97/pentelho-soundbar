@@ -269,6 +269,7 @@ pub async fn simulate_voice_trigger(
     }
 
     state.broadcast("voice_triggers.executed", json!({}));
+    state.broadcast("history.updated", json!({}));
     Ok(Json(result))
 }
 

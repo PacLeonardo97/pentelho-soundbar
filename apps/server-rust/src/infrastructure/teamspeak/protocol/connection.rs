@@ -675,25 +675,18 @@ impl SessionState {
                 self.enqueue_command_packet(pt, packet_id, flags, plaintext)
                     .await?;
             }
-            PT_VOICE | PT_VOICE_WHISPER if plaintext.len() >= 3 => {
-                // TeamSpeak S2C voice plaintext: [client_id: u16 BE][codec: u8][opus_payload..]
-                let sender_client_id = u16::from_be_bytes([plaintext[0], plaintext[1]]);
-                if sender_client_id != self.client_id
+            PT_VOICE | PT_VOICE_WHISPER => {
+                if let Some(pkt) = parse_s2c_voice_packet(&plaintext)
+                    && pkt.client_id != self.client_id
                     && let Some(ref tx) = self.voice_tx
+                    && tx.try_send(pkt).is_err()
                 {
-                    let pkt = RawTeamspeakVoicePacket {
-                        client_id: sender_client_id,
-                        codec: plaintext[2],
-                        opus_payload: plaintext[3..].to_vec(),
-                    };
-                    if tx.try_send(pkt).is_err() {
-                        self.voice_dropped_packets = self.voice_dropped_packets.saturating_add(1);
-                        if self.voice_dropped_packets.is_multiple_of(50) {
-                            tracing::warn!(
-                                dropped = self.voice_dropped_packets,
-                                "bounded TeamSpeak voice receive queue full; dropping voice packets to protect protocol ACKs"
-                            );
-                        }
+                    self.voice_dropped_packets = self.voice_dropped_packets.saturating_add(1);
+                    if self.voice_dropped_packets.is_multiple_of(50) {
+                        tracing::warn!(
+                            dropped = self.voice_dropped_packets,
+                            "bounded TeamSpeak voice receive queue full; dropping voice packets to protect protocol ACKs"
+                        );
                     }
                 }
             }
@@ -1155,4 +1148,49 @@ fn hash_ts_password(password: &str) -> String {
         return String::new();
     }
     base64::engine::general_purpose::STANDARD.encode(Sha1::digest(password.as_bytes()))
+}
+
+/// Parses a decrypted `TeamSpeak` S2C `PT_VOICE` / `PT_VOICE_WHISPER` plaintext payload.
+///
+/// S2C voice plaintext layout (5-byte header):
+/// `[voice_packet_id: u16 BE][sender_client_id: u16 BE][codec: u8][opus_payload..]`
+///
+/// An empty `opus_payload` indicates end-of-speech (speaker stopped talking).
+fn parse_s2c_voice_packet(plaintext: &[u8]) -> Option<RawTeamspeakVoicePacket> {
+    if plaintext.len() < 5 {
+        return None;
+    }
+    let client_id = u16::from_be_bytes([plaintext[2], plaintext[3]]);
+    let codec = plaintext[4];
+    let opus_payload = plaintext[5..].to_vec();
+    Some(RawTeamspeakVoicePacket {
+        client_id,
+        codec,
+        opus_payload,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_s2c_voice_packet_five_byte_header() {
+        // [voice_id=0x0102][client_id=0x0007][codec=4 (Opus Voice)][opus bytes...]
+        let raw = [0x01, 0x02, 0x00, 0x07, 0x04, 0xAA, 0xBB, 0xCC];
+        let pkt = parse_s2c_voice_packet(&raw).expect("valid S2C voice packet");
+        assert_eq!(pkt.client_id, 7);
+        assert_eq!(pkt.codec, 4);
+        assert_eq!(pkt.opus_payload, vec![0xAA, 0xBB, 0xCC]);
+
+        // End-of-speech marker has 5-byte header and empty Opus payload.
+        let eos = [0x01, 0x03, 0x00, 0x07, 0x04];
+        let eos_pkt = parse_s2c_voice_packet(&eos).expect("valid EOS packet");
+        assert_eq!(eos_pkt.client_id, 7);
+        assert_eq!(eos_pkt.codec, 4);
+        assert_eq!(eos_pkt.opus_payload, [] as [u8; 0]);
+
+        // Truncated packet (< 5 bytes) is ignored.
+        assert!(parse_s2c_voice_packet(&[0x01, 0x02, 0x00, 0x07]).is_none());
+    }
 }

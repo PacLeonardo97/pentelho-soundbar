@@ -2,7 +2,10 @@ use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use crate::app::AppState;
-use crate::domain::voice::ports::TtsSynthesisRequest;
+use crate::infrastructure::music_provider::{
+    classify_music_url, resolve_with_ytdlp, search_with_ytdlp,
+};
+use crate::infrastructure::repositories::music::MusicRepository;
 use crate::infrastructure::repositories::soundboard::SoundboardRepository;
 use crate::infrastructure::repositories::video::VideoRepository;
 use crate::infrastructure::repositories::voice_triggers::{
@@ -169,6 +172,9 @@ impl ActionDispatcher {
                 Ok(format!("Som '{}' adicionado à fila", sound.name))
             }
             "music.play" => {
+                if !state.settings.application().music_enabled {
+                    return Err(AppError::service_unavailable("Music Player desativado"));
+                }
                 let query = params.query.as_deref().unwrap_or("").trim();
                 let pattern = format!("%{}%", query.to_lowercase());
                 let found: Option<(i64, String)> = state.db.with_conn(|conn| {
@@ -181,11 +187,23 @@ impl ActionDispatcher {
                     )
                     .optional()
                 })?;
-                let (track_id, title) = found.ok_or_else(|| {
-                    AppError::not_found(format!(
-                        "Nenhuma música encontrada na biblioteca para '{query}'"
-                    ))
-                })?;
+
+                let (track_id, title) = if let Some(local) = found {
+                    local
+                } else {
+                    let search_timeout = state.settings.operational().music_search_timeout_seconds;
+                    let results = search_with_ytdlp(query, "all", 1, search_timeout).await?;
+                    let top = results.into_iter().next().ok_or_else(|| {
+                        AppError::not_found(format!("Nenhuma música encontrada para '{query}'"))
+                    })?;
+                    let (kind, url) = classify_music_url(&top.url)?;
+                    let stream_timeout = state.settings.operational().music_stream_timeout_seconds;
+                    let resolved = resolve_with_ytdlp(&url, kind, stream_timeout).await?;
+                    let repo = MusicRepository::new(state.db.clone());
+                    let saved = repo.save_track(&resolved)?;
+                    (saved.id, saved.title)
+                };
+
                 state.playback.enqueue_music(
                     track_id,
                     requested_by.to_owned(),
@@ -193,6 +211,7 @@ impl ActionDispatcher {
                     "teamspeak".to_owned(),
                 )?;
                 state.broadcast("queue.updated", json!({}));
+                state.prefetch.sync(state);
                 Ok(format!("Música '{title}' adicionada à fila"))
             }
             "music.pause" => {
@@ -260,14 +279,23 @@ impl ActionDispatcher {
                     ));
                 }
                 let text = params.text.as_deref().unwrap_or("").trim().to_owned();
-                let res = state.voice.synthesize_tts(&TtsSynthesisRequest {
-                    text,
-                    provider: settings.tts_provider.clone(),
-                    model: settings.tts_model.clone(),
-                    voice: settings.tts_voice.clone(),
-                    speed: settings.tts_speed,
-                    volume: settings.tts_volume,
-                })?;
+                let res = state.voice.synthesize_tts_with_fallback(&text, settings)?;
+                let wav_path = res.wav_path.clone();
+                if state.teamspeak.status().connected {
+                    let play_res =
+                        crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak(
+                            state,
+                            &wav_path,
+                            settings.tts_volume,
+                        )
+                        .await;
+                    let _ = std::fs::remove_file(&wav_path);
+                    play_res?;
+                    return Ok(format!(
+                        "TTS reproduzido no TeamSpeak ({} ms)",
+                        res.latency_ms
+                    ));
+                }
                 Ok(format!(
                     "TTS sintetizado localmente em {} ({} ms)",
                     res.wav_path.display(),

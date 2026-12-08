@@ -1,5 +1,5 @@
 import type { ActivityHistoryEntry, PaginatedResponse } from "@soundbot/shared";
-import { Activity, AudioLines, Music2, Video } from "lucide-react";
+import { Activity, AudioLines, Mic, Music2, Video } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
 import { HistorySourceLink } from "../../components/HistorySourceLink";
@@ -11,6 +11,8 @@ const statusLabel: Record<string, string> = {
   queued: "Na fila",
   playing: "Tocando",
   completed: "Concluído",
+  simulated: "Simulado",
+  ignored: "Ignorado",
   error: "Falhou",
   cancelled: "Cancelado",
   interrupted: "Interrompido",
@@ -19,6 +21,8 @@ const statusLabel: Record<string, string> = {
 
 const statusTone: Record<string, string> = {
   completed: "border-emerald-700 text-emerald-300",
+  simulated: "border-sky-700 text-sky-300",
+  ignored: "border-amber-700 text-amber-300",
   playing: "border-blue-600 text-blue-200",
   error: "border-rose-700 text-rose-300",
 };
@@ -53,7 +57,7 @@ export function History() {
   );
   const data = response?.data ?? [];
   const categories = new Set(data.map((item) => item.kind));
-  const groups = [...new Set(["sound", "music", "video", ...categories])].filter((kind) =>
+  const groups = [...new Set(["sound", "music", "video", "voice", ...categories])].filter((kind) =>
     categories.has(kind),
   );
 
@@ -66,6 +70,7 @@ export function History() {
           ["sound", "Soundboard"],
           ["music", "Música"],
           ["video", "Vídeo"],
+          ["voice", "Voice Triggers"],
         ].map(([value, label]) => (
           <Button
             key={value}
@@ -81,7 +86,7 @@ export function History() {
         {isPending && <p role="status">Carregando histórico…</p>}
         {error && <Alert>{error.message}</Alert>}
         {!isPending && !error && data.length === 0 && (
-          <Empty>Nenhuma reprodução registrada ainda.</Empty>
+          <Empty>Nenhuma atividade registrada ainda.</Empty>
         )}
         {groups.map((group) => (
           <section key={group} aria-label={groupLabel(group)} className="mb-6 last:mb-0">
@@ -101,6 +106,8 @@ export function History() {
                         <Video size={19} />
                       ) : item.kind === "sound" ? (
                         <AudioLines size={19} />
+                      ) : item.kind === "voice" ? (
+                        <Mic size={19} />
                       ) : (
                         <Activity size={19} />
                       )}
@@ -108,15 +115,24 @@ export function History() {
                     <div className="grid min-w-0 flex-1 gap-1">
                       <strong className="truncate text-slate-100">{item.title}</strong>
                       <span className="text-sm text-slate-400">
-                        {item.artist ? `${item.artist} · ` : ""}Solicitado por{" "}
-                        {item.source === "web" ? "admin" : item.requested_name || item.requested_by}
+                        {item.kind === "voice"
+                          ? voiceSubtitle(item)
+                          : `${item.artist ? `${item.artist} · ` : ""}Solicitado por ${
+                              item.source === "web"
+                                ? "admin"
+                                : item.requested_name || item.requested_by
+                            }`}
                       </span>
                       <small className="text-xs text-slate-500">
                         {item.source === "teamspeak"
                           ? `TeamSpeak${item.command_name ? ` · /pentelho ${item.command_name}` : ""}`
                           : item.source === "web"
-                            ? "Painel"
-                            : item.source}{" "}
+                            ? item.kind === "voice"
+                              ? "Simulador de voz"
+                              : "Painel"
+                            : item.source === "voice"
+                              ? "Voz (TeamSpeak)"
+                              : item.source}{" "}
                         ·{" "}
                         <time dateTime={historyDate(item.played_at).toISOString()}>
                           {historyDate(item.played_at).toLocaleString("pt-BR")}
@@ -174,9 +190,28 @@ export function History() {
 
 function groupLabel(kind: string) {
   return (
-    ({ sound: "Soundboard", music: "Música", video: "Vídeo" } as Record<string, string>)[kind] ??
-    kind
+    (
+      {
+        sound: "Soundboard",
+        music: "Música",
+        video: "Vídeo",
+        voice: "Voice Triggers",
+      } as Record<string, string>
+    )[kind] ?? kind
   );
+}
+
+function voiceSubtitle(item: ActivityHistoryEntry) {
+  const phrase =
+    typeof item.metadata?.phrase_matched === "string" ? item.metadata.phrase_matched : "";
+  const action = typeof item.metadata?.action === "string" ? item.metadata.action : "";
+  const confidence =
+    typeof item.metadata?.confidence === "number" && item.metadata.confidence > 0
+      ? `${Math.round(item.metadata.confidence * 100)}%`
+      : "";
+  const parts = [phrase && `“${phrase}”`, action, confidence].filter(Boolean);
+
+  return parts.length > 0 ? parts.join(" · ") : "Execução por comando de voz";
 }
 
 function historyDate(value: string) {

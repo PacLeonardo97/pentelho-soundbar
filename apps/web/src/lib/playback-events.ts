@@ -137,6 +137,7 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   if (type === "voice_triggers.executed") {
     refresh("/voice-triggers/history");
     refresh("/voice-triggers/status");
+    refresh("/history");
 
     return;
   }
