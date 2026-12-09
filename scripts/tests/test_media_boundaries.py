@@ -63,7 +63,7 @@ fn text() { let s = r##"use librqbit::Session;"##; }
         ), set())
 
     def test_dependency_aliases_and_target_tables_cannot_bypass_ownership(self):
-        manifest = {"dependencies": {"streamforge-rs": {"version": "=0.1.0", "default-features": False}, "peer": {"package": "webrtc", "version": "0.21"}}}
+        manifest = {"dependencies": {"streamforge-rs": {"version": "=0.2.0", "default-features": False}, "peer": {"package": "webrtc", "version": "0.21"}}}
         self.assertTrue(guard.manifest_errors(manifest, {}))
         manifest["dependencies"].pop("peer")
         manifest["target"] = {"cfg(unix)": {"dependencies": {"rtc": "0.21"}}}
@@ -83,7 +83,7 @@ fn text() { let s = r##"use librqbit::Session;"##; }
             (backend / "tests/regression").mkdir(parents=True)
             (root / "scripts").mkdir()
             (backend / "Cargo.toml").write_text('''[dependencies]
-streamforge-rs = { version = "=0.1.0", default-features = false }
+streamforge-rs = { version = "=0.2.0", default-features = false }
 [[test]]
 name = "regression"
 path = "tests/regression/mod.rs"
