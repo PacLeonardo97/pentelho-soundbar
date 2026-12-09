@@ -225,8 +225,12 @@ impl VoiceTriggerService {
                                         "wake word TTS prompt failed"
                                     );
                                 }
-                                // Renew the wake-word window after speaking so the user has the
-                                // full timeout to say their command.
+                                // Drain any stale packets queued while the bot was speaking
+                                // "Como posso ajudar?", clear VAD buffers, and THEN start the
+                                // full wake-word timeout window so the user gets every second
+                                // configured (e.g. 10s) to speak their command.
+                                while voice_rx.try_recv().is_ok() {}
+                                state.voice.clear_vad_buffers();
                                 state.voice.renew_wake_word_window(
                                     packet.client_id,
                                     settings.wake_word_timeout_seconds,
@@ -247,6 +251,8 @@ impl VoiceTriggerService {
                                     "fallback TTS prompt failed"
                                 );
                             }
+                            while voice_rx.try_recv().is_ok() {}
+                            state.voice.clear_vad_buffers();
                         }
                         LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance) => {
                             tracing::debug!(

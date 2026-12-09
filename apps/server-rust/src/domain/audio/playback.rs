@@ -648,45 +648,170 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         .capabilities
         .get::<usize>("cpu.available_threads")?
         .unwrap_or(2);
-    let args = build_ffmpeg_opus_args(&ffmpeg_input, threads, vol_gain);
 
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(&args)
-        .stdin(if use_ytdlp_pipe {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd.spawn().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            AppError::service_unavailable("ffmpeg não encontrado no servidor")
-        } else {
-            AppError::service_unavailable(format!("Falha ao iniciar ffmpeg: {err}"))
-        }
-    })?;
-
-    if let Some(mut rx) = prefetched_rx.take()
-        && let Some(mut ff_in) = child.stdin.take()
-    {
-        tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt;
-            while let Some(chunk) = rx.recv().await {
-                if ff_in.write_all(&chunk).await.is_err() {
-                    break;
-                }
+    let (mut child, mut decoder_child) = if audio.is_music {
+        // Real-time volume pipeline for music:
+        // yt-dlp/file -> ffmpeg (PCM s16le 48kHz stereo) -> live Rust PCM volume scaling
+        // -> ffmpeg (libopus Ogg 20ms frames) -> TeamSpeak.
+        // Changing `music_volume` in the UI takes effect immediately (~20-60ms) without restarting the track.
+        let mut dec_cmd = Command::new("ffmpeg");
+        dec_cmd
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-threads",
+                &threads.to_string(),
+                "-i",
+                &ffmpeg_input,
+                "-vn",
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ])
+            .stdin(if use_ytdlp_pipe {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut dec = dec_cmd.spawn().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                AppError::service_unavailable("ffmpeg não encontrado no servidor")
+            } else {
+                AppError::service_unavailable(format!("Falha ao iniciar decoder ffmpeg: {err}"))
             }
-        });
-    } else if let Some(ref mut yt) = ytdlp_child
-        && let (Some(mut yt_out), Some(mut ff_in)) = (yt.stdout.take(), child.stdin.take())
-    {
-        tokio::spawn(async move {
-            let _ = tokio::io::copy(&mut yt_out, &mut ff_in).await;
-        });
-    }
+        })?;
+
+        if let Some(mut rx) = prefetched_rx.take()
+            && let Some(mut dec_in) = dec.stdin.take()
+        {
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                while let Some(chunk) = rx.recv().await {
+                    if dec_in.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        } else if let Some(ref mut yt) = ytdlp_child
+            && let (Some(mut yt_out), Some(mut dec_in)) = (yt.stdout.take(), dec.stdin.take())
+        {
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut yt_out, &mut dec_in).await;
+            });
+        }
+
+        let mut enc_cmd = Command::new("ffmpeg");
+        enc_cmd
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-threads",
+                &threads.to_string(),
+                "-f",
+                "s16le",
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "-i",
+                "pipe:0",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "64k",
+                "-vbr",
+                "on",
+                "-application",
+                "audio",
+                "-frame_duration",
+                "20",
+                "-f",
+                "ogg",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut enc = enc_cmd.spawn().map_err(|err| {
+            AppError::service_unavailable(format!("Falha ao iniciar encoder Opus ffmpeg: {err}"))
+        })?;
+
+        if let (Some(mut dec_out), Some(mut enc_in)) = (dec.stdout.take(), enc.stdin.take()) {
+            let playback_for_gain = state.playback.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                // 20ms at 48kHz stereo s16le = 960 * 2 * 2 = 3840 bytes.
+                let mut buf = vec![0u8; 3840];
+                loop {
+                    match dec_out.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let even_n = n & !1;
+                            let vol = playback_for_gain.status().music_volume;
+                            let scaled =
+                                crate::domain::audio::pcm::apply_pcm_volume(&buf[..even_n], vol);
+                            if enc_in.write_all(&scaled).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        (enc, Some(dec))
+    } else {
+        let args = build_ffmpeg_opus_args(&ffmpeg_input, threads, vol_gain);
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(&args)
+            .stdin(if use_ytdlp_pipe {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut single = cmd.spawn().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                AppError::service_unavailable("ffmpeg não encontrado no servidor")
+            } else {
+                AppError::service_unavailable(format!("Falha ao iniciar ffmpeg: {err}"))
+            }
+        })?;
+
+        if let Some(mut rx) = prefetched_rx.take()
+            && let Some(mut ff_in) = single.stdin.take()
+        {
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                while let Some(chunk) = rx.recv().await {
+                    if ff_in.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        } else if let Some(ref mut yt) = ytdlp_child
+            && let (Some(mut yt_out), Some(mut ff_in)) = (yt.stdout.take(), single.stdin.take())
+        {
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut yt_out, &mut ff_in).await;
+            });
+        }
+
+        (single, None)
+    };
 
     let stdout = child
         .stdout
@@ -760,6 +885,10 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
     }
 
     let exit_status = child.wait().await;
+    if let Some(ref mut dec) = decoder_child {
+        let _ = dec.kill().await;
+        let _ = dec.wait().await;
+    }
     if let Some(ref mut yt) = ytdlp_child {
         let _ = yt.kill().await;
         let _ = yt.wait().await;

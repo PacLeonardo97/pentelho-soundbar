@@ -173,7 +173,7 @@ impl VoiceAudioDecoder for MockReadyDecoder {
 /// followed by silence so WebRTC VAD detects speech onset and utterance completion.
 fn generate_speech_and_silence_pcm() -> Vec<i16> {
     let speech_frames = 15usize;
-    let silence_frames = 20usize;
+    let silence_frames = 60usize;
     let mut samples =
         Vec::with_capacity((speech_frames + silence_frames) * VOICE_FRAME_SAMPLES_20MS);
 

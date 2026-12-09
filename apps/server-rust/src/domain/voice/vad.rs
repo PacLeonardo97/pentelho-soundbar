@@ -17,7 +17,9 @@ pub struct WebRtcVadSegmenter {
 
 impl Default for WebRtcVadSegmenter {
     fn default() -> Self {
-        Self::new(VoiceActivityProfile::AGGRESSIVE, 15, 250, 3)
+        // 45 trailing silence frames = 900 ms (avoids cutting natural pauses between
+        // command prefix and song/artist name), 500 frames = 10 s max continuous speech.
+        Self::new(VoiceActivityProfile::LBR, 45, 500, 3)
     }
 }
 
