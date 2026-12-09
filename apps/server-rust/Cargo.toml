@@ -24,9 +24,9 @@ num-bigint = "0.5"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 rand = "0.10"
 rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
-russh = "0.65"
+russh = "0.66"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-scrypt = { version = "0.11", default-features = false, features = ["std"] }
+scrypt = { version = "0.12", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
 sha1 = "0.11"
