@@ -1220,9 +1220,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "earshot"
-version = "0.1.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88d6e21bffead7abb6d9202cfb3285b34b2e750335d8cf3460b004f886c6f6db"
+checksum = "0e25fc3bc3dc392046ff3341d3501200d669860a6c0904d3a55c663a8294f405"
 
 [[package]]
 name = "ecdsa"

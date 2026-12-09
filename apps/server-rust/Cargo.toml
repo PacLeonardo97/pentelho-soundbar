@@ -16,7 +16,7 @@ axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 curve25519-dalek = "5.1"
-earshot = "0.1"
+earshot = "2.0"
 hex = "0.4"
 librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
 md-5 = "0.10"
