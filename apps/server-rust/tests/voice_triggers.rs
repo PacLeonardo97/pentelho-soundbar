@@ -993,30 +993,19 @@ async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
         vec![LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance)]
     );
 
-    let voice_hist_count: i64 = db
-        .with_conn(|c| {
-            c.query_row("SELECT COUNT(*) FROM voice_trigger_history", [], |r| {
-                r.get(0)
-            })
-        })
-        .expect("count voice_trigger_history");
     let unified_hist_count: i64 = db
         .with_conn(|c| {
             c.query_row(
-                "SELECT COUNT(*) FROM history_entries WHERE category = 'voice'",
+                "SELECT COUNT(*) FROM history WHERE category = 'voice'",
                 [],
                 |r| r.get(0),
             )
         })
-        .expect("count history_entries");
+        .expect("count unified voice history");
 
     assert_eq!(
-        voice_hist_count, 0,
-        "fala_vazia must not be inserted into voice_trigger_history"
-    );
-    assert_eq!(
         unified_hist_count, 0,
-        "fala_vazia must not be mirrored into history_entries"
+        "fala_vazia must not be inserted into unified history"
     );
 }
 
@@ -1171,7 +1160,7 @@ async fn stage1_all_11_seeded_templates_and_migration_015_preserve_user_customiz
         }
     }
 
-    // Verify migration 015 preserves user-customized response_tts when re-applied.
+    // Verify consolidated 001_initial.sql baseline preserves user-customized response_tts on re-application.
     state
         .db
         .with_conn(|conn| {
@@ -1180,12 +1169,10 @@ async fn stage1_all_11_seeded_templates_and_migration_015_preserve_user_customiz
                  WHERE id = 'seed-voice-music-play'",
                 [],
             )?;
-            conn.execute_batch(include_str!(
-                "../migrations/015_voice_trigger_confirmation_templates.sql"
-            ))?;
+            conn.execute_batch(include_str!("../migrations/001_initial.sql"))?;
             Ok(())
         })
-        .expect("re-apply migration 015");
+        .expect("re-apply consolidated baseline");
 
     let after = state
         .voice
@@ -1562,7 +1549,7 @@ async fn voice_trigger_executions_mirror_into_unified_history_entries() {
     assert!(items.iter().any(|e| {
         e["title"] == "Tocar música"
             && e["status"] == "simulated"
-            && e["metadata"]["action"] == "music.play"
+            && e["action"] == "music.play"
             && e["metadata"]["phrase_matched"] == "toca a música {query}"
     }));
     let serialized = serde_json::to_string(&unified).expect("serialize");

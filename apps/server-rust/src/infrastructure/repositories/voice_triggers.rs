@@ -546,28 +546,56 @@ impl VoiceTriggersRepository {
     }
 
     pub fn record_history(&self, entry: &NewVoiceHistoryEntry) -> AppResult<VoiceHistoryEntry> {
-        let id = Uuid::new_v4().to_string();
-        let executed_at = Utc::now().to_rfc3339();
-        self.db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO voice_trigger_history ( \
-                    id, trigger_id, trigger_name, phrase_matched, action, status, \
-                    confidence, latency_ms, executed_at, error \
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    id,
-                    entry.trigger_id,
-                    entry.trigger_name,
-                    entry.phrase_matched,
-                    entry.action,
-                    entry.status.as_str(),
-                    entry.confidence,
-                    entry.latency_ms,
-                    executed_at,
-                    entry.error,
-                ],
-            )?;
-            Ok(())
+        let history_repo =
+            crate::infrastructure::repositories::history::HistoryRepository::new(self.db.clone());
+        let status = match entry.status {
+            VoiceHistoryStatus::Simulated => crate::domain::history::HistoryStatus::Simulated,
+            VoiceHistoryStatus::Completed => crate::domain::history::HistoryStatus::Completed,
+            VoiceHistoryStatus::Error => crate::domain::history::HistoryStatus::Error,
+            VoiceHistoryStatus::Ignored => crate::domain::history::HistoryStatus::Ignored,
+        };
+        let is_sim = entry.status == VoiceHistoryStatus::Simulated;
+        let settings = self.get_settings().ok();
+        let stt_provider = settings.as_ref().map(|s| s.stt_provider.clone());
+        let stt_model = settings.as_ref().map(|s| s.stt_model.clone());
+
+        let id = history_repo.record(&crate::domain::history::NewHistoryEntry {
+            category: crate::domain::history::HistoryCategory::Voice,
+            action: entry
+                .action
+                .clone()
+                .unwrap_or_else(|| "voice.unmatched".to_owned()),
+            status,
+            title: entry.trigger_name.clone(),
+            resource_id: entry.trigger_id.clone(),
+            queue_item_id: None,
+            correlation_id: None,
+            requested_by: if is_sim {
+                "voice-simulator".to_owned()
+            } else {
+                "voice".to_owned()
+            },
+            requested_name: Some(if is_sim {
+                "Simulador de voz".to_owned()
+            } else {
+                "Voice Trigger".to_owned()
+            }),
+            source: if is_sim {
+                crate::domain::history::HistorySource::Web
+            } else {
+                crate::domain::history::HistorySource::Voice
+            },
+            channel_id: None,
+            provider: stt_provider.clone(),
+            error_message: entry.error.clone(),
+            metadata: crate::domain::history::HistoryMetadata::Voice {
+                trigger_id: entry.trigger_id.clone(),
+                phrase_matched: entry.phrase_matched.clone(),
+                confidence: entry.confidence,
+                latency_ms: entry.latency_ms,
+                stt_provider,
+                stt_model,
+            },
         })?;
         Ok(VoiceHistoryEntry {
             id,
@@ -578,7 +606,7 @@ impl VoiceTriggersRepository {
             status: entry.status,
             confidence: entry.confidence,
             latency_ms: entry.latency_ms,
-            executed_at,
+            executed_at: crate::domain::history::now_utc_iso_ms(),
             error: entry.error.clone(),
         })
     }
@@ -587,52 +615,61 @@ impl VoiceTriggersRepository {
         &self,
         pagination: Pagination,
     ) -> AppResult<PaginatedResponse<VoiceHistoryEntry>> {
-        self.db.with_conn(|conn| {
-            let total_i64: i64 =
-                conn.query_row("SELECT COUNT(*) FROM voice_trigger_history", [], |r| {
-                    r.get(0)
-                })?;
-            let total = u64::try_from(total_i64.max(0)).unwrap_or(0);
-            let mut stmt = conn.prepare(
-                "SELECT id, trigger_id, trigger_name, phrase_matched, action, status, \
-                 confidence, latency_ms, executed_at, error \
-                 FROM voice_trigger_history \
-                 ORDER BY executed_at DESC, id DESC \
-                 LIMIT ?1 OFFSET ?2",
-            )?;
-            let data = stmt
-                .query_map(
-                    params![
-                        i64::try_from(pagination.limit).unwrap_or(20),
-                        i64::try_from(pagination.offset).unwrap_or(i64::MAX)
-                    ],
-                    |r| {
-                        let status_raw: String = r.get(5)?;
-                        Ok(VoiceHistoryEntry {
-                            id: r.get(0)?,
-                            trigger_id: r.get(1)?,
-                            trigger_name: r.get(2)?,
-                            phrase_matched: r.get(3)?,
-                            action: r.get(4)?,
-                            status: VoiceHistoryStatus::from_db(&status_raw),
-                            confidence: r.get(6)?,
-                            latency_ms: r.get(7)?,
-                            executed_at: r.get(8)?,
-                            error: r.get(9)?,
-                        })
-                    },
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(pagination.response(data, total))
+        let history_repo =
+            crate::infrastructure::repositories::history::HistoryRepository::new(self.db.clone());
+        let page = history_repo.paginate(
+            pagination,
+            &crate::domain::history::HistoryFilter {
+                category: Some(crate::domain::history::HistoryCategory::Voice),
+                ..Default::default()
+            },
+        )?;
+        let data = page
+            .data
+            .into_iter()
+            .map(|e| VoiceHistoryEntry {
+                id: e.id,
+                trigger_id: e
+                    .metadata
+                    .get("trigger_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .or(e.resource_id),
+                trigger_name: e.title,
+                phrase_matched: e
+                    .metadata
+                    .get("phrase_matched")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                action: (e.action != "voice.unmatched").then_some(e.action),
+                status: VoiceHistoryStatus::from_db(&e.status),
+                confidence: e
+                    .metadata
+                    .get("confidence")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0),
+                latency_ms: e
+                    .metadata
+                    .get("latency_ms")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0),
+                executed_at: e.created_at,
+                error: e.error_message,
+            })
+            .collect();
+        Ok(PaginatedResponse {
+            data,
+            meta: page.meta,
         })
     }
 
     pub fn last_recognized_at(&self) -> AppResult<Option<String>> {
         self.db.with_conn(|conn| {
             conn.query_row(
-                "SELECT executed_at FROM voice_trigger_history \
-                 WHERE status IN ('completed', 'simulated') \
-                 ORDER BY executed_at DESC, id DESC LIMIT 1",
+                "SELECT created_at FROM history \
+                 WHERE category = 'voice' AND status IN ('completed', 'simulated') \
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
                 [],
                 |r| r.get(0),
             )

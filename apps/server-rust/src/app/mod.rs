@@ -11,6 +11,7 @@ use crate::domain::audio::playback::PlaybackManager;
 use crate::domain::auth::AuthService;
 use crate::domain::auto_channel::AutoChannelManager;
 use crate::domain::prefetch::MediaPrefetchService;
+use crate::domain::queue::QueueManager;
 use crate::domain::torrent::engine::TorrentEngine;
 use crate::domain::video::player::VideoPlayerService;
 use crate::domain::voice::service::VoiceTriggerService;
@@ -36,6 +37,7 @@ pub struct AppState {
     pub settings: SettingsService,
     pub teamspeak: TeamSpeakManager,
     pub auto_channel: AutoChannelManager,
+    pub queue: QueueManager,
     pub playback: PlaybackManager,
     pub video_player: VideoPlayerService,
     pub torrent: TorrentEngine,
@@ -65,6 +67,7 @@ impl AppState {
         let app_cfg = settings.application();
         let auto_channel = AutoChannelManager::new(&settings.auto_channel());
         let teamspeak = TeamSpeakManager::new();
+        let queue = QueueManager::new(db.clone());
         let playback = PlaybackManager::new(db.clone(), app_cfg.volume, app_cfg.music_volume);
         let video_player = VideoPlayerService::new(app_cfg.video_enabled, app_cfg.music_volume);
         let torrent = TorrentEngine::new(db.clone());
@@ -81,6 +84,7 @@ impl AppState {
             settings,
             teamspeak,
             auto_channel,
+            queue,
             playback,
             video_player,
             torrent,

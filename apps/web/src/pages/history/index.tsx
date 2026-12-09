@@ -57,9 +57,9 @@ export function History() {
   );
   const data = response?.data ?? [];
   const categories = new Set(data.map((item) => item.kind));
-  const groups = [...new Set(["sound", "music", "video", "voice", ...categories])].filter((kind) =>
-    categories.has(kind),
-  );
+  const groups = [
+    ...new Set(["sound", "music", "video", "voice", "tts", "bot", ...categories]),
+  ].filter((category) => categories.has(category));
 
   return (
     <>
@@ -71,6 +71,8 @@ export function History() {
           ["music", "Música"],
           ["video", "Vídeo"],
           ["voice", "Voice Triggers"],
+          ["tts", "TTS"],
+          ["bot", "Bot"],
         ].map(([value, label]) => (
           <Button
             key={value}
@@ -196,6 +198,8 @@ function groupLabel(kind: string) {
         music: "Música",
         video: "Vídeo",
         voice: "Voice Triggers",
+        tts: "Text-to-Speech",
+        bot: "Bot",
       } as Record<string, string>
     )[kind] ?? kind
   );
@@ -204,7 +208,8 @@ function groupLabel(kind: string) {
 function voiceSubtitle(item: ActivityHistoryEntry) {
   const phrase =
     typeof item.metadata?.phrase_matched === "string" ? item.metadata.phrase_matched : "";
-  const action = typeof item.metadata?.action === "string" ? item.metadata.action : "";
+  const action =
+    item.action ?? (typeof item.metadata?.action === "string" ? item.metadata.action : "");
   const confidence =
     typeof item.metadata?.confidence === "number" && item.metadata.confidence > 0
       ? `${Math.round(item.metadata.confidence * 100)}%`

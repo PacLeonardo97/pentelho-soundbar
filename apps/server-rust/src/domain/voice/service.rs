@@ -905,7 +905,7 @@ impl VoiceTriggerService {
                 Ok(outcomes)
             }
             Err(TriggerRejection::EmptyUtterance) => {
-                // Do not flood voice_trigger_history / history_entries with empty noise frames.
+                // Do not flood unified history with empty noise frames.
                 Ok(vec![LiveVoiceOutcome::Rejected(
                     TriggerRejection::EmptyUtterance,
                 )])

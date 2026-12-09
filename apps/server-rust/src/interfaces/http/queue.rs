@@ -4,12 +4,12 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::infrastructure::repositories::queue::{MAX_UNIFIED_QUEUE_SIZE, MediaQueueRepository};
+use crate::infrastructure::repositories::queue::MAX_UNIFIED_QUEUE_SIZE;
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::pagination::{PaginatedResponse, Pagination};
@@ -43,8 +43,7 @@ pub async fn list_queue(
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<PaginatedResponse<Value>>> {
     let pagination = Pagination::from_query(&query)?;
-    let repo = MediaQueueRepository::new(state.db.clone());
-    Ok(Json(repo.list(pagination)?))
+    Ok(Json(state.queue.list(pagination)?))
 }
 
 #[utoipa::path(
@@ -64,9 +63,7 @@ pub async fn reorder_queue(
         return Err(AppError::bad_request("Lista de IDs excede o limite"));
     }
     let ids: Vec<String> = body.ids.into_iter().map(|id| id.to_string()).collect();
-    let repo = MediaQueueRepository::new(state.db.clone());
-    repo.reorder(&ids)?;
-    broadcast_queue_updated(&state);
+    state.queue.reorder(&state, &ids)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -76,9 +73,7 @@ pub async fn reorder_queue(
     responses((status = 200, body = OkResponse))
 )]
 pub async fn shuffle_queue(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    let repo = MediaQueueRepository::new(state.db.clone());
-    repo.shuffle()?;
-    broadcast_queue_updated(&state);
+    state.queue.shuffle(&state)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -92,9 +87,7 @@ pub async fn remove_queue_item(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<OkResponse>> {
-    let repo = MediaQueueRepository::new(state.db.clone());
-    repo.remove(&id.to_string())?;
-    broadcast_queue_updated(&state);
+    state.queue.remove(&state, &id.to_string())?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -104,15 +97,6 @@ pub async fn remove_queue_item(
     responses((status = 200, body = OkResponse))
 )]
 pub async fn clear_queue(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    let repo = MediaQueueRepository::new(state.db.clone());
-    repo.clear()?;
-    broadcast_queue_updated(&state);
+    state.queue.clear(&state)?;
     Ok(Json(OkResponse { ok: true }))
-}
-
-fn broadcast_queue_updated(state: &AppState) {
-    state.broadcast("queue.updated", json!({}));
-    state.broadcast("video:queue", json!({}));
-    state.broadcast("playback.queue.updated", json!({}));
-    state.prefetch.sync(state);
 }

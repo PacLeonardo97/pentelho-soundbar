@@ -148,13 +148,13 @@ async fn bug1_music_queue_automatically_starts_via_playback_worker() {
 }
 
 /// Regression for Bug 2:
-/// `GET /api/videos/history?page=1&limit=20` must read `video_json` and `requested_by`
-/// from `video_history` (migration 005) without returning a 500 database error.
+/// `GET /api/videos/history?page=1&limit=20` must read video metadata and `requested_by`
+/// from the unified `history` table without returning a 500 database error.
 #[tokio::test]
 async fn bug2_video_history_endpoint_returns_paginated_video_json_records() {
     let (state, _dir) = test_state();
-    let hist_id_1 = Uuid::new_v4().to_string();
-    let hist_id_2 = Uuid::new_v4().to_string();
+    let hist_id_1 = Uuid::now_v7().to_string();
+    let hist_id_2 = Uuid::now_v7().to_string();
 
     let video_payload_1 = json!({
         "id": "BZmHecQXjcY",
@@ -164,7 +164,7 @@ async fn bug2_video_history_endpoint_returns_paginated_video_json_records() {
         "duration": 185.0
     });
     let video_payload_2 = json!({
-        "id": Uuid::new_v4().to_string(),
+        "id": Uuid::now_v7().to_string(),
         "provider": "local",
         "title": "Local Demo",
         "duration": 42.0
@@ -174,18 +174,18 @@ async fn bug2_video_history_endpoint_returns_paginated_video_json_records() {
         .db
         .with_conn(|conn| {
             conn.execute(
-                "INSERT INTO video_history(id, video_json, played_at, status, requested_by, error) \
-                 VALUES (?1, ?2, '2026-12-01 10:00:00', 'completed', 'admin', NULL)",
-                params![hist_id_1, video_payload_1.to_string()],
+                "INSERT INTO history(id, category, action, status, title, requested_by, source, provider, error_message, metadata_json, created_at, updated_at) \
+                 VALUES (?1, 'video', 'video.play', 'completed', 'YouTube Demo', 'admin', 'web', 'youtube', NULL, ?2, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')",
+                params![hist_id_1, json!({ "video": video_payload_1 }).to_string()],
             )?;
             conn.execute(
-                "INSERT INTO video_history(id, video_json, played_at, status, requested_by, error) \
-                 VALUES (?1, ?2, '2026-12-01 11:00:00', 'error', 'web', 'stream interrupted')",
-                params![hist_id_2, video_payload_2.to_string()],
+                "INSERT INTO history(id, category, action, status, title, requested_by, source, provider, error_message, metadata_json, created_at, updated_at) \
+                 VALUES (?1, 'video', 'video.play', 'error', 'Local Demo', 'web', 'web', 'local', 'stream interrupted', ?2, '2026-12-01T11:00:00.000Z', '2026-12-01T11:00:00.000Z')",
+                params![hist_id_2, json!({ "video": video_payload_2 }).to_string()],
             )?;
             Ok(())
         })
-        .expect("insert video_history rows");
+        .expect("insert unified video history rows");
 
     let app = build_router(state);
     let cookie = login(&app).await;
@@ -419,11 +419,11 @@ async fn bug5_soundboard_play_automatically_consumes_queue_and_broadcasts_starte
         .db
         .with_conn(|conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM playback_history WHERE sound_id = ?1",
-                params![sound.id],
+                "SELECT COUNT(*) FROM history WHERE category = 'sound' AND resource_id = ?1",
+                params![sound.id.to_string()],
                 |row| row.get(0),
             )
         })
-        .expect("query playback_history");
+        .expect("query unified history");
     assert_eq!(history_count, 1, "soundboard playback must record history");
 }

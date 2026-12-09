@@ -48,7 +48,7 @@ pub struct MusicPlaylistDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MusicHistoryRow {
-    pub id: i64,
+    pub id: String,
     pub track_id: i64,
     pub title: String,
     pub artist: Option<String>,
@@ -243,29 +243,41 @@ impl MusicRepository {
     }
 
     pub fn history(&self) -> AppResult<Vec<MusicHistoryRow>> {
-        self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT h.id, h.track_id, t.title, t.artist, h.requested_by, h.status, \
-                 h.error_message, h.played_at \
-                 FROM music_history h JOIN music_tracks t ON t.id = h.track_id \
-                 ORDER BY h.played_at DESC, h.id DESC LIMIT 100",
-            )?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok(MusicHistoryRow {
-                        id: row.get(0)?,
-                        track_id: row.get(1)?,
-                        title: row.get(2)?,
-                        artist: row.get(3)?,
-                        requested_by: row.get(4)?,
-                        status: row.get(5)?,
-                        error_message: row.get(6)?,
-                        played_at: row.get(7)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
+        let history_repo =
+            crate::infrastructure::repositories::history::HistoryRepository::new(self.db.clone());
+        let page = history_repo.paginate(
+            crate::shared::pagination::Pagination {
+                page: 1,
+                limit: 100,
+                offset: 0,
+            },
+            &crate::domain::history::HistoryFilter {
+                category: Some(crate::domain::history::HistoryCategory::Music),
+                ..Default::default()
+            },
+        )?;
+        Ok(page
+            .data
+            .into_iter()
+            .map(|entry| {
+                let track_id = entry
+                    .metadata
+                    .get("track_id")
+                    .and_then(serde_json::Value::as_i64)
+                    .or_else(|| entry.resource_id.as_deref().and_then(|s| s.parse().ok()))
+                    .unwrap_or(0);
+                MusicHistoryRow {
+                    id: entry.id,
+                    track_id,
+                    title: entry.title,
+                    artist: entry.artist,
+                    requested_by: entry.requested_by,
+                    status: entry.status,
+                    error_message: entry.error_message,
+                    played_at: entry.created_at,
+                }
+            })
+            .collect())
     }
 }
 

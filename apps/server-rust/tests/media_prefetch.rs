@@ -74,6 +74,8 @@ async fn prefetches_only_first_queued_item_while_active_and_resyncs_on_reorder()
                 &MediaQueueRecord {
                     id: qid.clone(),
                     kind: "video".to_owned(),
+                    resource_id: Some(video.id.clone()),
+                    provider: Some(video.provider.clone()),
                     payload: json!(video),
                     request: MediaQueueRequestContext {
                         requested_by: "web".to_owned(),
@@ -81,6 +83,8 @@ async fn prefetches_only_first_queued_item_while_active_and_resyncs_on_reorder()
                         source: "web".to_owned(),
                         command_name: None,
                         command_id: None,
+                        channel_id: None,
+                        correlation_id: None,
                     },
                 },
                 false,

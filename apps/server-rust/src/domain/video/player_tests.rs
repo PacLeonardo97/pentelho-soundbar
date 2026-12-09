@@ -488,11 +488,7 @@ async fn seek_end_and_natural_eof_complete_history_and_release_pipeline() {
 fn assert_history(state: &AppState, id: &str, status: &str) {
     let actual: String = state
         .db
-        .with_conn(|c| {
-            c.query_row("SELECT status FROM video_history WHERE id=?1", [id], |r| {
-                r.get(0)
-            })
-        })
+        .with_conn(|c| c.query_row("SELECT status FROM history WHERE id=?1", [id], |r| r.get(0)))
         .expect("history");
     assert_eq!(actual, status);
 }

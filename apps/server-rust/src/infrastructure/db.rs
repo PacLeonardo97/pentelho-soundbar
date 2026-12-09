@@ -1,19 +1,16 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
 
-use crate::shared::error::AppResult;
+use crate::shared::error::{AppError, AppResult};
 
+pub const BASELINE_ID: &str = "v2-unified-baseline";
 const MIGRATION_001: &str = include_str!("../../migrations/001_initial.sql");
-const MIGRATION_002: &str = include_str!("../../migrations/002_music.sql");
-const MIGRATION_003: &str = include_str!("../../migrations/003_music_history_requests.sql");
-const MIGRATION_004: &str = include_str!("../../migrations/004_video_library.sql");
-const MIGRATION_005: &str = include_str!("../../migrations/005_video_collections.sql");
-const MIGRATION_006: &str = include_str!("../../migrations/006_history.sql");
-const MIGRATION_007: &str = include_str!("../../migrations/007_torrent_sources.sql");
-const MIGRATION_008: &str = include_str!("../../migrations/008_unified_queue.sql");
-const MIGRATION_009: &str = include_str!("../../migrations/009_dht_nodes.sql");
+
+/// Future incremental migrations after the consolidated v2 baseline.
+const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[];
 
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -36,74 +33,77 @@ impl Database {
 
     fn initialize(mut conn: Connection) -> AppResult<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
 
-        conn.execute_batch(MIGRATION_001)?;
-        conn.execute("INSERT OR IGNORE INTO migrations(version) VALUES (1)", [])?;
+        // Detect an incompatible legacy database (old `migrations` table without `schema_migrations`).
+        let has_legacy_migrations: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'migrations'",
+            [],
+            |row| row.get(0),
+        )?;
+        let has_schema_migrations: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_legacy_migrations > 0 && has_schema_migrations == 0 {
+            return Err(AppError::internal(
+                "Banco de dados legado detectado (schema v1). Remova o arquivo SQLite antigo para inicializar a nova baseline v2-unified-baseline.",
+            ));
+        }
 
-        let migrations: &[(i64, &str)] = &[
-            (2, MIGRATION_002),
-            (3, MIGRATION_003),
-            (4, MIGRATION_004),
-            (5, MIGRATION_005),
-            (6, MIGRATION_006),
-            (7, MIGRATION_007),
-            (8, MIGRATION_008),
-            (9, MIGRATION_009),
-            (
-                10,
-                include_str!("../../migrations/010_hardware_capabilities.sql"),
-            ),
-            (11, include_str!("../../migrations/011_voice_triggers.sql")),
-            (
-                12,
-                include_str!("../../migrations/012_voice_triggers_seed.sql"),
-            ),
-            (
-                13,
-                include_str!("../../migrations/013_voice_trigger_unified_history.sql"),
-            ),
-            (
-                14,
-                include_str!("../../migrations/014_voice_unrecognized_response.sql"),
-            ),
-            (
-                15,
-                include_str!("../../migrations/015_voice_trigger_confirmation_templates.sql"),
-            ),
-            (
-                16,
-                include_str!("../../migrations/016_voice_whisper_multilingual.sql"),
-            ),
-        ];
+        let baseline_checksum = sql_checksum(MIGRATION_001);
+        if has_schema_migrations == 0 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(MIGRATION_001)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, baseline_id, checksum) VALUES (1, ?1, ?2)",
+                params![BASELINE_ID, baseline_checksum],
+            )?;
+            tx.commit()?;
+        } else {
+            let existing_baseline: String = conn.query_row(
+                "SELECT baseline_id FROM schema_migrations WHERE version = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            if existing_baseline != BASELINE_ID {
+                return Err(AppError::internal(format!(
+                    "Baseline incompatível no banco de dados: esperado '{BASELINE_ID}', encontrado '{existing_baseline}'"
+                )));
+            }
+        }
 
-        for &(version, sql) in migrations {
+        for &(version, sql) in INCREMENTAL_MIGRATIONS {
             let applied: Option<i64> = conn
                 .query_row(
-                    "SELECT version FROM migrations WHERE version = ?1",
+                    "SELECT version FROM schema_migrations WHERE version = ?1",
                     [version],
                     |row| row.get(0),
                 )
                 .ok();
             if applied.is_none() {
+                let checksum = sql_checksum(sql);
                 let tx = conn.transaction()?;
                 tx.execute_batch(sql)?;
-                tx.execute("INSERT INTO migrations(version) VALUES (?1)", [version])?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, baseline_id, checksum) VALUES (?1, ?2, ?3)",
+                    params![version, BASELINE_ID, checksum],
+                )?;
                 tx.commit()?;
             }
         }
 
+        // Single startup recovery query on the unified history table.
         conn.execute(
-            "UPDATE music_history SET status='interrupted', error_message='Reprodução interrompida pela reinicialização' WHERE status='playing'",
-            [],
-        )?;
-        conn.execute(
-            "UPDATE playback_history SET status='interrupted', error_message='Reprodução interrompida pela reinicialização' WHERE status='playing'",
-            [],
-        )?;
-        conn.execute(
-            "UPDATE video_history SET status='stopped', error='Reprodução interrompida pela reinicialização' WHERE status='playing'",
+            "UPDATE history \
+             SET status = 'interrupted', \
+                 error_message = 'Reprodução interrompida pela reinicialização', \
+                 completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE status = 'playing'",
             [],
         )?;
 
@@ -134,35 +134,115 @@ impl Database {
     }
 }
 
+fn sql_checksum(sql: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(sql.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn runs_all_16_migrations_idempotently() {
+    fn initializes_v2_baseline_idempotently_with_no_legacy_tables_or_triggers() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("soundbot.sqlite");
 
         let db1 = Database::open(&db_path).expect("first open");
         assert!(db1.is_ready());
-        let count: i64 = db1
-            .with_conn(|c| c.query_row("SELECT COUNT(*) FROM migrations", [], |r| r.get(0)))
-            .expect("migrations count");
-        assert_eq!(count, 16);
+
+        db1.with_conn(|c| {
+            let (count, baseline): (i64, String) = c.query_row(
+                "SELECT COUNT(*), MIN(baseline_id) FROM schema_migrations",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(count, 1);
+            assert_eq!(baseline, BASELINE_ID);
+
+            // Verify all 17 definitive tables exist.
+            let expected_tables = [
+                "schema_migrations",
+                "settings",
+                "users",
+                "sounds",
+                "music_tracks",
+                "videos",
+                "torrent_sources",
+                "music_playlists",
+                "music_playlist_tracks",
+                "music_favorites",
+                "commands",
+                "event_triggers",
+                "voice_triggers",
+                "voice_settings",
+                "media_queue",
+                "history",
+                "dht_nodes",
+                "hardware_capabilities",
+            ];
+            for table in expected_tables {
+                let exists: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(exists, 1, "expected definitive table '{table}' to exist");
+            }
+
+            // Verify legacy tables are completely absent.
+            for legacy in [
+                "migrations",
+                "playback_history",
+                "music_history",
+                "video_history",
+                "voice_trigger_history",
+                "history_entries",
+                "video_queue",
+            ] {
+                let exists: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [legacy],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(exists, 0, "legacy table '{legacy}' must not exist");
+            }
+
+            // Verify zero SQL triggers exist.
+            let trigger_count: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(trigger_count, 0, "no SQL sync triggers may exist");
+
+            // Verify PRAGMA foreign_keys = ON and integrity_check = ok.
+            let fk: i64 = c.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
+            assert_eq!(fk, 1);
+            let integrity: String = c.pragma_query_value(None, "integrity_check", |r| r.get(0))?;
+            assert_eq!(integrity, "ok");
+
+            // Verify EXPLAIN QUERY PLAN uses indexes on history & media_queue.
+            let mut stmt = c.prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM history WHERE category = 'music' ORDER BY created_at DESC, id DESC LIMIT 20",
+            )?;
+            let plans: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(3))?
+                .collect::<Result<_, _>>()?;
+            assert!(
+                plans.iter().any(|p| p.contains("idx_history_category_created")),
+                "expected history category query to use idx_history_category_created, got {plans:?}"
+            );
+
+            Ok(())
+        })
+        .expect("baseline verification");
+
         drop(db1);
 
-        // Re-opening existing DB must be completely idempotent and preserve data.
+        // Re-opening existing DB must be completely idempotent.
         let db2 = Database::open(&db_path).expect("second open");
         assert!(db2.is_ready());
-        let dht_table_exists: i64 = db2
-            .with_conn(|c| {
-                c.query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dht_nodes'",
-                    [],
-                    |r| r.get(0),
-                )
-            })
-            .expect("dht_nodes check");
-        assert_eq!(dht_table_exists, 1);
     }
 }

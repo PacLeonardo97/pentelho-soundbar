@@ -82,7 +82,7 @@ impl VideoRepository {
             let limit_i64 = i64::try_from(pagination.limit).unwrap_or(i64::MAX);
             let offset_i64 = i64::try_from(pagination.offset).unwrap_or(i64::MAX);
             let mut stmt = conn.prepare(
-                "SELECT id, title, description, stored_filename, mime_type, duration, width, \
+                "SELECT id, title, description, stored_filename, mime_type, duration_ms, width, \
                  height, fps, size_bytes, created_at \
                  FROM videos \
                  WHERE (?1 IS NULL OR title LIKE ?1 OR description LIKE ?1) \
@@ -101,7 +101,7 @@ impl VideoRepository {
     pub fn get(&self, id: &str) -> AppResult<Option<StoredVideo>> {
         self.db.with_conn(|conn| {
             conn.query_row(
-                "SELECT id, title, description, stored_filename, mime_type, duration, width, \
+                "SELECT id, title, description, stored_filename, mime_type, duration_ms, width, \
                  height, fps, size_bytes, created_at \
                  FROM videos WHERE id = ?1",
                 params![id],
@@ -112,9 +112,15 @@ impl VideoRepository {
     }
 
     pub fn insert(&self, video: &NewVideo) -> AppResult<VideoItem> {
+        #[allow(clippy::cast_possible_truncation)]
+        let duration_ms = if video.duration.is_finite() && video.duration > 0.0 {
+            (video.duration * 1000.0).round() as i64
+        } else {
+            0
+        };
         self.db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO videos(id, title, description, stored_filename, mime_type, duration, \
+                "INSERT INTO videos(id, title, description, stored_filename, mime_type, duration_ms, \
                  width, height, fps, size_bytes) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
@@ -123,7 +129,7 @@ impl VideoRepository {
                     video.description,
                     video.stored_filename,
                     video.mime_type,
-                    video.duration,
+                    duration_ms,
                     video.width,
                     video.height,
                     video.fps,
@@ -171,31 +177,34 @@ impl VideoRepository {
         &self,
         pagination: Pagination,
     ) -> AppResult<PaginatedResponse<VideoHistoryItem>> {
-        self.db.with_conn(|conn| {
-            let total: i64 =
-                conn.query_row("SELECT COUNT(*) FROM video_history", [], |row| row.get(0))?;
-            let limit_i64 = i64::try_from(pagination.limit).unwrap_or(i64::MAX);
-            let offset_i64 = i64::try_from(pagination.offset).unwrap_or(i64::MAX);
-            let mut stmt = conn.prepare(
-                "SELECT id, video_json, played_at, status, requested_by, error \
-                 FROM video_history ORDER BY played_at DESC, id DESC LIMIT ?1 OFFSET ?2",
-            )?;
-            let rows = stmt
-                .query_map(params![limit_i64, offset_i64], |row| {
-                    let video_json: String = row.get(1)?;
-                    let video =
-                        serde_json::from_str(&video_json).unwrap_or_else(|_| serde_json::json!({}));
-                    Ok(VideoHistoryItem {
-                        id: row.get(0)?,
-                        video,
-                        played_at: row.get(2)?,
-                        status: row.get(3)?,
-                        requested_by: row.get(4)?,
-                        error: row.get(5)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(pagination.response(rows, u64::try_from(total.max(0)).unwrap_or(0)))
+        let history_repo =
+            crate::infrastructure::repositories::history::HistoryRepository::new(self.db.clone());
+        let page = history_repo.paginate(
+            pagination,
+            &crate::domain::history::HistoryFilter {
+                category: Some(crate::domain::history::HistoryCategory::Video),
+                ..Default::default()
+            },
+        )?;
+        let rows = page
+            .data
+            .into_iter()
+            .map(|entry| VideoHistoryItem {
+                id: entry.id,
+                video: entry
+                    .metadata
+                    .get("video")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({ "title": entry.title })),
+                played_at: entry.created_at,
+                status: entry.status,
+                requested_by: entry.requested_by,
+                error: entry.error_message,
+            })
+            .collect();
+        Ok(PaginatedResponse {
+            data: rows,
+            meta: page.meta,
         })
     }
 }
@@ -204,6 +213,9 @@ fn map_stored_video(row: &Row<'_>) -> rusqlite::Result<StoredVideo> {
     let id: String = row.get(0)?;
     let stored_filename: String = row.get(3)?;
     let thumbnail_url = format!("/api/videos/{id}/thumbnail");
+    let duration_ms: i64 = row.get(5)?;
+    #[allow(clippy::cast_precision_loss)]
+    let duration = duration_ms as f64 / 1000.0;
 
     Ok(StoredVideo {
         item: VideoItem {
@@ -212,7 +224,7 @@ fn map_stored_video(row: &Row<'_>) -> rusqlite::Result<StoredVideo> {
             description: row.get(2)?,
             provider: "local".to_owned(),
             mime_type: row.get(4)?,
-            duration: row.get(5)?,
+            duration,
             width: row.get(6)?,
             height: row.get(7)?,
             fps: row.get(8)?,

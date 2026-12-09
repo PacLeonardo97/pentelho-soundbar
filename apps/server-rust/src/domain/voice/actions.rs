@@ -205,7 +205,7 @@ impl PreparedVoiceAction {
         }
     }
 
-    /// Formats a privacy-safe phrase for `voice_trigger_history` / `history_entries`
+    /// Formats a privacy-safe phrase for the unified `history` table
     /// that surfaces the resolved media title (e.g., actual registered song title)
     /// instead of raw `{query}` placeholders.
     #[must_use]

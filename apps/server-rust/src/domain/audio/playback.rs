@@ -137,7 +137,7 @@ impl PlaybackManager {
         source: String,
     ) -> AppResult<PlaybackItem> {
         let item = PlaybackItem {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             sound_id,
             music_id: None,
             command_id,
@@ -149,6 +149,8 @@ impl PlaybackManager {
         let record = MediaQueueRecord {
             id: item.id.clone(),
             kind: "sound".to_owned(),
+            resource_id: Some(sound_id.to_string()),
+            provider: Some("soundboard".to_owned()),
             payload: json!({ "soundId": sound_id }),
             request: MediaQueueRequestContext {
                 requested_by,
@@ -156,6 +158,8 @@ impl PlaybackManager {
                 source,
                 command_name: None,
                 command_id,
+                channel_id: None,
+                correlation_id: None,
             },
         };
         self.queue_repo()
@@ -172,7 +176,7 @@ impl PlaybackManager {
         source: String,
     ) -> AppResult<PlaybackItem> {
         let item = PlaybackItem {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             sound_id: 0,
             music_id: Some(music_id),
             command_id: None,
@@ -184,6 +188,8 @@ impl PlaybackManager {
         let record = MediaQueueRecord {
             id: item.id.clone(),
             kind: "music".to_owned(),
+            resource_id: Some(music_id.to_string()),
+            provider: None,
             payload: json!({ "musicId": music_id }),
             request: MediaQueueRequestContext {
                 requested_by,
@@ -191,6 +197,8 @@ impl PlaybackManager {
                 source,
                 command_name: None,
                 command_id: None,
+                channel_id: None,
+                correlation_id: None,
             },
         };
         self.queue_repo()
@@ -784,53 +792,97 @@ fn record_audio_history(
     status: &str,
     error: Option<&str>,
 ) {
+    let history_repo =
+        crate::infrastructure::repositories::history::HistoryRepository::new(state.db.clone());
+    let parsed_status = status
+        .parse::<crate::domain::history::HistoryStatus>()
+        .unwrap_or(crate::domain::history::HistoryStatus::Completed);
+    let source = crate::domain::history::HistorySource::from_str_lossy(&audio.item.source);
+    let channel_id = state.teamspeak.status().channel_id;
+
     if audio.is_music {
         if let Some(track_id) = audio.item.music_id {
-            let source = match audio.item.source.as_str() {
-                "teamspeak" | "web" | "api" | "event" => audio.item.source.as_str(),
-                _ => "web",
+            let track = MusicRepository::new(state.db.clone())
+                .get_track(track_id)
+                .ok()
+                .flatten();
+            let title = track
+                .as_ref()
+                .map(|t| t.title.clone())
+                .or_else(|| audio.item.title.clone())
+                .unwrap_or_else(|| "Música removida".to_owned());
+            let entry = crate::domain::history::NewHistoryEntry {
+                category: crate::domain::history::HistoryCategory::Music,
+                action: "music.play".to_owned(),
+                status: parsed_status,
+                title,
+                resource_id: Some(track_id.to_string()),
+                queue_item_id: Some(audio.item.id.clone()),
+                correlation_id: None,
+                requested_by: audio.item.requested_by.clone(),
+                requested_name: audio.item.requested_name.clone(),
+                source,
+                channel_id,
+                provider: track.as_ref().map(|t| t.provider.clone()),
+                error_message: error.map(str::to_owned),
+                metadata: crate::domain::history::HistoryMetadata::Music {
+                    track_id: Some(track_id),
+                    artist: track.as_ref().and_then(|t| t.artist.clone()),
+                    album: track.as_ref().and_then(|t| t.album.clone()),
+                    duration_ms: track.as_ref().and_then(|t| t.duration_ms),
+                    source_url: track.as_ref().map(|t| t.url.clone()),
+                    command_name: None,
+                },
             };
-            if let Err(err) = state.db.with_conn(|conn| {
-                conn.execute(
-                    "INSERT INTO music_history(track_id, requested_by, requested_name, source, status, error_message) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        track_id,
-                        audio.item.requested_by,
-                        audio.item.requested_name,
-                        source,
-                        status,
-                        error
-                    ],
-                )?;
-                Ok(())
-            }) {
+            if let Err(err) = history_repo.record(&entry) {
                 tracing::warn!(error = %err, "failed to record music playback history");
             }
         }
     } else if audio.item.sound_id > 0 {
-        let source = match audio.item.source.as_str() {
-            "teamspeak" | "web" | "api" | "event" => audio.item.source.as_str(),
-            _ => "web",
+        let sound_repo = SoundboardRepository::new(state.db.clone());
+        let sound = sound_repo.get_sound(audio.item.sound_id).ok().flatten();
+        let command_name = audio.item.command_id.and_then(|cid| {
+            state
+                .db
+                .with_conn(|c| {
+                    c.query_row(
+                        "SELECT trigger FROM commands WHERE id = ?1",
+                        params![cid],
+                        |r| r.get::<_, String>(0),
+                    )
+                })
+                .ok()
+        });
+        let sound_name = sound
+            .as_ref()
+            .map(|s| s.name.clone())
+            .or_else(|| audio.item.title.clone());
+        let title = sound_name
+            .clone()
+            .unwrap_or_else(|| "Som removido".to_owned());
+        let entry = crate::domain::history::NewHistoryEntry {
+            category: crate::domain::history::HistoryCategory::Sound,
+            action: "sound.play".to_owned(),
+            status: parsed_status,
+            title,
+            resource_id: Some(audio.item.sound_id.to_string()),
+            queue_item_id: Some(audio.item.id.clone()),
+            correlation_id: None,
+            requested_by: audio.item.requested_by.clone(),
+            requested_name: audio.item.requested_name.clone(),
+            source,
+            channel_id,
+            provider: Some("soundboard".to_owned()),
+            error_message: error.map(str::to_owned),
+            metadata: crate::domain::history::HistoryMetadata::Sound {
+                sound_id: Some(audio.item.sound_id),
+                sound_name,
+                command_id: audio.item.command_id,
+                command_name,
+                duration_ms: sound.as_ref().and_then(|s| s.duration_ms),
+            },
         };
-        let channel_id = state.teamspeak.status().channel_id;
-        if let Err(err) = state.db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO playback_history(sound_id, command_id, requested_by, requested_name, source, channel_id, status, error_message) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    audio.item.sound_id,
-                    audio.item.command_id,
-                    audio.item.requested_by,
-                    audio.item.requested_name,
-                    source,
-                    channel_id,
-                    status,
-                    error,
-                ],
-            )?;
-            Ok(())
-        }) {
+        if let Err(err) = history_repo.record(&entry) {
             tracing::warn!(error = %err, "failed to record sound playback history");
         }
     }

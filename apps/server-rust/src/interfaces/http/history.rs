@@ -6,26 +6,13 @@ use axum::{Json, Router};
 use serde_json::Value;
 
 use crate::app::AppState;
+use crate::domain::history::{HistoryCategory, HistoryEntry, HistoryFilter, HistoryStatus};
 use crate::infrastructure::repositories::history::HistoryRepository;
-use crate::shared::error::{AppError, AppResult};
+use crate::shared::error::AppResult;
 use crate::shared::pagination::{PaginatedResponse, Pagination};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/history", get(list_history))
-}
-
-fn validate_kind(kind: &str) -> AppResult<()> {
-    let mut bytes = kind.bytes();
-    let Some(first) = bytes.next() else {
-        return Err(AppError::bad_request("Filtro kind inválido"));
-    };
-    if !first.is_ascii_lowercase()
-        || kind.len() > 50
-        || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-    {
-        return Err(AppError::bad_request("Filtro kind inválido"));
-    }
-    Ok(())
 }
 
 #[utoipa::path(
@@ -34,7 +21,15 @@ fn validate_kind(kind: &str) -> AppResult<()> {
     params(
         ("page" = Option<u64>, Query, description = "Page number"),
         ("limit" = Option<u64>, Query, description = "Items per page (1-100)"),
-        ("kind" = Option<String>, Query, description = "Optional history category filter")
+        ("category" = Option<String>, Query, description = "Optional history category filter (sound, music, video, voice, tts, bot)"),
+        ("kind" = Option<String>, Query, description = "Alias for category"),
+        ("action" = Option<String>, Query, description = "Optional action filter (e.g. music.play)"),
+        ("provider" = Option<String>, Query, description = "Optional provider filter"),
+        ("status" = Option<String>, Query, description = "Optional status filter"),
+        ("requestedBy" = Option<String>, Query, description = "Optional requester filter"),
+        ("correlationId" = Option<String>, Query, description = "Optional correlation UUID filter"),
+        ("from" = Option<String>, Query, description = "Optional ISO-8601 UTC lower bound"),
+        ("to" = Option<String>, Query, description = "Optional ISO-8601 UTC upper bound")
     ),
     responses((status = 200, body = PaginatedResponse<Value>))
 )]
@@ -42,12 +37,41 @@ fn validate_kind(kind: &str) -> AppResult<()> {
 pub async fn list_history(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
-) -> AppResult<Json<PaginatedResponse<Value>>> {
-    let kind = query.get("kind").map(String::as_str);
-    if let Some(k) = kind {
-        validate_kind(k)?;
-    }
+) -> AppResult<Json<PaginatedResponse<HistoryEntry>>> {
+    let raw_category = query.get("category").or_else(|| query.get("kind"));
+    let category = match raw_category.map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() => Some(raw.parse::<HistoryCategory>()?),
+        _ => None,
+    };
+    let status = match query.get("status").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() => Some(raw.parse::<HistoryStatus>()?),
+        _ => None,
+    };
+
+    let filter = HistoryFilter {
+        category,
+        action: query
+            .get("action")
+            .cloned()
+            .filter(|s| !s.trim().is_empty()),
+        provider: query
+            .get("provider")
+            .cloned()
+            .filter(|s| !s.trim().is_empty()),
+        status,
+        requested_by: query
+            .get("requestedBy")
+            .cloned()
+            .filter(|s| !s.trim().is_empty()),
+        correlation_id: query
+            .get("correlationId")
+            .cloned()
+            .filter(|s| !s.trim().is_empty()),
+        from: query.get("from").cloned().filter(|s| !s.trim().is_empty()),
+        to: query.get("to").cloned().filter(|s| !s.trim().is_empty()),
+    };
+
     let pagination = Pagination::from_query(&query)?;
     let repo = HistoryRepository::new(state.db.clone());
-    Ok(Json(repo.paginate(pagination, kind)?))
+    Ok(Json(repo.paginate(pagination, &filter)?))
 }

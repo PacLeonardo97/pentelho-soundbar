@@ -694,7 +694,7 @@ impl TorrentEngine {
             None => (-1, String::new(), 0, stored.title.clone()),
         };
 
-        let id = Uuid::new_v4().to_string();
+        let id = Uuid::now_v7().to_string();
         let title = title_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -704,7 +704,7 @@ impl TorrentEngine {
 
         self.db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO torrent_sources(id, info_hash, file_index, magnet, file_path, file_size, title, description) \
+                "INSERT INTO torrent_sources(id, info_hash, file_index, magnet, file_path, size_bytes, title, description) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id,
@@ -727,7 +727,7 @@ impl TorrentEngine {
     pub fn get_source(&self, id: &str) -> AppResult<Option<TorrentSourceRecord>> {
         self.db.with_conn(|conn| {
             conn.query_row(
-                "SELECT id, info_hash, file_index, magnet, file_path, file_size, title, description, created_at \
+                "SELECT id, info_hash, file_index, magnet, file_path, size_bytes, title, description, created_at \
                  FROM torrent_sources WHERE id = ?1",
                 params![id],
                 |row| {

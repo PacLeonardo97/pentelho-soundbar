@@ -133,23 +133,55 @@ async fn handle_chat_message(
             }
         }
         "stop" => {
-            state.playback.stop();
-            state.broadcast("playback.stopped", json!({}));
+            let vs = state.voice.repo().get_settings().unwrap_or_default();
+            let _ = crate::domain::voice::actions::ActionDispatcher::dispatch(
+                state,
+                "playback.stop",
+                &crate::infrastructure::repositories::voice_triggers::VoiceActionParameters::default(),
+                &vs,
+                sender_uid,
+                Some(invoker_name.to_owned()),
+            )
+            .await;
             Some("Reprodução interrompida.".to_owned())
         }
         "pause" => {
-            let is_paused = state.playback.pause();
-            state.broadcast("playback.paused", json!({ "paused": is_paused }));
+            let vs = state.voice.repo().get_settings().unwrap_or_default();
+            let _ = crate::domain::voice::actions::ActionDispatcher::dispatch(
+                state,
+                "music.pause",
+                &crate::infrastructure::repositories::voice_triggers::VoiceActionParameters::default(),
+                &vs,
+                sender_uid,
+                Some(invoker_name.to_owned()),
+            )
+            .await;
             Some("Reprodução pausada.".to_owned())
         }
         "resume" => {
-            let is_paused = state.playback.resume();
-            state.broadcast("playback.resumed", json!({ "paused": is_paused }));
+            let vs = state.voice.repo().get_settings().unwrap_or_default();
+            let _ = crate::domain::voice::actions::ActionDispatcher::dispatch(
+                state,
+                "music.resume",
+                &crate::infrastructure::repositories::voice_triggers::VoiceActionParameters::default(),
+                &vs,
+                sender_uid,
+                Some(invoker_name.to_owned()),
+            )
+            .await;
             Some("Reprodução retomada.".to_owned())
         }
         "skip" => {
-            state.playback.skip();
-            state.broadcast("playback.skipped", json!({}));
+            let vs = state.voice.repo().get_settings().unwrap_or_default();
+            let _ = crate::domain::voice::actions::ActionDispatcher::dispatch(
+                state,
+                "music.skip",
+                &crate::infrastructure::repositories::voice_triggers::VoiceActionParameters::default(),
+                &vs,
+                sender_uid,
+                Some(invoker_name.to_owned()),
+            )
+            .await;
             Some("Áudio pulado.".to_owned())
         }
         "previous" => {
