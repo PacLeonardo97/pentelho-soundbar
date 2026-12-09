@@ -79,6 +79,36 @@ jobs:
           network_id: ${{ secrets.ZEROTIER_NETWORK_ID }}
           auth_token: ${{ secrets.ZEROTIER_CENTRAL_TOKEN }}
 
+      - name: Wait for Raspberry Pi SSH connectivity
+        shell: bash
+        env:
+          PI_HOST: ${{ secrets.PI_HOST }}
+        run: |
+          delays=(0 5 10 15)
+          max_attempts=${#delays[@]}
+
+          for i in "${!delays[@]}"; do
+            attempt=$((i + 1))
+            delay=${delays[$i]}
+
+            if [ "$delay" -gt 0 ]; then
+              echo "Waiting ${delay}s before retry..."
+              sleep "$delay"
+            fi
+
+            echo "SSH connectivity attempt ${attempt}/${max_attempts}"
+
+            if timeout 5s bash -c 'echo > /dev/tcp/"$PI_HOST"/22' 2>/dev/null; then
+              echo "SSH port is reachable."
+              exit 0
+            fi
+
+            echo "::warning::SSH connectivity attempt ${attempt}/${max_attempts} failed."
+          done
+
+          echo "::error::Raspberry Pi is unreachable after ${max_attempts} attempts."
+          exit 1
+
       - name: Deploy services on Raspberry Pi
         uses: appleboy/ssh-action@v1.0.3
         env:
