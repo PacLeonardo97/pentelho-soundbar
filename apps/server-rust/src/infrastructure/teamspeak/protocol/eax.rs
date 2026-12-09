@@ -1,5 +1,5 @@
 use aes::Aes128;
-use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use subtle::ConstantTimeEq;
 
 use crate::shared::error::{AppError, AppResult};
@@ -17,7 +17,7 @@ pub struct Eax {
 
 impl Eax {
     pub fn new(key: &[u8; 16]) -> Self {
-        let cipher = Aes128::new(GenericArray::from_slice(key));
+        let cipher = Aes128::new(&Array::from(*key));
         let (k1, k2) = generate_subkeys(&cipher);
         Self { cipher, k1, k2 }
     }
@@ -93,7 +93,7 @@ impl Eax {
                 }
             }
             xor_in_place(&mut state, &block);
-            let mut ga = GenericArray::from(state);
+            let mut ga = Array::from(state);
             self.cipher.encrypt_block(&mut ga);
             state.copy_from_slice(&ga);
         }
@@ -104,7 +104,7 @@ impl Eax {
         let mut counter = *iv;
         let mut out = Vec::with_capacity(data.len());
         for chunk in data.chunks(BLOCK_SIZE) {
-            let mut ks = GenericArray::from(counter);
+            let mut ks = Array::from(counter);
             self.cipher.encrypt_block(&mut ks);
             for (b, k) in chunk.iter().zip(ks.iter()) {
                 out.push(b ^ k);
@@ -116,7 +116,7 @@ impl Eax {
 }
 
 fn generate_subkeys(cipher: &Aes128) -> ([u8; BLOCK_SIZE], [u8; BLOCK_SIZE]) {
-    let mut l = GenericArray::from([0u8; BLOCK_SIZE]);
+    let mut l = Array::from([0u8; BLOCK_SIZE]);
     cipher.encrypt_block(&mut l);
     let mut l_arr = [0u8; BLOCK_SIZE];
     l_arr.copy_from_slice(&l);

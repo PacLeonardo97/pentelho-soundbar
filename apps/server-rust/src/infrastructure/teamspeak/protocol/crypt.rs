@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use base64::Engine;
 use num_bigint::BigUint;
-use rand::RngCore;
+use rand::Rng;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;

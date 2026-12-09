@@ -4,7 +4,7 @@ use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
-use rand::RngCore;
+use rand::Rng;
 use sha1::{Digest as Sha1Digest, Sha1};
 
 use crate::shared::error::{AppError, AppResult};
