@@ -13,14 +13,14 @@ aes = "0.8"
 anyhow = "1.0"
 axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
 axum-extra = { version = "0.10", features = ["cookie"] }
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 curve25519-dalek = "5.1"
 earshot = "0.1"
 hex = "0.4"
 librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
 md-5 = "0.10"
-num-bigint = "0.4"
+num-bigint = "0.5"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 rand = "0.9"
 rusqlite = { version = "0.41", features = ["bundled", "chrono"] }
