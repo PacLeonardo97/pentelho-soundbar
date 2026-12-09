@@ -16,6 +16,10 @@ use crate::domain::voice::models::{
 };
 use crate::domain::voice::ports::VoiceProvider;
 use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
+use crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak;
+use crate::domain::voice::templates::{
+    ActionTemplateSpec, all_action_template_specs, example_context_for_action, render_safe_template,
+};
 use crate::infrastructure::repositories::voice_triggers::{
     VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
 };
@@ -42,6 +46,23 @@ pub struct InstallVoiceModelRequest {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTtsTemplateRequest {
+    pub action: String,
+    pub template: String,
+    #[serde(default)]
+    pub speak: bool,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTtsTemplateResponse {
+    pub rendered_text: String,
+    pub spoken: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum UpdateVoiceTriggerBody {
     Full(Box<VoiceTriggerInput>),
@@ -56,6 +77,11 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/voice-triggers/status", get(get_voice_status))
         .route("/api/voice-triggers/providers", get(get_voice_providers))
+        .route("/api/voice-triggers/templates", get(list_action_templates))
+        .route(
+            "/api/voice-triggers/tts/preview",
+            post(preview_tts_template),
+        )
         .route("/api/voice-triggers/models", get(list_models))
         .route("/api/voice-triggers/models/install", post(install_model))
         .route(
@@ -136,6 +162,92 @@ pub async fn get_voice_status(
 )]
 pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<VoiceProvider>> {
     Json(state.voice.providers())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/templates",
+    responses((status = 200, body = Vec<ActionTemplateSpec>))
+)]
+pub async fn list_action_templates() -> Json<Vec<ActionTemplateSpec>> {
+    Json(all_action_template_specs())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/tts/preview",
+    request_body = PreviewTtsTemplateRequest,
+    responses(
+        (status = 200, body = PreviewTtsTemplateResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn preview_tts_template(
+    State(state): State<AppState>,
+    Json(body): Json<PreviewTtsTemplateRequest>,
+) -> AppResult<Json<PreviewTtsTemplateResponse>> {
+    if !ActionRegistry::is_supported(&body.action) {
+        return Err(AppError::bad_request(format!(
+            "Ação '{}' não suportada",
+            body.action
+        )));
+    }
+    if body.template.len() > 500 {
+        return Err(AppError::bad_request("Template TTS excede 500 caracteres"));
+    }
+
+    let ctx = example_context_for_action(&body.action);
+    let rendered_text = render_safe_template(&body.template, &body.action, &ctx);
+    if rendered_text.is_empty() {
+        return Ok(Json(PreviewTtsTemplateResponse {
+            rendered_text,
+            spoken: false,
+            message: "Template vazio: nenhuma confirmação falada será emitida.".to_owned(),
+        }));
+    }
+
+    if !body.speak {
+        return Ok(Json(PreviewTtsTemplateResponse {
+            rendered_text,
+            spoken: false,
+            message: "Prévia renderizada sem executar a ação.".to_owned(),
+        }));
+    }
+
+    let settings = state.voice.repo().get_settings()?;
+    let voice_svc = state.voice.clone();
+    let text_for_tts = rendered_text.clone();
+    let settings_for_tts = settings.clone();
+    let synth = tokio::task::spawn_blocking(move || {
+        voice_svc.synthesize_tts_with_fallback(&text_for_tts, &settings_for_tts)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha ao sintetizar TTS: {err}")))??;
+
+    let wav_path = synth.wav_path;
+    if state.teamspeak.status().connected {
+        let play_res = play_tts_wav_to_teamspeak(&state, &wav_path, settings.tts_volume).await;
+        let _ = std::fs::remove_file(&wav_path);
+        play_res?;
+        return Ok(Json(PreviewTtsTemplateResponse {
+            rendered_text,
+            spoken: true,
+            message: format!(
+                "Resposta TTS reproduzida no TeamSpeak sem executar a ação ({} ms).",
+                synth.latency_ms
+            ),
+        }));
+    }
+    let _ = std::fs::remove_file(&wav_path);
+
+    Ok(Json(PreviewTtsTemplateResponse {
+        rendered_text,
+        spoken: false,
+        message: format!(
+            "Áudio TTS sintetizado localmente ({} ms). Conecte o bot ao TeamSpeak para ouvir no canal.",
+            synth.latency_ms
+        ),
+    }))
 }
 
 #[utoipa::path(

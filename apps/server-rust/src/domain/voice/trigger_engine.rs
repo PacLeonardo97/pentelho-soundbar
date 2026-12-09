@@ -373,9 +373,9 @@ fn resolve_parameters(
         out.channel_id = Some(render_template(c, vars));
     }
     if let Some(v_str) = vars.get("volume")
-        && let Ok(parsed) = v_str.parse::<u8>()
+        && let Some(parsed) = crate::domain::voice::templates::parse_pt_volume(v_str)
     {
-        out.volume = Some(parsed.min(100));
+        out.volume = Some(parsed);
     }
     out
 }

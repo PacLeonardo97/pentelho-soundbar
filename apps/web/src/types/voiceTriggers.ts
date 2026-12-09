@@ -63,6 +63,20 @@ export type VoiceSettings = {
   unrecognizedResponseTts: string;
 };
 
+export type ActionTemplateSpec = {
+  action: VoiceAction;
+  defaultTemplate: string;
+  variables: string[];
+  examplePreview: string;
+  exampleContext: Record<string, string | number | undefined>;
+};
+
+export type PreviewTtsTemplateResponse = {
+  renderedText: string;
+  spoken: boolean;
+  message: string;
+};
+
 export type VoiceModelDownloadProgress = {
   id: string;
   name: string;

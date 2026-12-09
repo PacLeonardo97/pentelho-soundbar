@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -176,6 +177,30 @@ impl VoiceAudioDecoder for StreamforgeVoiceAudioDecoder {
     }
 }
 
+static BOT_SPEAKING: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` while the bot is actively streaming TTS audio into `TeamSpeak`,
+/// allowing the voice listener to discard echo frames and prevent self-triggering.
+#[must_use]
+pub fn is_bot_speaking() -> bool {
+    BOT_SPEAKING.load(Ordering::Acquire)
+}
+
+struct BotSpeakingGuard;
+
+impl BotSpeakingGuard {
+    fn enter() -> Self {
+        BOT_SPEAKING.store(true, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for BotSpeakingGuard {
+    fn drop(&mut self) {
+        BOT_SPEAKING.store(false, Ordering::Release);
+    }
+}
+
 /// Serializes outbound TTS voice streams so concurrent wake-word prompts never
 /// interleave Opus frames on the bot's single `TeamSpeak` voice stream.
 fn tts_playback_lock() -> &'static tokio::sync::Mutex<()> {
@@ -235,6 +260,7 @@ pub async fn play_tts_wav_to_teamspeak(
     }
 
     let _tts_guard = tts_playback_lock().lock().await;
+    let _speaking_guard = BotSpeakingGuard::enter();
     let pause_guard = PlaybackPauseGuard::pause_if_playing(&state.playback);
     if pause_guard.paused_active_playback() {
         // Let any in-flight 20 ms music/sound frame drain before sending the first TTS frame.

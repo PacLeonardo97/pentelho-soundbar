@@ -1,18 +1,21 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::domain::voice::actions::ActionDispatcher;
+use crate::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
     TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
 };
-use crate::domain::voice::streamforge_adapter::StreamforgeVoiceAudioDecoder;
+use crate::domain::voice::streamforge_adapter::{
+    StreamforgeVoiceAudioDecoder, is_bot_speaking, play_tts_wav_to_teamspeak,
+};
 use crate::domain::voice::trigger_engine::{
     TriggerEngine, TriggerEvaluationContext, TriggerMatch, TriggerRejection,
 };
@@ -106,6 +109,10 @@ impl VoiceTriggerService {
 
         tokio::spawn(async move {
             while let Some(packet) = voice_rx.recv().await {
+                if is_bot_speaking() {
+                    // Discard echo / feedback packets while the bot itself is speaking TTS.
+                    continue;
+                }
                 let Ok(settings) = state.voice.repo().get_settings() else {
                     continue;
                 };
@@ -191,55 +198,30 @@ impl VoiceTriggerService {
                     match outcome {
                         LiveVoiceOutcome::Buffering => {}
                         LiveVoiceOutcome::WakeWordDetected { confidence } => {
-                            tracing::info!(
-                                client_id = packet.client_id,
-                                confidence,
-                                "voice wake word detected; speaking prompt in TeamSpeak"
-                            );
-                            let voice_for_tts = state.voice.clone();
-                            let settings_for_tts = settings.clone();
-                            let synth = tokio::task::spawn_blocking(move || {
-                                voice_for_tts.synthesize_tts_with_fallback(
+                            // If wake word + command arrived in the same utterance, proceed
+                            // directly to the command's own pre-action confirmation instead of
+                            // asking "Como posso ajudar?" first.
+                            if !has_matched_in_batch {
+                                tracing::info!(
+                                    client_id = packet.client_id,
+                                    confidence,
+                                    "voice wake word detected; speaking prompt in TeamSpeak"
+                                );
+                                if let Err(err) = speak_tts_and_clear_vad(
+                                    &state,
+                                    &settings,
                                     WAKE_WORD_PROMPT_TEXT,
-                                    &settings_for_tts,
                                 )
-                            })
-                            .await;
-                            match synth {
-                                Ok(Ok(tts_res)) => {
-                                    let wav_path = tts_res.wav_path;
-                                    if let Err(err) = crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak(
-                                        &state,
-                                        &wav_path,
-                                        settings.tts_volume,
-                                    )
-                                    .await
-                                    {
-                                        tracing::warn!(
-                                            client_id = packet.client_id,
-                                            error = %err,
-                                            "failed to play wake word TTS prompt in TeamSpeak"
-                                        );
-                                    }
-                                    let _ = std::fs::remove_file(&wav_path);
-                                }
-                                Ok(Err(err)) => {
+                                .await
+                                {
                                     tracing::warn!(
                                         client_id = packet.client_id,
                                         error = %err,
-                                        "local TTS unavailable for wake word prompt"
+                                        "wake word TTS prompt failed"
                                     );
                                 }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        error = %err,
-                                        "wake word TTS synthesis task join error"
-                                    );
-                                }
-                            }
-                            // Renew the wake-word window after speaking so the user has the full
-                            // timeout to say their command.
-                            if !has_matched_in_batch {
+                                // Renew the wake-word window after speaking so the user has the
+                                // full timeout to say their command.
                                 state.voice.renew_wake_word_window(
                                     packet.client_id,
                                     settings.wake_word_timeout_seconds,
@@ -249,45 +231,16 @@ impl VoiceTriggerService {
                         LiveVoiceOutcome::SpeakFallback { text } => {
                             tracing::info!(
                                 client_id = packet.client_id,
-                                "voice command unrecognized after wake word; speaking fallback prompt in TeamSpeak"
+                                "voice fallback response; speaking in TeamSpeak"
                             );
-                            let voice_for_tts = state.voice.clone();
-                            let settings_for_tts = settings.clone();
-                            let synth = tokio::task::spawn_blocking(move || {
-                                voice_for_tts.synthesize_tts_with_fallback(&text, &settings_for_tts)
-                            })
-                            .await;
-                            match synth {
-                                Ok(Ok(tts_res)) => {
-                                    let wav_path = tts_res.wav_path;
-                                    if let Err(err) = crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak(
-                                        &state,
-                                        &wav_path,
-                                        settings.tts_volume,
-                                    )
-                                    .await
-                                    {
-                                        tracing::warn!(
-                                            client_id = packet.client_id,
-                                            error = %err,
-                                            "failed to play unrecognized fallback TTS in TeamSpeak"
-                                        );
-                                    }
-                                    let _ = std::fs::remove_file(&wav_path);
-                                }
-                                Ok(Err(err)) => {
-                                    tracing::warn!(
-                                        client_id = packet.client_id,
-                                        error = %err,
-                                        "local TTS unavailable for unrecognized fallback prompt"
-                                    );
-                                }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        error = %err,
-                                        "unrecognized fallback TTS task join error"
-                                    );
-                                }
+                            if let Err(err) =
+                                speak_tts_and_clear_vad(&state, &settings, &text).await
+                            {
+                                tracing::warn!(
+                                    client_id = packet.client_id,
+                                    error = %err,
+                                    "fallback TTS prompt failed"
+                                );
                             }
                         }
                         LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance) => {
@@ -306,6 +259,8 @@ impl VoiceTriggerService {
                         }
                         LiveVoiceOutcome::Matched(matched) => {
                             recorded_history = true;
+                            let _dispatch_guard = command_dispatch_lock().lock().await;
+                            let started = Instant::now();
                             let requested_by = speaker_uid
                                 .clone()
                                 .unwrap_or_else(|| format!("ts:{}", packet.client_id));
@@ -314,9 +269,10 @@ impl VoiceTriggerService {
                                 trigger = %matched.trigger.name,
                                 action = %matched.trigger.action,
                                 confidence = matched.confidence,
-                                "voice trigger matched; dispatching action"
+                                "voice trigger matched; preparing action and pre-action TTS confirmation"
                             );
-                            match ActionDispatcher::dispatch(
+
+                            let prepared = match ActionDispatcher::prepare(
                                 &state,
                                 &matched.trigger.action,
                                 &matched.parameters,
@@ -326,6 +282,62 @@ impl VoiceTriggerService {
                             )
                             .await
                             {
+                                Ok(p) => p,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        trigger = %matched.trigger.name,
+                                        action = %matched.trigger.action,
+                                        error = %err,
+                                        "voice trigger action preparation failed"
+                                    );
+                                    let _ =
+                                        state.voice.repo().record_history(&NewVoiceHistoryEntry {
+                                            trigger_id: Some(matched.trigger.id.clone()),
+                                            trigger_name: matched.trigger.name.clone(),
+                                            phrase_matched: matched.phrase_matched.clone(),
+                                            action: Some(matched.trigger.action.clone()),
+                                            status: VoiceHistoryStatus::Error,
+                                            confidence: matched.confidence,
+                                            latency_ms: i64::try_from(
+                                                started.elapsed().as_millis(),
+                                            )
+                                            .unwrap_or(0),
+                                            error: Some(err.to_string()),
+                                        });
+                                    if settings.tts_enabled {
+                                        let err_msg =
+                                            spoken_error_for_action(&matched.trigger.action, &err);
+                                        let _ = speak_tts_and_clear_vad(&state, &settings, err_msg)
+                                            .await;
+                                    }
+                                    continue;
+                                }
+                            };
+
+                            let confirmation = if settings.tts_enabled {
+                                prepared.render_confirmation(&matched.trigger.response_tts)
+                            } else {
+                                None
+                            };
+                            let history_phrase = prepared.history_phrase(&matched.phrase_matched);
+
+                            let exec_result = run_confirmed_action(
+                                confirmation.as_deref(),
+                                |text| {
+                                    let state = state.clone();
+                                    let settings = settings.clone();
+                                    let text = text.to_owned();
+                                    async move {
+                                        speak_tts_and_clear_vad(&state, &settings, &text).await
+                                    }
+                                },
+                                || ActionDispatcher::execute(&state, &prepared, &settings),
+                            )
+                            .await;
+
+                            let latency_ms =
+                                i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                            match exec_result {
                                 Ok(detail) => {
                                     tracing::info!(
                                         trigger = %matched.trigger.name,
@@ -333,14 +345,42 @@ impl VoiceTriggerService {
                                         detail = %detail,
                                         "voice trigger action executed"
                                     );
+                                    let _ =
+                                        state.voice.repo().record_history(&NewVoiceHistoryEntry {
+                                            trigger_id: Some(matched.trigger.id.clone()),
+                                            trigger_name: matched.trigger.name.clone(),
+                                            phrase_matched: history_phrase,
+                                            action: Some(matched.trigger.action.clone()),
+                                            status: VoiceHistoryStatus::Completed,
+                                            confidence: matched.confidence,
+                                            latency_ms,
+                                            error: None,
+                                        });
                                 }
                                 Err(err) => {
                                     tracing::warn!(
                                         trigger = %matched.trigger.name,
                                         action = %matched.trigger.action,
                                         error = %err,
-                                        "voice trigger action dispatch failed"
+                                        "voice trigger action execution failed"
                                     );
+                                    let _ =
+                                        state.voice.repo().record_history(&NewVoiceHistoryEntry {
+                                            trigger_id: Some(matched.trigger.id.clone()),
+                                            trigger_name: matched.trigger.name.clone(),
+                                            phrase_matched: history_phrase,
+                                            action: Some(matched.trigger.action.clone()),
+                                            status: VoiceHistoryStatus::Error,
+                                            confidence: matched.confidence,
+                                            latency_ms,
+                                            error: Some(err.to_string()),
+                                        });
+                                    if settings.tts_enabled {
+                                        let err_msg =
+                                            spoken_error_for_action(&matched.trigger.action, &err);
+                                        let _ = speak_tts_and_clear_vad(&state, &settings, err_msg)
+                                            .await;
+                                    }
                                 }
                             }
                         }
@@ -426,6 +466,18 @@ impl VoiceTriggerService {
             client_id,
             Duration::from_secs(u64::from(timeout_seconds.max(1))),
         );
+    }
+
+    /// Resets per-speaker VAD buffers (called after the bot finishes speaking TTS so no
+    /// residual microphone echo frames carry over into the next command).
+    pub fn clear_vad_buffers(&self) {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for vad in rt.vad_by_speaker.values_mut() {
+            vad.reset();
+        }
     }
 
     pub fn providers(&self) -> Vec<VoiceProvider> {
@@ -756,19 +808,7 @@ impl VoiceTriggerService {
 
         match eval {
             Ok(matched) => {
-                self.repo.record_history(&NewVoiceHistoryEntry {
-                    trigger_id: Some(matched.trigger.id.clone()),
-                    trigger_name: matched.trigger.name.clone(),
-                    phrase_matched: matched.phrase_matched.clone(),
-                    action: Some(matched.trigger.action.clone()),
-                    status: VoiceHistoryStatus::Completed,
-                    confidence: matched.confidence,
-                    latency_ms: hyp.latency_ms,
-                    error: None,
-                })?;
                 let mut outcomes = Vec::with_capacity(2);
-                // When wake word + command arrived together, speak "Como posso ajudar?" first,
-                // then dispatch the matched action.
                 if let Some(ref wake) = wake_check
                     && wake.detected
                 {
@@ -786,13 +826,23 @@ impl VoiceTriggerService {
                 )])
             }
             Err(rejection) => {
-                let should_speak_fallback = wake_active
-                    && matches!(
-                        rejection,
+                let fallback_text = if wake_active {
+                    match &rejection {
+                        TriggerRejection::PermissionDenied { .. } if settings.tts_enabled => {
+                            Some("Você não possui permissão para executar esse comando.".to_owned())
+                        }
                         TriggerRejection::NoMatch | TriggerRejection::LowConfidence { .. }
-                    )
-                    && !settings.unrecognized_response_tts.trim().is_empty();
-                if should_speak_fallback {
+                            if !settings.unrecognized_response_tts.trim().is_empty() =>
+                        {
+                            Some(settings.unrecognized_response_tts.trim().to_owned())
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+
+                if fallback_text.is_some() {
                     let mut rt = self
                         .runtime
                         .lock()
@@ -812,13 +862,69 @@ impl VoiceTriggerService {
                 })?;
 
                 let mut outcomes = vec![LiveVoiceOutcome::Rejected(rejection)];
-                if should_speak_fallback {
-                    outcomes.push(LiveVoiceOutcome::SpeakFallback {
-                        text: settings.unrecognized_response_tts.trim().to_owned(),
-                    });
+                if let Some(text) = fallback_text {
+                    outcomes.push(LiveVoiceOutcome::SpeakFallback { text });
                 }
                 Ok(outcomes)
             }
         }
     }
+}
+
+fn command_dispatch_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn speak_tts_and_clear_vad(
+    state: &AppState,
+    settings: &VoiceSettings,
+    text: &str,
+) -> AppResult<()> {
+    let voice_for_tts = state.voice.clone();
+    let settings_for_tts = settings.clone();
+    let owned_text = text.to_owned();
+    let tts_res = tokio::task::spawn_blocking(move || {
+        voice_for_tts.synthesize_tts_with_fallback(&owned_text, &settings_for_tts)
+    })
+    .await
+    .map_err(|err| {
+        crate::shared::error::AppError::internal(format!("TTS synthesis task join error: {err}"))
+    })??;
+
+    let wav_path = tts_res.wav_path;
+    let play_res = play_tts_wav_to_teamspeak(state, &wav_path, settings.tts_volume).await;
+    let _ = std::fs::remove_file(&wav_path);
+    state.voice.clear_vad_buffers();
+    play_res
+}
+
+/// Strictly sequences pre-action TTS confirmation before executing the action.
+///
+/// Policy:
+/// 1. When `confirmation` is `Some(text)`, `speak(text)` is awaited to full completion
+///    **before** `execute()` is invoked (zero fixed sleeps or duration estimates).
+/// 2. If `speak(text)` fails, logs a warning and still executes `execute()` once so
+///    TTS outages never break bot availability or trigger duplicate executions.
+/// 3. When `confirmation` is `None` (TTS disabled or empty template), runs `execute()` directly.
+pub async fn run_confirmed_action<S, SFut, E, EFut, T>(
+    confirmation: Option<&str>,
+    speak: S,
+    execute: E,
+) -> AppResult<T>
+where
+    S: FnOnce(&str) -> SFut,
+    SFut: Future<Output = AppResult<()>>,
+    E: FnOnce() -> EFut,
+    EFut: Future<Output = AppResult<T>>,
+{
+    if let Some(text) = confirmation.map(str::trim).filter(|t| !t.is_empty())
+        && let Err(err) = speak(text).await
+    {
+        tracing::warn!(
+            error = %err,
+            "pre-action TTS confirmation failed; continuing with action execution fallback"
+        );
+    }
+    execute().await
 }

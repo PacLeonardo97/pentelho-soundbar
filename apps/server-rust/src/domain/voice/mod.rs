@@ -4,6 +4,7 @@ pub mod models;
 pub mod ports;
 pub mod service;
 pub mod streamforge_adapter;
+pub mod templates;
 pub mod trigger_engine;
 pub mod tts;
 pub mod vad;

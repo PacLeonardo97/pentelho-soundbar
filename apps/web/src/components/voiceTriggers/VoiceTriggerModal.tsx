@@ -13,11 +13,12 @@ import { voiceTriggerSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { cx } from "../../lib/class-names";
-import type { VoiceTrigger } from "../../types/voiceTriggers";
+import type { ActionTemplateSpec, VoiceTrigger } from "../../types/voiceTriggers";
 import { Modal } from "../Modal";
 import { FieldHelp } from "../Tooltip";
 import { Alert, Button } from "../ui";
 import { field, labelText } from "../ui-styles";
+import { ResponseTtsEditor } from "./ResponseTtsEditor";
 
 type Channel = { id: string; name: string };
 
@@ -31,6 +32,7 @@ export function VoiceTriggerModal({
   const client = useQueryClient();
   const { data: sounds = [] } = useApi<Sound[]>("/sounds");
   const { data: channels = [] } = useApi<Channel[]>("/teamspeak/channels");
+  const { data: templateSpecs = [] } = useApi<ActionTemplateSpec[]>("/voice-triggers/templates");
   const defaults = useRef(trigger ? voiceTriggerToForm(trigger) : emptyVoiceTrigger).current;
   const save = useMutation({
     mutationFn: (input: ReturnType<typeof voiceTriggerInput>) =>
@@ -305,19 +307,21 @@ export function VoiceTriggerModal({
             )}
           </form.AppField>
         </div>
-        <div className="mt-4">
-          <form.AppField name="responseTts">
-            {(input) => (
-              <input.TextInput
-                id="voice-trigger-response"
-                label="Resposta TTS opcional"
-                tooltip="Frase opcional que o bot fala no TeamSpeak após executar a ação (ex.: 'Tocando {query}'). Requer TTS habilitado nas configurações."
-                helperText="Ex.: Tocando {query}"
-                placeholder="Tocando {query}"
-              />
-            )}
-          </form.AppField>
-        </div>
+        <form.Subscribe selector={(state) => state.values.action}>
+          {(action) => (
+            <form.AppField name="responseTts">
+              {(input) => (
+                <ResponseTtsEditor
+                  action={action}
+                  value={input.state.value}
+                  onChange={input.handleChange}
+                  onBlur={input.handleBlur}
+                  specs={templateSpecs}
+                />
+              )}
+            </form.AppField>
+          )}
+        </form.Subscribe>
         <div className="mt-5 divide-y divide-[#2c3749]">
           <form.AppField name="requireWakeWord">
             {(input) => (
