@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { voiceTriggerApi } from "../src/features/voice-triggers/api.ts";
-import {
-  emptyVoiceTrigger,
-  voiceTriggerInput,
-} from "../src/features/voice-triggers/model.ts";
+import { emptyVoiceTrigger, voiceTriggerInput } from "../src/features/voice-triggers/model.ts";
 import { voiceTriggerSchema } from "../src/features/voice-triggers/schema.ts";
 import { mayMockRequest } from "../src/lib/api-policy.ts";
 import { createVoiceTriggerMock } from "../src/mocks/voiceTriggerMock.ts";
@@ -45,13 +42,29 @@ test("voice mock creates, duplicates, disables, updates and deletes triggers", (
   assert.equal(disabled.name, created.name);
 
   mock.handle(`/voice-triggers/${created.id}`, "DELETE");
+
   const after = mock.handle("/voice-triggers", "GET");
   assert.equal(after.length, initial.length + 1);
-  assert.equal(after.some((trigger) => trigger.id === created.id), false);
+  assert.equal(
+    after.some((trigger) => trigger.id === created.id),
+    false,
+  );
+});
+
+test("voice settings start disabled by default using offline Vosk restricted grammar", () => {
+  const mock = createVoiceTriggerMock();
+  const settings = mock.handle("/voice-triggers/settings", "GET");
+  assert.equal(settings.enabled, false);
+  assert.equal(settings.recognitionMode, "restricted");
+  assert.equal(settings.sttProvider, "vosk");
+  assert.equal(settings.sttModel, "vosk-model-small-pt-0.3");
+  assert.equal(mock.handle("/voice-triggers/status", "GET").state, "disabled");
 });
 
 test("text simulator extracts dynamic parameters and records metadata without full speech", () => {
   const mock = createVoiceTriggerMock();
+  mock.handle("/voice-triggers/settings", "PATCH", { enabled: true });
+
   const result = mock.handle("/voice-triggers/simulate", "POST", {
     text: "Pentelho, toca a música Daft Punk",
     dryRun: true,
@@ -72,6 +85,8 @@ test("text simulator extracts dynamic parameters and records metadata without fu
 
 test("voice simulator honors wake word and disabled global recognition", () => {
   const mock = createVoiceTriggerMock();
+  mock.handle("/voice-triggers/settings", "PATCH", { enabled: true });
+
   const missingWakeWord = mock.handle("/voice-triggers/simulate", "POST", {
     text: "pausa a música",
     dryRun: true,
@@ -79,6 +94,7 @@ test("voice simulator honors wake word and disabled global recognition", () => {
   assert.equal(missingWakeWord.recognized, false);
 
   mock.handle("/voice-triggers/settings", "PATCH", { enabled: false });
+
   const disabled = mock.handle("/voice-triggers/simulate", "POST", {
     text: "Pentelho, pausa a música",
     dryRun: true,
@@ -114,5 +130,8 @@ test("voice trigger validation requires the selected action parameter", () => {
     soundId: "",
   });
   assert.equal(invalid.success, false);
-  assert.equal(invalid.error.issues.some((issue) => issue.path[0] === "soundId"), true);
+  assert.equal(
+    invalid.error.issues.some((issue) => issue.path[0] === "soundId"),
+    true,
+  );
 });

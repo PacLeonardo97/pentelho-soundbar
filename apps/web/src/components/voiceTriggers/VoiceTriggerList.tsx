@@ -16,8 +16,7 @@ export function VoiceTriggerList({
 }) {
   const client = useQueryClient();
   const { data: triggers, error } = useApi<VoiceTrigger[]>("/voice-triggers");
-  const refresh = () =>
-    client.invalidateQueries({ queryKey: ["/voice-triggers"], exact: true });
+  const refresh = () => client.invalidateQueries({ queryKey: ["/voice-triggers"], exact: true });
   const change = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       voiceTriggerApi.setEnabled(id, enabled),
@@ -41,7 +40,11 @@ export function VoiceTriggerList({
           </Button>
         </div>
       </SectionHeading>
-      {mutationError && <div className="mb-4"><Alert>{mutationError.message}</Alert></div>}
+      {mutationError && (
+        <div className="mb-4">
+          <Alert>{mutationError.message}</Alert>
+        </div>
+      )}
       {error && !triggers ? (
         <Empty>Não foi possível carregar os triggers: {error.message}</Empty>
       ) : !triggers ? (
@@ -73,11 +76,19 @@ export function VoiceTriggerList({
                     )}
                   </div>
                   {trigger.description && (
-                    <p className="mt-1 text-sm leading-relaxed text-slate-400">{trigger.description}</p>
+                    <p className="mt-1 text-sm leading-relaxed text-slate-400">
+                      {trigger.description}
+                    </p>
                   )}
-                  <ul className="mt-3 flex flex-wrap gap-2" aria-label={`Frases de ${trigger.name}`}>
+                  <ul
+                    className="mt-3 flex flex-wrap gap-2"
+                    aria-label={`Frases de ${trigger.name}`}
+                  >
                     {trigger.phrases.map((phrase) => (
-                      <li key={phrase} className="rounded-md bg-[#22314c] px-2.5 py-1 text-xs text-blue-100">
+                      <li
+                        key={phrase}
+                        className="rounded-md bg-[#22314c] px-2.5 py-1 text-xs text-blue-100"
+                      >
                         {phrase}
                       </li>
                     ))}
@@ -88,7 +99,8 @@ export function VoiceTriggerList({
                     {Math.round(trigger.minConfidence * 100)}%
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    {trigger.requireWakeWord ? "Exige wake word" : "Não exige wake word"} · permissões:{" "}
+                    {trigger.requireWakeWord ? "Exige wake word" : "Não exige wake word"} ·
+                    permissões:{" "}
                     {trigger.permissions.length ? trigger.permissions.join(", ") : "todos"}
                   </p>
                 </div>
@@ -99,7 +111,12 @@ export function VoiceTriggerList({
                     aria-label={`${trigger.enabled ? "Desativar" : "Ativar"} ${trigger.name}`}
                     onChange={(enabled) => change.mutate({ id: trigger.id, enabled })}
                   />
-                  <Button variant="subtle" icon aria-label={`Editar ${trigger.name}`} onClick={() => onEdit(trigger)}>
+                  <Button
+                    variant="subtle"
+                    icon
+                    aria-label={`Editar ${trigger.name}`}
+                    onClick={() => onEdit(trigger)}
+                  >
                     <Pencil size={17} />
                   </Button>
                   <Button
@@ -117,7 +134,8 @@ export function VoiceTriggerList({
                     aria-label={`Excluir ${trigger.name}`}
                     disabled={remove.isPending}
                     onClick={() => {
-                      if (confirm(`Excluir o trigger “${trigger.name}”?`)) remove.mutate(trigger.id);
+                      if (confirm(`Excluir o trigger “${trigger.name}”?`))
+                        remove.mutate(trigger.id);
                     }}
                   >
                     <Trash2 size={17} />

@@ -90,7 +90,7 @@ async fn ffmpeg_encodes_music_audio_into_20ms_ogg_opus_frames() {
         .expect("spawn ffmpeg");
 
     let stdout = child.stdout.take().expect("ffmpeg stdout");
-    let mut reader = OggOpusReader::new(stdout);
+    let mut reader = OggOpusReader::new(stdout).expect("bounded Opus reader");
     let mut frames = 0usize;
     while let Some(frame) = reader.next_packet().await.expect("read opus frame") {
         assert_ne!(frame.len(), 0);
@@ -205,7 +205,7 @@ async fn live_youtube_music_resolves_and_encodes_opus_frames() {
         .expect("spawn ffmpeg");
 
     let stdout = child.stdout.take().expect("stdout");
-    let mut reader = OggOpusReader::new(stdout);
+    let mut reader = OggOpusReader::new(stdout).expect("bounded Opus reader");
     let mut frames = 0usize;
     while let Some(frame) = reader.next_packet().await.expect("packet") {
         assert_ne!(frame.len(), 0);

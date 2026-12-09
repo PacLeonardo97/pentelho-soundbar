@@ -1,13 +1,8 @@
 use std::path::Path;
-use std::time::Duration;
 
-use serde::Deserialize;
-use tokio::process::Command;
+use streamforge_rs::Metadata;
 
 use crate::shared::error::{AppError, AppResult};
-
-const FFPROBE_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_FFPROBE_STDOUT: usize = 262_144;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioFileInfo {
@@ -62,95 +57,31 @@ const ALLOWED_FORMATS: &[AllowedFormat] = &[
     },
 ];
 
-#[derive(Debug, Deserialize)]
-struct FfprobeOutput {
-    #[serde(default)]
-    streams: Vec<FfprobeStream>,
-    format: Option<FfprobeFormat>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FfprobeStream {
-    codec_name: Option<String>,
-    codec_type: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FfprobeFormat {
-    format_name: Option<String>,
-    duration: Option<String>,
-}
-
 pub async fn inspect_audio(path: &Path, max_duration_seconds: u32) -> AppResult<AudioFileInfo> {
-    let mut cmd = Command::new("ffprobe");
-    cmd.args([
-        "-v",
-        "error",
-        "-show_entries",
-        "format=format_name,duration:stream=codec_name,codec_type",
-        "-of",
-        "json",
-    ])
-    .arg(path)
-    .kill_on_drop(true);
-
-    let output = tokio::time::timeout(FFPROBE_TIMEOUT, cmd.output())
+    let metadata = super::streamforge_media::audio()?
+        .probe(path, &streamforge_rs::CancellationToken::new())
         .await
-        .map_err(|_| AppError::bad_request("Tempo limite excedido ao analisar áudio"))?
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                AppError::service_unavailable(
-                    "FFprobe não encontrado. Instale FFmpeg para enviar arquivos de áudio.",
-                )
-            } else {
-                AppError::service_unavailable(format!("Falha ao executar FFprobe: {err}"))
-            }
-        })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.trim();
-        return Err(AppError::bad_request(format!(
-            "Arquivo de áudio inválido: {}",
-            if detail.is_empty() {
-                "FFprobe não conseguiu analisá-lo"
-            } else {
-                detail
-            }
-        )));
-    }
-    if output.stdout.len() > MAX_FFPROBE_STDOUT {
-        return Err(AppError::bad_request("Arquivo de áudio inválido"));
-    }
-
-    parse_ffprobe_audio(&output.stdout, max_duration_seconds)
+        .map_err(super::streamforge_media::media_error)?;
+    inspect_metadata(&metadata, max_duration_seconds)
 }
 
-pub fn parse_ffprobe_audio(raw_json: &[u8], max_duration_seconds: u32) -> AppResult<AudioFileInfo> {
-    let data: FfprobeOutput = serde_json::from_slice(raw_json)
-        .map_err(|_| AppError::bad_request("Arquivo de áudio inválido"))?;
-
-    let audio_streams: Vec<&FfprobeStream> = data
-        .streams
+fn inspect_metadata(metadata: &Metadata, max_duration_seconds: u32) -> AppResult<AudioFileInfo> {
+    let audio_streams: Vec<_> = metadata
+        .tracks
         .iter()
-        .filter(|s| s.codec_type.as_deref() == Some("audio"))
+        .filter(|track| track.kind == "audio")
         .collect();
-    let has_video = data
-        .streams
-        .iter()
-        .any(|s| s.codec_type.as_deref() == Some("video"));
-
+    let has_video = metadata.tracks.iter().any(|track| track.kind == "video");
     if audio_streams.len() != 1 || has_video {
         return Err(AppError::bad_request(
             "O arquivo deve conter uma única faixa de áudio e nenhum vídeo",
         ));
     }
 
-    let codec = audio_streams[0].codec_name.as_deref().unwrap_or("");
-    let formats: Vec<&str> = data
-        .format
-        .as_ref()
-        .and_then(|f| f.format_name.as_deref())
+    let codec = audio_streams[0].codec.as_deref().unwrap_or("");
+    let formats: Vec<&str> = metadata
+        .container
+        .as_deref()
         .map_or_default(|s| s.split(',').collect());
 
     let matched = ALLOWED_FORMATS
@@ -164,12 +95,9 @@ pub fn parse_ffprobe_audio(raw_json: &[u8], max_duration_seconds: u32) -> AppRes
             )
         })?;
 
-    let duration_secs = data
-        .format
-        .as_ref()
-        .and_then(|f| f.duration.as_deref())
-        .and_then(|d| d.parse::<f64>().ok())
-        .unwrap_or(f64::NAN);
+    let duration_secs = metadata
+        .duration
+        .map_or(f64::NAN, |duration| duration.as_secs_f64());
 
     let duration_ms_f64 = (duration_secs * 1000.0).round();
     #[allow(clippy::cast_possible_truncation)]

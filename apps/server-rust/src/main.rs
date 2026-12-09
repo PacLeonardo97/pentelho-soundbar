@@ -42,11 +42,22 @@ async fn main() -> anyhow::Result<()> {
     // Start live TeamSpeak event dispatcher (directory updates, disconnects, chat commands).
     spawn_teamspeak_event_dispatcher(state.clone());
 
+    // Start bounded TeamSpeak PT_VOICE -> StreamForge Opus->PCM -> Voice Triggers listener.
+    soundbot_server::domain::voice::service::VoiceTriggerService::spawn_teamspeak_voice_listener(
+        state.clone(),
+    );
+
     // Start Audio/Music Playback Worker (automatically consumes queued sounds & music and streams Opus to TS).
     PlaybackManager::spawn_worker(state.clone());
 
     // Start Auto-Channel Manager loop (polls ServerQuery and moves bot to the channel with most users).
     AutoChannelManager::spawn_loop(state.clone());
+
+    // Auto-bootstrap local Python .venv (vosk + piper-tts) in development mode without blocking startup.
+    soundbot_server::domain::voice::bootstrap::spawn_dev_voice_bootstrap(
+        &state.env.node_env,
+        &base_dir,
+    );
 
     // Pre-warm the BitTorrent/DHT session in the background so trackerless magnets resolve fast.
     let torrent_warmup = state.torrent.clone();

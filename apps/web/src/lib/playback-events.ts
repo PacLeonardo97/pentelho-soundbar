@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { usePlaybackTimeline } from "../state/playback-timeline";
 import { applyPrefetchStatus } from "../state/prefetch-status";
+import { applyVoiceModelProgress, useVoiceModelDownloads } from "../state/voice-model-downloads";
 import { applyVideoEvent } from "./video-events";
 
 type EventMessage = { type: string; payload: unknown };
@@ -114,6 +115,8 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
     return;
   }
 
+  if (applyVoiceTriggerEvent(type, payload, refresh)) return;
+
   for (const [prefix, keys] of prefixRefreshes) {
     if (type.startsWith(prefix)) {
       for (const key of keys) refresh(key);
@@ -121,6 +124,55 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
       return;
     }
   }
+}
+
+function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: string) => void) {
+  if (type === "voice_triggers.settings.updated") {
+    refresh("/voice-triggers/settings");
+    refresh("/voice-triggers/status");
+    refresh("/voice-triggers/providers");
+
+    return true;
+  }
+
+  if (type === "voice_triggers.status.updated") {
+    refresh("/voice-triggers/status");
+
+    return true;
+  }
+
+  if (type === "voice_triggers.changed") {
+    refresh("/voice-triggers");
+
+    return true;
+  }
+
+  if (type === "voice_triggers.models.progress") {
+    applyVoiceModelProgress(payload);
+
+    return true;
+  }
+
+  if (type === "voice_triggers.models.updated") {
+    const info = payload as { provider?: unknown; id?: unknown } | null;
+    if (info && typeof info.provider === "string" && typeof info.id === "string")
+      useVoiceModelDownloads.getState().clear(info.provider, info.id);
+    refresh("/voice-triggers/models");
+    refresh("/voice-triggers/providers");
+    refresh("/voice-triggers/status");
+
+    return true;
+  }
+
+  if (type === "voice_triggers.executed") {
+    refresh("/voice-triggers/history");
+    refresh("/voice-triggers/status");
+    refresh("/history");
+
+    return true;
+  }
+
+  return false;
 }
 
 function applyMusicProgress(payload: unknown) {

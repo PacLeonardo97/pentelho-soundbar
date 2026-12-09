@@ -9,6 +9,7 @@ use sha1::{Digest, Sha1};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::domain::voice::ports::RawTeamspeakVoicePacket;
 use crate::infrastructure::teamspeak::client::{TsChannel, TsUser};
 use crate::infrastructure::teamspeak::escape::{escape_ts, parse_query_rows};
 use crate::infrastructure::teamspeak::protocol::crypt::{INIT1_PACKET_TYPE, TsCrypt};
@@ -22,6 +23,7 @@ use crate::shared::error::{AppError, AppResult};
 
 const INIT_VERSION: u32 = 1_566_914_096; // 3.5.0 [Stable]
 const PT_VOICE: u8 = 0;
+const PT_VOICE_WHISPER: u8 = 1;
 const PT_COMMAND: u8 = 2;
 const PT_COMMAND_LOW: u8 = 3;
 const PT_PING: u8 = 4;
@@ -197,6 +199,9 @@ struct SessionState {
     recv_gen_cmd: u32,
     recv_next_low: u16,
     recv_gen_low: u32,
+    recv_gen_voice: u32,
+    last_voice_packet_id: Option<u16>,
+    voice_dropped_packets: u64,
     cmd_queue: HashMap<u16, (u8, Vec<u8>)>,
     low_queue: HashMap<u16, (u8, Vec<u8>)>,
     cmd_frag: Vec<u8>,
@@ -209,6 +214,7 @@ struct SessionState {
     init_done: bool,
     connected_tx: Option<oneshot::Sender<AppResult<u16>>>,
     events_tx: Option<mpsc::UnboundedSender<TsLiveEvent>>,
+    voice_tx: Option<mpsc::Sender<RawTeamspeakVoicePacket>>,
     pending_response: Option<(Vec<HashMap<String, String>>, CommandRowsReply)>,
     pending_ft_upload: Option<oneshot::Sender<AppResult<HashMap<String, String>>>>,
 }
@@ -220,13 +226,22 @@ pub async fn connect_teamspeak(
     identity: TsIdentity,
     opts: TsConnectOptions,
 ) -> AppResult<(TsConnectionHandle, u16)> {
-    connect_teamspeak_with_events(identity, opts, None).await
+    connect_teamspeak_with_events_and_voice(identity, opts, None, None).await
 }
 
 pub async fn connect_teamspeak_with_events(
     identity: TsIdentity,
     opts: TsConnectOptions,
     events_tx: Option<mpsc::UnboundedSender<TsLiveEvent>>,
+) -> AppResult<(TsConnectionHandle, u16)> {
+    connect_teamspeak_with_events_and_voice(identity, opts, events_tx, None).await
+}
+
+pub async fn connect_teamspeak_with_events_and_voice(
+    identity: TsIdentity,
+    opts: TsConnectOptions,
+    events_tx: Option<mpsc::UnboundedSender<TsLiveEvent>>,
+    voice_tx: Option<mpsc::Sender<RawTeamspeakVoicePacket>>,
 ) -> AppResult<(TsConnectionHandle, u16)> {
     let bind_addr: SocketAddr = if opts.address.is_ipv6() {
         "[::]:0".parse().expect("ipv6 bind")
@@ -262,6 +277,9 @@ pub async fn connect_teamspeak_with_events(
         recv_gen_cmd: 0,
         recv_next_low: 0,
         recv_gen_low: 0,
+        recv_gen_voice: 0,
+        last_voice_packet_id: None,
+        voice_dropped_packets: 0,
         cmd_queue: HashMap::new(),
         low_queue: HashMap::new(),
         cmd_frag: Vec::new(),
@@ -274,6 +292,7 @@ pub async fn connect_teamspeak_with_events(
         init_done: false,
         connected_tx: Some(connected_tx),
         events_tx,
+        voice_tx,
         pending_response: None,
         pending_ft_upload: None,
     };
@@ -573,6 +592,7 @@ impl SessionState {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn handle_datagram(&mut self, raw: &[u8]) -> AppResult<()> {
         let mac = &raw[..8];
         let header = &raw[8..11];
@@ -597,6 +617,16 @@ impl SessionState {
         let generation = match pt {
             PT_COMMAND => self.recv_gen_cmd,
             PT_COMMAND_LOW => self.recv_gen_low,
+            PT_VOICE | PT_VOICE_WHISPER => {
+                if let Some(prev) = self.last_voice_packet_id
+                    && prev > 60_000
+                    && packet_id < 5_000
+                {
+                    self.recv_gen_voice = self.recv_gen_voice.wrapping_add(1);
+                }
+                self.last_voice_packet_id = Some(packet_id);
+                self.recv_gen_voice
+            }
             _ => 0,
         };
         let dummy = !self.crypt.crypto_init_complete();
@@ -644,6 +674,21 @@ impl SessionState {
                 self.send_ack(ack_pt, packet_id).await?;
                 self.enqueue_command_packet(pt, packet_id, flags, plaintext)
                     .await?;
+            }
+            PT_VOICE | PT_VOICE_WHISPER => {
+                if let Some(pkt) = parse_s2c_voice_packet(&plaintext)
+                    && pkt.client_id != self.client_id
+                    && let Some(ref tx) = self.voice_tx
+                    && tx.try_send(pkt).is_err()
+                {
+                    self.voice_dropped_packets = self.voice_dropped_packets.saturating_add(1);
+                    if self.voice_dropped_packets.is_multiple_of(50) {
+                        tracing::warn!(
+                            dropped = self.voice_dropped_packets,
+                            "bounded TeamSpeak voice receive queue full; dropping voice packets to protect protocol ACKs"
+                        );
+                    }
+                }
             }
             _ => {}
         }
@@ -1103,4 +1148,49 @@ fn hash_ts_password(password: &str) -> String {
         return String::new();
     }
     base64::engine::general_purpose::STANDARD.encode(Sha1::digest(password.as_bytes()))
+}
+
+/// Parses a decrypted `TeamSpeak` S2C `PT_VOICE` / `PT_VOICE_WHISPER` plaintext payload.
+///
+/// S2C voice plaintext layout (5-byte header):
+/// `[voice_packet_id: u16 BE][sender_client_id: u16 BE][codec: u8][opus_payload..]`
+///
+/// An empty `opus_payload` indicates end-of-speech (speaker stopped talking).
+fn parse_s2c_voice_packet(plaintext: &[u8]) -> Option<RawTeamspeakVoicePacket> {
+    if plaintext.len() < 5 {
+        return None;
+    }
+    let client_id = u16::from_be_bytes([plaintext[2], plaintext[3]]);
+    let codec = plaintext[4];
+    let opus_payload = plaintext[5..].to_vec();
+    Some(RawTeamspeakVoicePacket {
+        client_id,
+        codec,
+        opus_payload,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_s2c_voice_packet_five_byte_header() {
+        // [voice_id=0x0102][client_id=0x0007][codec=4 (Opus Voice)][opus bytes...]
+        let raw = [0x01, 0x02, 0x00, 0x07, 0x04, 0xAA, 0xBB, 0xCC];
+        let pkt = parse_s2c_voice_packet(&raw).expect("valid S2C voice packet");
+        assert_eq!(pkt.client_id, 7);
+        assert_eq!(pkt.codec, 4);
+        assert_eq!(pkt.opus_payload, vec![0xAA, 0xBB, 0xCC]);
+
+        // End-of-speech marker has 5-byte header and empty Opus payload.
+        let eos = [0x01, 0x03, 0x00, 0x07, 0x04];
+        let eos_pkt = parse_s2c_voice_packet(&eos).expect("valid EOS packet");
+        assert_eq!(eos_pkt.client_id, 7);
+        assert_eq!(eos_pkt.codec, 4);
+        assert_eq!(eos_pkt.opus_payload, [] as [u8; 0]);
+
+        // Truncated packet (< 5 bytes) is ignored.
+        assert!(parse_s2c_voice_packet(&[0x01, 0x02, 0x00, 0x07]).is_none());
+    }
 }

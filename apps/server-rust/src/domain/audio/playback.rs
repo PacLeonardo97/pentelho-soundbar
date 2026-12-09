@@ -685,7 +685,7 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         .take()
         .ok_or_else(|| AppError::internal("stdout do ffmpeg indisponível"))?;
     let mut stderr_pipe = child.stderr.take();
-    let mut reader = OggOpusReader::new(stdout);
+    let mut reader = OggOpusReader::new(stdout)?;
     let mut clock = AudioFrameClock::new();
     let mut elapsed_ms = 0u64;
     let mut frames_sent = 0u64;

@@ -38,7 +38,7 @@ const copy: Record<MediaHistoryKind, { description: string; empty: string }> = {
   },
 };
 
-export function historyPath(kind: MediaHistoryKind, page: number) {
+function historyPath(kind: MediaHistoryKind, page: number) {
   return `/history?page=${page}&limit=20&kind=${kind}`;
 }
 

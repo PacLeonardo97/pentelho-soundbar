@@ -6,3 +6,4 @@ pub mod commands;
 pub mod prefetch;
 pub mod torrent;
 pub mod video;
+pub mod voice;

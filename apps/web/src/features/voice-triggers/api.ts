@@ -1,5 +1,9 @@
+import { api } from "../../lib/api";
 import type {
+  InstallExternalVoiceModelInput,
   VoiceHistoryPage,
+  VoiceModelDownloadProgress,
+  VoiceModelInfo,
   VoiceProvider,
   VoiceRecognitionStatus,
   VoiceSettings,
@@ -7,7 +11,6 @@ import type {
   VoiceTrigger,
   VoiceTriggerInput,
 } from "../../types/voiceTriggers";
-import { api } from "../../lib/api";
 
 export const voiceTriggerApi = {
   list: (signal?: AbortSignal) =>
@@ -18,14 +21,24 @@ export const voiceTriggerApi = {
     api<VoiceRecognitionStatus>("/voice-triggers/status", "GET", undefined, { signal }),
   providers: (signal?: AbortSignal) =>
     api<VoiceProvider[]>("/voice-triggers/providers", "GET", undefined, { signal }),
+  models: (signal?: AbortSignal) =>
+    api<VoiceModelInfo[]>("/voice-triggers/models", "GET", undefined, { signal }),
+  installModel: (modelId: string) =>
+    api<VoiceModelDownloadProgress>("/voice-triggers/models/install", "POST", { modelId }),
+  installExternalModel: (input: InstallExternalVoiceModelInput) =>
+    api<VoiceModelDownloadProgress>("/voice-triggers/models/install-external", "POST", input),
+  removeModel: (provider: string, id: string) =>
+    api<{ ok: true }>(
+      `/voice-triggers/models/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`,
+      "DELETE",
+    ),
   history: (page: number, signal?: AbortSignal) =>
     api<VoiceHistoryPage>(`/voice-triggers/history?page=${page}&limit=10`, "GET", undefined, {
       signal,
     }),
   saveSettings: (settings: VoiceSettings) =>
     api<VoiceSettings>("/voice-triggers/settings", "PATCH", settings),
-  create: (trigger: VoiceTriggerInput) =>
-    api<VoiceTrigger>("/voice-triggers", "POST", trigger),
+  create: (trigger: VoiceTriggerInput) => api<VoiceTrigger>("/voice-triggers", "POST", trigger),
   update: (id: string, trigger: VoiceTriggerInput) =>
     api<VoiceTrigger>(`/voice-triggers/${encodeURIComponent(id)}`, "PATCH", trigger),
   setEnabled: (id: string, enabled: boolean) =>

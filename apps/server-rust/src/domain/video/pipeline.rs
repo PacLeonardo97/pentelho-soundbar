@@ -208,7 +208,7 @@ impl Runtime {
         };
         self.close_segment().await;
         if let BroadcastMediaSource::TorrentStream(stream) = &self.media {
-            stream.stop_flag.store(true, Ordering::SeqCst);
+            stream.shutdown().await;
         }
         drop(rx);
         self.state
@@ -610,6 +610,9 @@ fn forward_video(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .rewrite_packet(RtpTrackKind::Video, &buffer[..count]);
+            if packet.is_empty() {
+                continue;
+            }
             if publisher.write_video_rtp(&packet).await.is_err() {
                 break;
             }
@@ -638,6 +641,9 @@ fn forward_audio(socket: UdpSocket, runtime: &Runtime, stopped: Arc<AtomicBool>)
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .rewrite_packet(RtpTrackKind::Audio, &buffer[..count]);
+            if packet.is_empty() {
+                continue;
+            }
             if publisher.write_audio_rtp(&packet).await.is_err() {
                 break;
             }

@@ -5,8 +5,6 @@ import { Shell } from "./components/Shell";
 import { api } from "./lib/api";
 import { Login } from "./pages/login";
 
-console.log("teste owner");
-
 export default function App() {
   const client = useQueryClient();
   const session = useQuery({

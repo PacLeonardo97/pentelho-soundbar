@@ -1,0 +1,41 @@
+{
+  "status": "incomplete-migration",
+  "dependencies": {
+    "librqbit": {
+      "reason": "Temporary direct dependency for the actual session implementation pending library capabilities; not an approved permanent parallel engine.",
+      "remove_when": "The actual progressive torrent session, destination policy and routing export are library-owned."
+    }
+  },
+  "sources": {
+    "src/domain/audio/playback.rs": {
+      "rules": ["media-process"],
+      "sha256": "15ac6fc7e92de807a5806aeff1bf05963a56fc9e6b78ecab19f298aaaead67f6",
+      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only the fallible shared-parser constructor changed in this reviewed step.",
+      "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
+    },
+    "src/domain/torrent/engine.rs": {
+      "rules": ["backend-api"],
+      "sha256": "ed6c2a44682d7fa536b9ad4297f770a031ba21ed54a3636a88e65f777b4df0a3",
+      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks.",
+      "remove_when": "Library generic progressive sessions replace this engine with enforced dynamic network policy and bounded large-file storage."
+    },
+    "src/domain/video/pipeline.rs": {
+      "rules": ["media-process", "media-socket"],
+      "sha256": "9cfb71936641493f0d58fe13767e2c240e5253a19dc7c3bd6e4d93897ca8d23d",
+      "reason": "Published FFmpeg APIs lack continuous mixed PCM/RTP output, pipe input, runtime gain and validated hardware segments.",
+      "remove_when": "Library owns supervised mixed-output sessions and media pacing; application retains control orchestration only."
+    },
+    "src/domain/video/rtp_continuity.rs": {
+      "rules": ["rtp-rewrite"],
+      "sha256": "186240fe661900544fec793345c18a8804eb19864c3b775d027d73063d936670",
+      "reason": "The adapter adds the historical initial timestamp offset to library continuity output.",
+      "remove_when": "Library supports a typed initial offset, or an explicit application compatibility policy retains this constrained adapter."
+    },
+    "src/infrastructure/hardware/capabilities.rs": {
+      "rules": ["media-process"],
+      "sha256": "1a4e362cd440958f54b5afeabad855cd4b6fa5bc0efecbfc11b70905780c2441",
+      "reason": "Application capability snapshots still execute bounded FFmpeg runtime validation through a dynamic runner.",
+      "remove_when": "Library exposes runtime validation and bounded executable capability operations; host facts remain application-owned."
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import type {
   VoiceHistoryEntry,
   VoiceHistoryPage,
+  VoiceModelInfo,
   VoiceProvider,
   VoiceRecognitionStatus,
   VoiceSettings,
@@ -73,44 +74,81 @@ export function createVoiceTriggerMock() {
   let sequence = 10;
   let triggers = clone(initialTriggers);
   let settings: VoiceSettings = {
-    enabled: true,
+    enabled: false,
     language: "pt-BR",
+    recognitionMode: "restricted",
     wakeWord: "Pentelho",
-    wakeWordSensitivity: 0.65,
-    wakeWordTimeoutSeconds: 5,
-    sttProvider: "whisper",
-    sttModel: "small",
-    ttsEnabled: true,
+    wakeWordSensitivity: 0.7,
+    wakeWordTimeoutSeconds: 6,
+    sttProvider: "vosk",
+    sttModel: "vosk-model-small-pt-0.3",
+    ttsEnabled: false,
     ttsProvider: "piper",
     ttsModel: "pt_BR-faber-medium",
-    ttsVoice: "Faber",
+    ttsVoice: "pt_BR-faber-medium",
     ttsSpeed: 1,
-    ttsVolume: 70,
+    ttsVolume: 80,
+    unrecognizedResponseTts: "não entendi",
   };
+  const models: VoiceModelInfo[] = [
+    {
+      id: "vosk-model-small-pt-0.3",
+      name: "Vosk Português Pequeno (0.3)",
+      provider: "vosk",
+      kind: "stt",
+      language: "pt-BR",
+      description: "Modelo compacto em português.",
+      sizeLabel: "31 MB",
+      installed: true,
+      removable: true,
+    },
+    {
+      id: "pt_BR-faber-medium",
+      name: "Piper PT-BR — Faber (Medium)",
+      provider: "piper",
+      kind: "tts",
+      language: "pt-BR",
+      description: "Voz masculina natural em português do Brasil.",
+      sizeLabel: "63 MB",
+      installed: true,
+      removable: true,
+    },
+    {
+      id: "pt_BR-cadu-medium",
+      name: "Piper PT-BR — Cadu (Medium)",
+      provider: "piper",
+      kind: "tts",
+      language: "pt-BR",
+      description: "Voz masculina Cadu em português do Brasil.",
+      sizeLabel: "63 MB",
+      installed: false,
+      removable: false,
+    },
+  ];
   const providers: VoiceProvider[] = [
     {
-      id: "whisper",
-      name: "Whisper local",
+      id: "vosk",
+      name: "Vosk Offline (vosk-model-small-pt-0.3)",
       kind: "stt",
       available: true,
-      latencyMs: 184,
+      latencyMs: 92,
       error: null,
     },
     {
       id: "piper",
-      name: "Piper local",
+      name: "Piper TTS (Local Offline)",
       kind: "tts",
       available: true,
       latencyMs: 72,
       error: null,
     },
     {
-      id: "openai-stt",
-      name: "OpenAI Speech-to-Text",
-      kind: "stt",
+      id: "espeak-ng",
+      name: "eSpeak NG (Local Offline)",
+      kind: "tts",
       available: false,
       latencyMs: null,
-      error: "Credencial não configurada no ambiente de demonstração",
+      error: "Binário espeak-ng não instalado no ambiente de demonstração",
     },
   ];
   let history: VoiceHistoryEntry[] = [
@@ -196,6 +234,7 @@ export function createVoiceTriggerMock() {
     const confidence = 0.95;
     if (!settings.enabled) {
       addHistory(null, "Reconhecimento desativado", "ignored", 0);
+
       return {
         recognized: false,
         matchedTrigger: null,
@@ -217,9 +256,11 @@ export function createVoiceTriggerMock() {
 
     for (const trigger of candidates) {
       if (trigger.requireWakeWord && !hasWakeWord) continue;
+
       for (const phrase of trigger.phrases) {
         const match = matchPhrase(commandText, normalized, phrase, trigger.matchType);
         if (!match) continue;
+
         const parameters = interpolateParameters(trigger.parameters, match);
         const responseTts = trigger.responseTts
           ? interpolate(trigger.responseTts, parameters)
@@ -240,6 +281,7 @@ export function createVoiceTriggerMock() {
     }
 
     addHistory(null, "Nenhuma frase correspondente", "ignored", confidence);
+
     return {
       recognized: false,
       matchedTrigger: null,
@@ -254,75 +296,240 @@ export function createVoiceTriggerMock() {
     };
   }
 
-  function handle(path: string, method: string, body?: unknown): unknown {
-    const [pathname = "", query = ""] = path.split("?");
-    const idMatch = pathname.match(/^\/voice-triggers\/([^/]+)$/);
+  function updateSettings(body?: unknown): unknown {
+    settings = {
+      ...settings,
+      ...(body as Partial<VoiceSettings>),
+    };
+
+    return clone(settings);
+  }
+
+  function installModel(body?: unknown): unknown {
+    const modelId = String((body as { modelId?: unknown })?.modelId ?? "");
+
+    const found = models.find((model) => model.id === modelId);
+
+    if (!found) {
+      throw new Error("Modelo não encontrado");
+    }
+
+    found.installed = true;
+    found.removable = found.provider !== "espeak-ng";
+
+    return {
+      id: found.id,
+      name: found.name,
+      provider: found.provider,
+      kind: found.kind,
+      status: "completed",
+      percent: 100,
+      downloadedBytes: 0,
+      totalBytes: null,
+      stage: "Instalação concluída",
+      error: null,
+    };
+  }
+
+  function installExternalModel(body?: unknown): unknown {
+    const input = body as {
+      provider?: string;
+      url?: string;
+      modelId?: string;
+    };
+
+    const provider = input.provider === "vosk" ? "vosk" : "piper";
+    const kind = provider === "vosk" ? "stt" : "tts";
+
+    const id =
+      input.modelId?.trim() ||
+      input.url
+        ?.split("/")
+        .pop()
+        ?.replace(/\.(onnx|zip)$/i, "") ||
+      `external-${++sequence}`;
+
+    const name = `${provider === "vosk" ? "Vosk" : "Piper"} (${id})`;
+
+    const existing = models.find((model) => model.provider === provider && model.id === id);
+
+    if (existing) {
+      existing.installed = true;
+      existing.removable = true;
+    } else {
+      models.unshift({
+        id,
+        name,
+        provider,
+        kind,
+        language: "externo",
+        description: "Modelo externo instalado no modo de demonstração.",
+        sizeLabel: "Local",
+        installed: true,
+        removable: true,
+      });
+    }
+
+    return {
+      id,
+      name,
+      provider,
+      kind,
+      status: "completed",
+      percent: 100,
+      downloadedBytes: 0,
+      totalBytes: null,
+      stage: "Instalação concluída",
+      error: null,
+    };
+  }
+
+  function deleteModel(provider: string, id: string): unknown {
+    const found = models.find((model) => model.provider === provider && model.id === id);
+
+    if (!found) {
+      throw new Error("Modelo não encontrado");
+    }
+
+    found.installed = false;
+    found.removable = false;
+
+    return { ok: true };
+  }
+
+  function createTrigger(body?: unknown): unknown {
+    const input = body as VoiceTriggerInput;
+    const timestamp = now();
+
+    const trigger: VoiceTrigger = {
+      ...clone(input),
+      id: `voice-${++sequence}`,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+
+    triggers.push(trigger);
+
+    return clone(trigger);
+  }
+
+  function simulateTrigger(body?: unknown): unknown {
+    const input = body as { text?: unknown };
+
+    const text = typeof input?.text === "string" ? input.text : "";
+
+    if (!text.trim()) {
+      throw new Error("Digite uma frase para simular");
+    }
+
+    return simulate(text);
+  }
+
+  function duplicateTrigger(id: string): unknown {
+    const original = triggers.find((trigger) => trigger.id === id);
+
+    if (!original) {
+      throw new Error("Trigger não encontrado");
+    }
+
+    const timestamp = now();
+
+    const duplicate: VoiceTrigger = {
+      ...clone(original),
+      id: `voice-${++sequence}`,
+      name: `${original.name} (cópia)`,
+      enabled: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+
+    triggers.push(duplicate);
+
+    return clone(duplicate);
+  }
+
+  function handleTriggerById(id: string, method: string, body?: unknown): unknown {
+    const index = triggers.findIndex((trigger) => trigger.id === id);
+
+    if (index < 0) {
+      throw new Error("Trigger não encontrado");
+    }
+
+    if (method === "PATCH") {
+      const current = triggers[index]!;
+
+      triggers[index] = {
+        ...current,
+        ...(body as Partial<VoiceTriggerInput>),
+        id: current.id,
+        createdAt: current.createdAt,
+        updatedAt: now(),
+      };
+
+      return clone(triggers[index]);
+    }
+
+    if (method === "DELETE") {
+      triggers = triggers.filter((trigger) => trigger.id !== id);
+
+      return { ok: true };
+    }
+
+    return undefined;
+  }
+
+  function handleDynamicRoute(pathname: string, method: string, body?: unknown): unknown {
+    const modelDeleteMatch = pathname.match(/^\/voice-triggers\/models\/([^/]+)\/([^/]+)$/);
+
+    if (modelDeleteMatch && method === "DELETE") {
+      return deleteModel(
+        decodeURIComponent(modelDeleteMatch[1] ?? ""),
+        decodeURIComponent(modelDeleteMatch[2] ?? ""),
+      );
+    }
+
     const duplicateMatch = pathname.match(/^\/voice-triggers\/([^/]+)\/duplicate$/);
 
-    if (pathname === "/voice-triggers/settings" && method === "GET") return clone(settings);
-    if (pathname === "/voice-triggers/settings" && method === "PATCH") {
-      settings = { ...settings, ...(body as Partial<VoiceSettings>) };
-      return clone(settings);
-    }
-    if (pathname === "/voice-triggers/status" && method === "GET") return status();
-    if (pathname === "/voice-triggers/providers" && method === "GET") return clone(providers);
-    if (pathname === "/voice-triggers" && method === "GET") return clone(triggers);
-    if (pathname === "/voice-triggers" && method === "POST") {
-      const input = body as VoiceTriggerInput;
-      const timestamp = now();
-      const trigger: VoiceTrigger = {
-        ...clone(input),
-        id: `voice-${++sequence}`,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-      triggers.push(trigger);
-      return clone(trigger);
-    }
-    if (pathname === "/voice-triggers/simulate" && method === "POST") {
-      const text = typeof (body as { text?: unknown })?.text === "string"
-        ? (body as { text: string }).text
-        : "";
-      if (!text.trim()) throw new Error("Digite uma frase para simular");
-      return simulate(text);
-    }
-    if (pathname === "/voice-triggers/history" && method === "GET") {
-      return paginate(history, new URLSearchParams(query));
-    }
     if (duplicateMatch && method === "POST") {
-      const original = triggers.find((trigger) => trigger.id === decodeURIComponent(duplicateMatch[1] ?? ""));
-      if (!original) throw new Error("Trigger não encontrado");
-      const timestamp = now();
-      const duplicate: VoiceTrigger = {
-        ...clone(original),
-        id: `voice-${++sequence}`,
-        name: `${original.name} (cópia)`,
-        enabled: false,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-      triggers.push(duplicate);
-      return clone(duplicate);
+      return duplicateTrigger(decodeURIComponent(duplicateMatch[1] ?? ""));
     }
+
+    const idMatch = pathname.match(/^\/voice-triggers\/([^/]+)$/);
+
     if (idMatch) {
-      const id = decodeURIComponent(idMatch[1] ?? "");
-      const index = triggers.findIndex((trigger) => trigger.id === id);
-      if (index < 0) throw new Error("Trigger não encontrado");
-      if (method === "PATCH") {
-        const current = triggers[index]!;
-        triggers[index] = {
-          ...current,
-          ...(body as Partial<VoiceTriggerInput>),
-          id: current.id,
-          createdAt: current.createdAt,
-          updatedAt: now(),
-        };
-        return clone(triggers[index]);
-      }
-      if (method === "DELETE") {
-        triggers = triggers.filter((trigger) => trigger.id !== id);
-        return { ok: true };
-      }
+      return handleTriggerById(decodeURIComponent(idMatch[1] ?? ""), method, body);
+    }
+
+    return undefined;
+  }
+
+  function handle(path: string, method: string, body?: unknown): unknown {
+    const [pathname = "", query = ""] = path.split("?");
+
+    const routes: Record<string, () => unknown> = {
+      "GET /voice-triggers/settings": () => clone(settings),
+      "PATCH /voice-triggers/settings": () => updateSettings(body),
+      "GET /voice-triggers/status": () => status(),
+      "GET /voice-triggers/providers": () => clone(providers),
+      "GET /voice-triggers/models": () => clone(models),
+      "POST /voice-triggers/models/install": () => installModel(body),
+      "POST /voice-triggers/models/install-external": () => installExternalModel(body),
+      "GET /voice-triggers": () => clone(triggers),
+      "POST /voice-triggers": () => createTrigger(body),
+      "POST /voice-triggers/simulate": () => simulateTrigger(body),
+      "GET /voice-triggers/history": () => paginate(history, new URLSearchParams(query)),
+    };
+
+    const route = routes[`${method} ${pathname}`];
+
+    if (route) {
+      return route();
+    }
+
+    const result = handleDynamicRoute(pathname, method, body);
+
+    if (result !== undefined) {
+      return result;
     }
 
     throw new Error(`Mock não implementado: ${method} ${path}`);
@@ -334,9 +541,17 @@ export function createVoiceTriggerMock() {
 function paginate(items: VoiceHistoryEntry[], query: URLSearchParams): VoiceHistoryPage {
   const page = Number(query.get("page") ?? 1);
   const limit = Number(query.get("limit") ?? 10);
-  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100
+  )
     throw new Error("Paginação inválida");
+
   const totalPages = Math.ceil(items.length / limit);
+
   return {
     data: clone(items.slice((page - 1) * limit, page * limit)),
     meta: {
@@ -363,15 +578,22 @@ function matchPhrase(
   const normalizedPhrase = phrase.trim().toLocaleLowerCase("pt-BR");
   if (matchType === "exact") return commandText === normalizedPhrase ? {} : null;
   if (matchType === "contains")
-    return commandText.includes(normalizedPhrase) || originalText.includes(normalizedPhrase) ? {} : null;
+    return commandText.includes(normalizedPhrase) || originalText.includes(normalizedPhrase)
+      ? {}
+      : null;
 
   const names: string[] = [];
-  const source = escapeRegExp(normalizedPhrase).replace(/\\\{([a-zA-Z_][\w]*)\\\}/g, (_match, name: string) => {
-    names.push(name);
-    return "(.+?)";
-  });
+  const source = escapeRegExp(normalizedPhrase).replace(
+    /\\\{([a-zA-Z_][\w]*)\\\}/g,
+    (_match, name: string) => {
+      names.push(name);
+
+      return "(.+?)";
+    },
+  );
   const matched = new RegExp(`^${source}$`, "i").exec(commandText);
   if (!matched) return null;
+
   return Object.fromEntries(names.map((name, index) => [name, matched[index + 1]?.trim() ?? ""]));
 }
 

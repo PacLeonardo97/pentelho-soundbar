@@ -244,3 +244,38 @@ async fn video_player_torrent_and_openapi_endpoints_work() {
     assert_eq!(s, StatusCode::OK);
     assert!(openapi["paths"]["/api/videos/torrent/resolve"].is_object());
 }
+
+#[tokio::test]
+async fn swagger_ui_assets_and_document_remain_available_after_security_upgrade() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    for (path, content_type, expected) in [
+        ("/docs/", "text/html", "swagger-ui"),
+        (
+            "/docs/swagger-ui-bundle.js",
+            "javascript",
+            "SwaggerUIBundle",
+        ),
+        ("/docs/swagger-ui.css", "text/css", ".swagger-ui"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert!(
+            response.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .contains(content_type),
+            "{path}"
+        );
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&bytes).contains(expected), "{path}");
+    }
+    let (status, _, document) = send(&app, Method::GET, "/docs/json", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(document["paths"]["/api/videos/torrent/resolve"].is_object());
+    assert!(document["paths"]["/api/auth/login"].is_object());
+}

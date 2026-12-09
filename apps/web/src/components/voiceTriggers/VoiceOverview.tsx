@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, RefreshCw, Server, Speech } from "lucide-react";
 
-import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import type { VoiceProvider, VoiceRecognitionStatus } from "../../types/voiceTriggers";

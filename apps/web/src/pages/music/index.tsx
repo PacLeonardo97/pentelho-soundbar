@@ -1,5 +1,5 @@
-import { MediaHistory } from "../../components/history/MediaHistory";
 import { MusicNotice } from "../../components/FeatureNotices";
+import { MediaHistory } from "../../components/history/MediaHistory";
 import { MusicFavorites } from "../../components/music/MusicFavorites";
 import { MusicPlayer } from "../../components/music/MusicPlayer";
 import { MusicPlaylists } from "../../components/music/MusicPlaylists";

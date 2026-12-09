@@ -74,17 +74,17 @@ Formato de escrita:
 
 O recurso lido inclui também `id`, `createdAt` e `updatedAt`. `matchType`: `exact`, `contains` ou `pattern`. Ações e parâmetros:
 
-| Ação | Parâmetros |
-| --- | --- |
-| `sound.play` | `soundId: number` |
-| `music.play` | `query: string` |
-| `music.pause`, `music.resume`, `music.skip` | nenhum |
-| `playback.stop` | nenhum |
-| `playback.volume` | `volume: number` (0–100) |
-| `video.play` | `query: string` |
-| `video.stop` | nenhum |
-| `bot.move` | `channelId: string` |
-| `tts.speak` | `text: string` |
+| Ação                                        | Parâmetros               |
+| ------------------------------------------- | ------------------------ |
+| `sound.play`                                | `soundId: number`        |
+| `music.play`                                | `query: string`          |
+| `music.pause`, `music.resume`, `music.skip` | nenhum                   |
+| `playback.stop`                             | nenhum                   |
+| `playback.volume`                           | `volume: number` (0–100) |
+| `video.play`                                | `query: string`          |
+| `video.stop`                                | nenhum                   |
+| `bot.move`                                  | `channelId: string`      |
+| `tts.speak`                                 | `text: string`           |
 
 O backend deve validar permissões, cooldown, confiança, wake word, parâmetros dinâmicos e conflitos de prioridade. O frontend apenas configura e apresenta esses dados.
 

@@ -26,8 +26,8 @@ pub async fn require_auth(
         .map(axum_extra::extract::cookie::Cookie::value);
     let session = state.auth.authenticate_cookie(sid)?;
 
-    if request.method() == Method::PATCH
-        && ADMIN_PATCH_PATHS.contains(&path)
+    if (path.starts_with("/api/voice-triggers")
+        || (request.method() == Method::PATCH && ADMIN_PATCH_PATHS.contains(&path)))
         && session.role != "admin"
     {
         return Err(AppError::forbidden("Permissão de administrador necessária"));

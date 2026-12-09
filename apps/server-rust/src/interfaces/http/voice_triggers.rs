@@ -1,0 +1,458 @@
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use utoipa::ToSchema;
+
+use crate::app::AppState;
+use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
+use crate::domain::voice::models::{
+    InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
+    list_voice_models, remove_installed_model, start_catalog_model_install,
+    start_external_model_install,
+};
+use crate::domain::voice::ports::VoiceProvider;
+use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
+use crate::infrastructure::repositories::voice_triggers::{
+    VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
+};
+use crate::interfaces::http::auth::OkResponse;
+use crate::shared::error::{AppError, AppResult};
+use crate::shared::pagination::{PaginatedResponse, Pagination};
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SimulateVoiceRequest {
+    pub text: String,
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallVoiceModelRequest {
+    pub model_id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum UpdateVoiceTriggerBody {
+    Full(Box<VoiceTriggerInput>),
+    Toggle { enabled: bool },
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/voice-triggers/settings",
+            get(get_voice_settings).patch(patch_voice_settings),
+        )
+        .route("/api/voice-triggers/status", get(get_voice_status))
+        .route("/api/voice-triggers/providers", get(get_voice_providers))
+        .route("/api/voice-triggers/models", get(list_models))
+        .route("/api/voice-triggers/models/install", post(install_model))
+        .route(
+            "/api/voice-triggers/models/install-external",
+            post(install_external_model),
+        )
+        .route(
+            "/api/voice-triggers/models/{provider}/{id}",
+            axum::routing::delete(delete_model),
+        )
+        .route("/api/voice-triggers/simulate", post(simulate_voice_trigger))
+        .route("/api/voice-triggers/history", get(list_voice_history))
+        .route(
+            "/api/voice-triggers",
+            get(list_voice_triggers).post(create_voice_trigger),
+        )
+        .route(
+            "/api/voice-triggers/{id}",
+            axum::routing::patch(update_voice_trigger).delete(delete_voice_trigger),
+        )
+        .route(
+            "/api/voice-triggers/{id}/duplicate",
+            post(duplicate_voice_trigger),
+        )
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/settings",
+    responses((status = 200, body = VoiceSettings))
+)]
+pub async fn get_voice_settings(State(state): State<AppState>) -> AppResult<Json<VoiceSettings>> {
+    Ok(Json(state.voice.repo().get_settings()?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/voice-triggers/settings",
+    request_body = VoiceSettings,
+    responses(
+        (status = 200, body = VoiceSettings),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn patch_voice_settings(
+    State(state): State<AppState>,
+    Json(mut settings): Json<VoiceSettings>,
+) -> AppResult<Json<VoiceSettings>> {
+    validate_voice_settings(&mut settings)?;
+    let saved = state.voice.repo().save_settings(&settings)?;
+    if let Ok(val) = serde_json::to_value(&saved) {
+        state.broadcast("voice_triggers.settings.updated", val);
+    }
+    if let Ok(status) = state.voice.status(state.teamspeak.status().connected)
+        && let Ok(val) = serde_json::to_value(&status)
+    {
+        state.broadcast("voice_triggers.status.updated", val);
+    }
+    Ok(Json(saved))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/status",
+    responses((status = 200, body = VoiceRecognitionStatus))
+)]
+pub async fn get_voice_status(
+    State(state): State<AppState>,
+) -> AppResult<Json<VoiceRecognitionStatus>> {
+    let ts_connected = state.teamspeak.status().connected;
+    Ok(Json(state.voice.status(ts_connected)?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/providers",
+    responses((status = 200, body = Vec<VoiceProvider>))
+)]
+pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<VoiceProvider>> {
+    Json(state.voice.providers())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/models",
+    responses((status = 200, body = Vec<VoiceModelInfo>))
+)]
+pub async fn list_models(State(state): State<AppState>) -> Json<Vec<VoiceModelInfo>> {
+    Json(list_voice_models(&state.env.storage.data_root))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/install",
+    request_body = InstallVoiceModelRequest,
+    responses(
+        (status = 200, body = VoiceModelDownloadProgress),
+        (status = 400, body = crate::shared::error::ErrorBody),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn install_model(
+    State(state): State<AppState>,
+    Json(body): Json<InstallVoiceModelRequest>,
+) -> AppResult<Json<VoiceModelDownloadProgress>> {
+    let progress = start_catalog_model_install(state, &body.model_id)?;
+    Ok(Json(progress))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/install-external",
+    request_body = InstallExternalVoiceModelRequest,
+    responses(
+        (status = 200, body = VoiceModelDownloadProgress),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn install_external_model(
+    State(state): State<AppState>,
+    Json(body): Json<InstallExternalVoiceModelRequest>,
+) -> AppResult<Json<VoiceModelDownloadProgress>> {
+    let progress = start_external_model_install(state, &body)?;
+    Ok(Json(progress))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/voice-triggers/models/{provider}/{id}",
+    params(
+        ("provider" = String, Path, description = "Model provider (vosk | piper)"),
+        ("id" = String, Path, description = "Model identifier")
+    ),
+    responses(
+        (status = 200, body = OkResponse),
+        (status = 400, body = crate::shared::error::ErrorBody),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn delete_model(
+    State(state): State<AppState>,
+    Path((provider, id)): Path<(String, String)>,
+) -> AppResult<Json<OkResponse>> {
+    remove_installed_model(&state.env.storage.data_root, &provider, &id)?;
+    state.broadcast(
+        "voice_triggers.models.updated",
+        json!({ "provider": provider, "id": id }),
+    );
+    Ok(Json(OkResponse { ok: true }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers",
+    responses((status = 200, body = Vec<VoiceTrigger>))
+)]
+pub async fn list_voice_triggers(
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<VoiceTrigger>>> {
+    Ok(Json(state.voice.repo().list_triggers()?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers",
+    request_body = VoiceTriggerInput,
+    responses(
+        (status = 200, body = VoiceTrigger),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn create_voice_trigger(
+    State(state): State<AppState>,
+    Json(mut input): Json<VoiceTriggerInput>,
+) -> AppResult<Json<VoiceTrigger>> {
+    sanitize_trigger_input(&mut input);
+    ActionRegistry::validate_trigger_input(&input)?;
+    let created = state.voice.repo().create_trigger(&input)?;
+    state.broadcast("voice_triggers.changed", json!({ "id": created.id }));
+    Ok(Json(created))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/voice-triggers/{id}",
+    params(("id" = String, Path, description = "Voice trigger ID")),
+    responses(
+        (status = 200, body = VoiceTrigger),
+        (status = 400, body = crate::shared::error::ErrorBody),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn update_voice_trigger(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateVoiceTriggerBody>,
+) -> AppResult<Json<VoiceTrigger>> {
+    let updated = match body {
+        UpdateVoiceTriggerBody::Full(mut input) => {
+            sanitize_trigger_input(&mut input);
+            ActionRegistry::validate_trigger_input(&input)?;
+            state.voice.repo().update_trigger(&id, &input)?
+        }
+        UpdateVoiceTriggerBody::Toggle { enabled } => {
+            state.voice.repo().set_trigger_enabled(&id, enabled)?
+        }
+    }
+    .ok_or_else(|| AppError::not_found("Voice trigger não encontrado"))?;
+
+    state.broadcast("voice_triggers.changed", json!({ "id": updated.id }));
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/voice-triggers/{id}",
+    params(("id" = String, Path, description = "Voice trigger ID")),
+    responses(
+        (status = 200, body = OkResponse),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn delete_voice_trigger(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<OkResponse>> {
+    let removed = state.voice.repo().delete_trigger(&id)?;
+    if !removed {
+        return Err(AppError::not_found("Voice trigger não encontrado"));
+    }
+    state.broadcast("voice_triggers.changed", json!({ "id": id }));
+    Ok(Json(OkResponse { ok: true }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/{id}/duplicate",
+    params(("id" = String, Path, description = "Voice trigger ID")),
+    responses(
+        (status = 200, body = VoiceTrigger),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn duplicate_voice_trigger(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<VoiceTrigger>> {
+    let copy = state
+        .voice
+        .repo()
+        .duplicate_trigger(&id)?
+        .ok_or_else(|| AppError::not_found("Voice trigger não encontrado"))?;
+    state.broadcast("voice_triggers.changed", json!({ "id": copy.id }));
+    Ok(Json(copy))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/simulate",
+    request_body = SimulateVoiceRequest,
+    responses(
+        (status = 200, body = VoiceSimulationResult),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn simulate_voice_trigger(
+    State(state): State<AppState>,
+    Json(body): Json<SimulateVoiceRequest>,
+) -> AppResult<Json<VoiceSimulationResult>> {
+    let text = body.text.trim();
+    if text.is_empty() || text.len() > 1000 {
+        return Err(AppError::bad_request(
+            "Texto de simulação deve ter entre 1 e 1000 caracteres",
+        ));
+    }
+
+    let mut result = state
+        .voice
+        .simulate_text(text, body.dry_run, vec!["admin".to_owned()])?;
+
+    if !body.dry_run
+        && result.recognized
+        && let Some(ref matched) = result.matched_trigger
+    {
+        let settings = state.voice.repo().get_settings()?;
+        match ActionDispatcher::dispatch(
+            &state,
+            &matched.action,
+            &result.parameters,
+            &settings,
+            "voice-simulator",
+            Some("admin".to_owned()),
+        )
+        .await
+        {
+            Ok(detail) => result.message = detail,
+            Err(err) => {
+                result.message = format!("Erro ao executar ação: {err}");
+            }
+        }
+    }
+
+    state.broadcast("voice_triggers.executed", json!({}));
+    state.broadcast("history.updated", json!({}));
+    Ok(Json(result))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/history",
+    responses((status = 200, body = PaginatedResponse<VoiceHistoryEntry>))
+)]
+#[allow(clippy::implicit_hasher)]
+pub async fn list_voice_history(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<PaginatedResponse<VoiceHistoryEntry>>> {
+    let pagination = Pagination::from_query(&query)?;
+    Ok(Json(state.voice.repo().list_history(pagination)?))
+}
+
+fn sanitize_trigger_input(input: &mut VoiceTriggerInput) {
+    input.name = input.name.trim().to_owned();
+    input.description = input.description.trim().to_owned();
+    input.phrases = input
+        .phrases
+        .iter()
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+        .collect();
+    input.permissions = input
+        .permissions
+        .iter()
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+        .collect();
+    input.response_tts = input.response_tts.trim().to_owned();
+}
+
+fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
+    settings.language = settings.language.trim().to_owned();
+    settings.wake_word = settings.wake_word.trim().to_owned();
+    settings.stt_provider = settings.stt_provider.trim().to_ascii_lowercase();
+    settings.stt_model = settings.stt_model.trim().to_owned();
+    settings.tts_provider = settings.tts_provider.trim().to_ascii_lowercase();
+    settings.tts_model = settings.tts_model.trim().to_owned();
+    settings.tts_voice = settings.tts_voice.trim().to_owned();
+    settings.unrecognized_response_tts = settings.unrecognized_response_tts.trim().to_owned();
+
+    if settings.unrecognized_response_tts.len() > 500 {
+        return Err(AppError::bad_request(
+            "Resposta quando não entender excede 500 caracteres",
+        ));
+    }
+
+    if settings.language.len() < 2 || settings.language.len() > 20 {
+        return Err(AppError::bad_request("Idioma inválido"));
+    }
+    if settings.wake_word.is_empty() || settings.wake_word.len() > 100 {
+        return Err(AppError::bad_request("Palavra de ativação inválida"));
+    }
+    if !(0.0..=1.0).contains(&settings.wake_word_sensitivity) {
+        return Err(AppError::bad_request(
+            "Sensibilidade da wake word deve estar entre 0 e 1",
+        ));
+    }
+    if !(1..=60).contains(&settings.wake_word_timeout_seconds) {
+        return Err(AppError::bad_request(
+            "Timeout da wake word deve estar entre 1 e 60 segundos",
+        ));
+    }
+    if settings.stt_provider != "vosk" {
+        return Err(AppError::bad_request(
+            "Apenas o provider STT offline 'vosk' é suportado (sem Whisper, OpenAI ou LLMs)",
+        ));
+    }
+    if settings.stt_model.is_empty() {
+        return Err(AppError::bad_request("Modelo STT obrigatório"));
+    }
+    if !matches!(
+        settings.tts_provider.as_str(),
+        "piper" | "espeak-ng" | "espeak"
+    ) {
+        return Err(AppError::bad_request(
+            "Apenas providers TTS locais offline ('piper' ou 'espeak-ng') são suportados",
+        ));
+    }
+    if settings.tts_model.is_empty() || settings.tts_voice.is_empty() {
+        return Err(AppError::bad_request("Modelo e voz TTS são obrigatórios"));
+    }
+    if !(0.25..=4.0).contains(&settings.tts_speed) {
+        return Err(AppError::bad_request(
+            "Velocidade TTS deve estar entre 0.25 e 4.0",
+        ));
+    }
+    if settings.tts_volume > 100 {
+        return Err(AppError::bad_request("Volume TTS deve estar entre 0 e 100"));
+    }
+    Ok(())
+}

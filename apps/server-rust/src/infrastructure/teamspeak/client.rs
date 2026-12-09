@@ -9,9 +9,10 @@ use tokio::sync::mpsc;
 use utoipa::ToSchema;
 
 use crate::config::env::Environment;
+use crate::domain::voice::ports::RawTeamspeakVoicePacket;
 use crate::infrastructure::teamspeak::escape::escape_ts;
 use crate::infrastructure::teamspeak::protocol::connection::{
-    TsConnectOptions, TsConnectionHandle, TsLiveEvent, connect_teamspeak_with_events,
+    TsConnectOptions, TsConnectionHandle, TsLiveEvent, connect_teamspeak_with_events_and_voice,
 };
 use crate::infrastructure::teamspeak::protocol::identity::TsIdentity;
 use crate::infrastructure::teamspeak::voice_address::resolve_voice_address;
@@ -52,6 +53,7 @@ struct InnerTs {
     handle: Option<TsConnectionHandle>,
     client_id: u16,
     events_tx: Option<mpsc::UnboundedSender<TsLiveEvent>>,
+    voice_tx: Option<mpsc::Sender<RawTeamspeakVoicePacket>>,
 }
 
 #[derive(Clone)]
@@ -78,6 +80,7 @@ impl TeamSpeakManager {
                 handle: None,
                 client_id: 0,
                 events_tx: None,
+                voice_tx: None,
             })),
             started_at: Instant::now(),
         }
@@ -89,6 +92,14 @@ impl TeamSpeakManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.events_tx = Some(tx);
+    }
+
+    pub fn set_voice_sender(&self, tx: mpsc::Sender<RawTeamspeakVoicePacket>) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.voice_tx = Some(tx);
     }
 
     pub fn own_uid(&self) -> Option<String> {
@@ -247,16 +258,16 @@ impl TeamSpeakManager {
             default_channel_password: env.ts_channel_password.clone(),
         };
 
-        let events_tx = {
+        let (events_tx, voice_tx) = {
             let guard = self
                 .inner
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.events_tx.clone()
+            (guard.events_tx.clone(), guard.voice_tx.clone())
         };
 
         tracing::info!(%address, nickname, "connecting to TeamSpeak server");
-        match connect_teamspeak_with_events(identity, opts, events_tx).await {
+        match connect_teamspeak_with_events_and_voice(identity, opts, events_tx, voice_tx).await {
             Ok((handle, clid)) => {
                 let (_, _, _, channel_id) = handle.snapshot();
                 let mut guard = self

@@ -3,28 +3,54 @@ use std::time::Duration;
 
 use soundbot_server::infrastructure::teamspeak::webrtc_publisher::{IceConfig, WebRtcPublisher};
 use soundbot_server::infrastructure::tls::initialize_crypto_provider;
-use webrtc::api::APIBuilder;
-use webrtc::api::media_engine::MediaEngine;
-use webrtc::peer_connection::RTCPeerConnection;
-use webrtc::peer_connection::configuration::RTCConfiguration;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::{
+    MediaEngine, PeerConnection as RTCPeerConnection, PeerConnectionBuilder,
+    PeerConnectionEventHandler, RTCIceGatheringState, RTCPeerConnectionState,
+    RTCSessionDescription,
+};
 
-async fn connect_viewer(publisher: &WebRtcPublisher) -> Arc<RTCPeerConnection> {
+struct GatherEvents {
+    gathered: tokio::sync::mpsc::Sender<()>,
+    connected: tokio::sync::mpsc::Sender<()>,
+}
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for GatherEvents {
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        if state == RTCPeerConnectionState::Connected {
+            let _ = self.connected.try_send(());
+        }
+    }
+    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+        if state == RTCIceGatheringState::Complete {
+            let _ = self.gathered.try_send(());
+        }
+    }
+}
+
+async fn connect_viewer(
+    publisher: &WebRtcPublisher,
+) -> (Arc<dyn RTCPeerConnection>, tokio::sync::mpsc::Receiver<()>) {
     let mut media_engine = MediaEngine::default();
     media_engine.register_default_codecs().expect("codecs");
-    let api = APIBuilder::new().with_media_engine(media_engine).build();
-    let viewer = Arc::new(
-        api.new_peer_connection(RTCConfiguration::default())
-            .await
-            .expect("viewer peer"),
-    );
+    let (gathered_tx, mut gathered) = tokio::sync::mpsc::channel(1);
+    let (connected, connected_rx) = tokio::sync::mpsc::channel(1);
+    let viewer = Box::pin(
+        PeerConnectionBuilder::new()
+            .with_media_engine(media_engine)
+            .with_handler(Arc::new(GatherEvents {
+                gathered: gathered_tx,
+                connected,
+            }))
+            .with_udp_addrs(vec!["0.0.0.0:0"])
+            .build(),
+    )
+    .await
+    .expect("viewer peer");
     let offer = publisher.create_offer_for_viewer(1).await.expect("offer");
     viewer
         .set_remote_description(RTCSessionDescription::offer(offer).expect("parse offer"))
         .await
         .expect("remote offer");
-    let mut gathered = viewer.gathering_complete_promise().await;
     let answer = viewer.create_answer(None).await.expect("answer");
     viewer
         .set_local_description(answer)
@@ -38,7 +64,7 @@ async fn connect_viewer(publisher: &WebRtcPublisher) -> Arc<RTCPeerConnection> {
         .set_remote_answer(1, answer.sdp)
         .await
         .expect("publisher remote answer");
-    viewer
+    (Arc::new(viewer), connected_rx)
 }
 
 // A separate integration-test process starts without a default CryptoProvider.
@@ -67,15 +93,12 @@ async fn publisher_initializes_crypto_provider_and_completes_dtls_handshake() {
     // Exercise the same implicit verifier builder called by the DTLS transport.
     let _verifier =
         rustls::client::WebPkiServerVerifier::builder(Arc::new(rustls::RootCertStore::empty()));
-    let viewer = connect_viewer(&publisher).await;
-    let connected = tokio::time::timeout(Duration::from_secs(10), async {
-        while viewer.connection_state() != RTCPeerConnectionState::Connected {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+    let (viewer, mut connected_rx) = connect_viewer(&publisher).await;
+    let connected = tokio::time::timeout(Duration::from_secs(10), connected_rx.recv()).await;
     // Release sockets and transport tasks even if the handshake times out.
     publisher.close_all().await;
     viewer.close().await.expect("close viewer");
-    connected.expect("complete ICE and DTLS handshake without Rustls provider panic");
+    connected
+        .expect("complete ICE and DTLS handshake without Rustls provider panic")
+        .expect("connected event");
 }
