@@ -32,6 +32,9 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
   const client = useQueryClient();
   const defaults = useRef<Settings>({
     ...initial,
+    wakeWordProvider: initial.wakeWordProvider ?? "vosk",
+    wakeWordModel: initial.wakeWordModel ?? "vosk-model-small-pt-0.3",
+    whisperThreads: initial.whisperThreads ?? 2,
     unrecognizedResponseTts: initial.unrecognizedResponseTts ?? "não entendi",
   }).current;
   const save = useMutation({
@@ -40,6 +43,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
       client.setQueryData(["/voice-triggers/settings"], settings);
       void client.invalidateQueries({ queryKey: ["/voice-triggers/status"], exact: true });
       void client.invalidateQueries({ queryKey: ["/voice-triggers/providers"], exact: true });
+      void client.invalidateQueries({ queryKey: ["/voice-triggers/models"], exact: true });
     },
   });
   const form = useAppForm({
@@ -54,7 +58,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
     },
   });
 
-  const installedSttModels = models.filter((m) => m.installed && m.provider === "vosk");
+  const installedWakeWordModels = models.filter((m) => m.installed && m.provider === "vosk");
 
   return (
     <Panel
@@ -65,100 +69,74 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
         void form.handleSubmit();
       }}
     >
-      <SectionHeading
-        id="voice-settings-title"
-        title="Configurações de voz"
-        description="O processamento acontece no serviço do bot; esta página nunca solicita acesso ao microfone."
-      />
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <SectionHeading
+          id="voice-settings-title"
+          title="Configurações de voz"
+          description="O processamento acontece offline no serviço do bot; esta página nunca solicita acesso ao microfone."
+        />
+        <Link
+          to="/voice-models"
+          className="text-xs font-medium text-indigo-300 transition-colors hover:text-indigo-200 hover:underline"
+        >
+          Gerenciar ou instalar modelos →
+        </Link>
+      </div>
       <div className="grid gap-6">
-        <section aria-labelledby="voice-recognition-title">
+        <form.AppField name="enabled">
+          {(input) => (
+            <input.SwitchInput
+              id="voice-enabled"
+              label="Habilitar reconhecimento globalmente"
+              description="Permite que o bot processe comandos mesmo com esta página fechada."
+              tooltip="Ativa ou pausa o reconhecimento de voz no servidor. Começa desativado por padrão por privacidade; o bot só processa áudio no TeamSpeak quando ligado."
+            />
+          )}
+        </form.AppField>
+
+        <section className="border-t border-[#2c3749] pt-6" aria-labelledby="wake-word-title">
           <h3
-            id="voice-recognition-title"
+            id="wake-word-title"
             className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
           >
-            Reconhecimento de voz
+            Wake Word
           </h3>
-          <form.AppField name="enabled">
-            {(input) => (
-              <input.SwitchInput
-                id="voice-enabled"
-                label="Habilitar reconhecimento globalmente"
-                description="Permite que o bot processe comandos mesmo com esta página fechada."
-                tooltip="Ativa ou pausa o reconhecimento de voz no servidor. Começa desativado por padrão por privacidade; o bot só processa áudio no TeamSpeak quando ligado."
-              />
-            )}
-          </form.AppField>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="grid gap-2" htmlFor="voice-language">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="grid gap-2" htmlFor="voice-wake-provider">
               <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-                Idioma
+                Provider de Wake Word
                 <FieldHelp
-                  label="Idioma"
-                  text="Idioma esperado nas falas do canal (padrão: Português do Brasil pt-BR). Deve corresponder ao modelo Vosk instalado."
+                  label="Provider de Wake Word"
+                  text="Motor leve usado continuamente para detectar apenas a palavra de ativação com baixo consumo de CPU."
                 />
               </span>
-              <form.AppField name="language">
+              <form.AppField name="wakeWordProvider">
                 {(input) => (
-                  <input.SelectInput id="voice-language" className={field}>
-                    <option value="pt-BR">Português (Brasil)</option>
-                    <option value="en-US">English (US)</option>
-                    <option value="es-ES">Español</option>
+                  <input.SelectInput id="voice-wake-provider" className={field}>
+                    <option value="vosk">Vosk Offline (Contínuo)</option>
                   </input.SelectInput>
                 )}
               </form.AppField>
             </label>
-            <label className="grid gap-2" htmlFor="voice-recognition-mode">
+            <label className="grid gap-2" htmlFor="voice-wake-model">
               <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-                Modo de reconhecimento
+                Modelo de Wake Word
                 <FieldHelp
-                  label="Modo de reconhecimento"
-                  text="Gramática restrita (padrão): limita o Vosk às frases dos triggers ativos e à wake word, reduzindo falsos positivos e CPU. Reconhecimento livre: permite ditar termos abertos como nomes de músicas em {query}."
+                  label="Modelo de Wake Word"
+                  text="Modelo Vosk compacto usado para detectar a palavra de ativação."
                 />
               </span>
-              <form.AppField name="recognitionMode">
-                {(input) => (
-                  <input.SelectInput id="voice-recognition-mode" className={field}>
-                    <option value="restricted">Gramática restrita (padrão)</option>
-                    <option value="free">Reconhecimento livre (Vosk)</option>
-                  </input.SelectInput>
-                )}
-              </form.AppField>
-            </label>
-            <label className="grid gap-2" htmlFor="voice-stt-provider">
-              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-                Provider STT (Offline)
-                <FieldHelp
-                  label="Provider STT"
-                  text="Motor offline de Speech-to-Text usado pelo bot. Apenas o Vosk local é suportado — nenhum áudio é enviado para nuvem ou LLMs."
-                />
-              </span>
-              <form.AppField name="sttProvider">
-                {(input) => (
-                  <input.SelectInput id="voice-stt-provider" className={field}>
-                    <option value="vosk">Vosk Offline</option>
-                  </input.SelectInput>
-                )}
-              </form.AppField>
-            </label>
-            <label className="grid gap-2" htmlFor="voice-stt-model">
-              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-                Modelo STT
-                <FieldHelp
-                  label="Modelo STT"
-                  text="Selecione um modelo Vosk instalado no servidor. Você pode baixar outros modelos na tela Modelos."
-                />
-              </span>
-              <form.AppField name="sttModel">
+              <form.AppField name="wakeWordModel">
                 {(input) => {
                   const current = input.state.value;
-                  const hasCurrent = installedSttModels.some((m) => m.id === current);
+                  const hasCurrent = installedWakeWordModels.some((m) => m.id === current);
 
                   return (
-                    <input.SelectInput id="voice-stt-model" className={field}>
+                    <input.SelectInput id="voice-wake-model" className={field}>
                       {!hasCurrent && current && (
                         <option value={current}>{current} (não instalado)</option>
                       )}
-                      {installedSttModels.map((model) => (
+                      {installedWakeWordModels.map((model) => (
                         <option key={model.id} value={model.id}>
                           {model.name}
                         </option>
@@ -168,17 +146,6 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                 }}
               </form.AppField>
             </label>
-          </div>
-        </section>
-
-        <section className="border-t border-[#2c3749] pt-6" aria-labelledby="wake-word-title">
-          <h3
-            id="wake-word-title"
-            className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
-          >
-            Wake Word e Speech-to-Text
-          </h3>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <form.AppField name="wakeWord">
               {(input) => (
                 <input.TextInput
@@ -201,28 +168,184 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                 />
               )}
             </form.AppField>
-            <form.AppField name="wakeWordTimeoutSeconds">
-              {(input) => (
-                <input.NumberInput
-                  id="voice-wake-timeout"
-                  label="Tempo para o comando (s)"
-                  tooltip="Janela em segundos (1 a 60) que o bot permanece aguardando o comando após ouvir a palavra de ativação (ex.: 6s)."
-                  min={1}
-                  max={60}
-                />
-              )}
-            </form.AppField>
-            <form.AppField name="unrecognizedResponseTts">
-              {(input) => (
-                <input.TextInput
-                  id="voice-unrecognized-response"
-                  label="Resposta quando não entender"
-                  placeholder="não entendi"
-                  tooltip="Frase falada pelo bot via TTS no TeamSpeak quando a wake word é ativada mas o comando não corresponde a nenhum trigger. Padrão: 'não entendi'. Deixe vazio para não falar nada."
-                />
-              )}
-            </form.AppField>
           </div>
+        </section>
+
+        <section className="border-t border-[#2c3749] pt-6" aria-labelledby="command-stt-title">
+          <h3
+            id="command-stt-title"
+            className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
+          >
+            Command STT
+          </h3>
+          <form.Subscribe selector={(state) => state.values.sttProvider}>
+            {(sttProvider) => {
+              const isWhisper = sttProvider === "whisper";
+              const installedCommandModels = models.filter(
+                (m) => m.installed && m.kind === "stt" && m.provider === sttProvider,
+              );
+
+              return (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="grid gap-2" htmlFor="voice-stt-provider">
+                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                      Provider STT (Offline)
+                      <FieldHelp
+                        label="Provider STT"
+                        text="Vosk: ultra leve em português. Whisper: acionado sob demanda após a wake word para reconhecer comandos multilíngues (ex.: músicas e artistas em inglês)."
+                      />
+                    </span>
+                    <form.AppField name="sttProvider">
+                      {(input) => (
+                        <select
+                          id="voice-stt-provider"
+                          className={field}
+                          value={input.state.value}
+                          onBlur={input.handleBlur}
+                          onChange={(event) => {
+                            const nextProvider = event.target.value as "vosk" | "whisper";
+                            input.handleChange(nextProvider);
+
+                            const nextModels = models.filter(
+                              (m) => m.installed && m.kind === "stt" && m.provider === nextProvider,
+                            );
+                            const preferred =
+                              nextModels.find((m) => m.id === "ggml-base-q5_1.bin") ??
+                              nextModels[0];
+
+                            if (preferred) {
+                              form.setFieldValue("sttModel", preferred.id);
+                            } else if (nextProvider === "whisper") {
+                              form.setFieldValue("sttModel", "ggml-base-q5_1.bin");
+                            } else {
+                              form.setFieldValue("sttModel", "vosk-model-small-pt-0.3");
+                            }
+
+                            if (nextProvider === "vosk" && form.state.values.language === "auto") {
+                              form.setFieldValue("language", "pt-BR");
+                            }
+                          }}
+                        >
+                          <option value="vosk">Vosk Offline</option>
+                          <option value="whisper">Whisper Offline (Multilíngue)</option>
+                        </select>
+                      )}
+                    </form.AppField>
+                  </label>
+                  <label className="grid gap-2" htmlFor="voice-stt-model">
+                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                      Modelo STT
+                      <FieldHelp
+                        label="Modelo STT"
+                        text={
+                          isWhisper
+                            ? "Modelo GGML multilíngue do Whisper instalado no servidor (recomendado: ggml-base-q5_1.bin). Baixe na tela Modelos."
+                            : "Selecione um modelo Vosk instalado no servidor. Você pode baixar outros modelos na tela Modelos."
+                        }
+                      />
+                    </span>
+                    <form.AppField name="sttModel">
+                      {(input) => {
+                        const current = input.state.value;
+                        const hasCurrent = installedCommandModels.some((m) => m.id === current);
+
+                        return (
+                          <input.SelectInput id="voice-stt-model" className={field}>
+                            {!hasCurrent && current && (
+                              <option value={current}>{current} (não instalado)</option>
+                            )}
+                            {installedCommandModels.length === 0 && !current && (
+                              <option value="">Nenhum modelo instalado</option>
+                            )}
+                            {installedCommandModels.map((model) => (
+                              <option key={model.id} value={model.id}>
+                                {model.name}
+                              </option>
+                            ))}
+                          </input.SelectInput>
+                        );
+                      }}
+                    </form.AppField>
+                  </label>
+                  <label className="grid gap-2" htmlFor="voice-language">
+                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                      Idioma
+                      <FieldHelp
+                        label="Idioma"
+                        text={
+                          isWhisper
+                            ? "Português (pt-BR) é recomendado para comandos curtos com nomes estrangeiros; Detecção automática identifica o idioma por fala sem traduzir."
+                            : "Idioma esperado nas falas do canal (padrão: Português do Brasil pt-BR). Deve corresponder ao modelo Vosk instalado."
+                        }
+                      />
+                    </span>
+                    <form.AppField name="language">
+                      {(input) => (
+                        <input.SelectInput id="voice-language" className={field}>
+                          {isWhisper && <option value="auto">Detecção automática (Whisper)</option>}
+                          <option value="pt-BR">Português (Brasil)</option>
+                          <option value="en-US">English (US)</option>
+                          <option value="es-ES">Español</option>
+                        </input.SelectInput>
+                      )}
+                    </form.AppField>
+                  </label>
+                  <form.AppField name="wakeWordTimeoutSeconds">
+                    {(input) => (
+                      <input.NumberInput
+                        id="voice-wake-timeout"
+                        label="Tempo máximo do comando (s)"
+                        tooltip="Janela em segundos (1 a 60) que o bot permanece aguardando e capturando o comando após ouvir a palavra de ativação (ex.: 6s)."
+                        min={1}
+                        max={60}
+                      />
+                    )}
+                  </form.AppField>
+                  {isWhisper ? (
+                    <form.AppField name="whisperThreads">
+                      {(input) => (
+                        <input.NumberInput
+                          id="voice-whisper-threads"
+                          label="Threads CPU (Whisper)"
+                          tooltip="Quantidade de threads de CPU dedicadas à inferência do Whisper (1 a 8). No Raspberry Pi 5, 2 threads é o valor inicial recomendado para não afetar o áudio do TeamSpeak."
+                          min={1}
+                          max={8}
+                        />
+                      )}
+                    </form.AppField>
+                  ) : (
+                    <label className="grid gap-2" htmlFor="voice-recognition-mode">
+                      <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                        Modo de reconhecimento
+                        <FieldHelp
+                          label="Modo de reconhecimento"
+                          text="Gramática restrita (padrão): limita o Vosk às frases dos triggers ativos e à wake word, reduzindo falsos positivos e CPU. Reconhecimento livre: permite ditar termos abertos como nomes de músicas em {query}."
+                        />
+                      </span>
+                      <form.AppField name="recognitionMode">
+                        {(input) => (
+                          <input.SelectInput id="voice-recognition-mode" className={field}>
+                            <option value="restricted">Gramática restrita (padrão)</option>
+                            <option value="free">Reconhecimento livre (Vosk)</option>
+                          </input.SelectInput>
+                        )}
+                      </form.AppField>
+                    </label>
+                  )}
+                  <form.AppField name="unrecognizedResponseTts">
+                    {(input) => (
+                      <input.TextInput
+                        id="voice-unrecognized-response"
+                        label="Resposta quando não entender"
+                        placeholder="não entendi"
+                        tooltip="Frase falada pelo bot via TTS no TeamSpeak quando a wake word é ativada mas o comando não corresponde a nenhum trigger. Padrão: 'não entendi'. Deixe vazio para não falar nada."
+                      />
+                    )}
+                  </form.AppField>
+                </div>
+              );
+            }}
+          </form.Subscribe>
         </section>
 
         <section className="border-t border-[#2c3749] pt-6" aria-labelledby="voice-tts-title">
@@ -233,12 +356,6 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
             >
               Text-to-Speech
             </h3>
-            <Link
-              to="/voice-models"
-              className="text-xs font-medium text-indigo-300 transition-colors hover:text-indigo-200 hover:underline"
-            >
-              Gerenciar ou instalar modelos →
-            </Link>
           </div>
           <form.AppField name="ttsEnabled">
             {(input) => (

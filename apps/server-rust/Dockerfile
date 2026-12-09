@@ -17,8 +17,10 @@ RUN --mount=type=cache,id=rust-apt-cache-${TARGETARCH},target=/var/cache/apt,sha
     && apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
+        clang \
         cmake \
         curl \
+        libclang-dev \
         pkg-config \
         libssl-dev
 

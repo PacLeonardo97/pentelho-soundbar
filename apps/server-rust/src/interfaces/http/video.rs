@@ -20,9 +20,7 @@ use crate::domain::video::player::{VideoPlaybackStatus, VideoPlayerState};
 use crate::infrastructure::music_provider::{
     resolve_youtube_video_with_ytdlp, search_youtube_videos_with_ytdlp,
 };
-use crate::infrastructure::repositories::queue::{
-    MAX_UNIFIED_QUEUE_SIZE, MediaQueueRecord, MediaQueueRepository, MediaQueueRequestContext,
-};
+use crate::infrastructure::repositories::queue::{MediaQueueRecord, MediaQueueRequestContext};
 use crate::infrastructure::repositories::video::{VideoHistoryItem, VideoItem, VideoRepository};
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
@@ -261,8 +259,7 @@ pub async fn list_video_queue(
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<PaginatedResponse<Value>>> {
     let pagination = Pagination::from_query(&query)?;
-    let repo = MediaQueueRepository::new(state.db.clone());
-    Ok(Json(repo.list(pagination)?))
+    Ok(Json(state.queue.list(pagination)?))
 }
 
 #[utoipa::path(post, path = "/api/videos/queue", request_body = PlayVideoRequest, responses((status = 200, body = OkResponse)))]
@@ -290,29 +287,27 @@ pub async fn enqueue_video(
                 state_bg.broadcast("video:error", json!({ "error": err.to_string() }));
             }
         });
-        state.broadcast("video:queue", json!({}));
+        crate::domain::queue::broadcast_queue_changed(&state);
         return Ok(Json(OkResponse { ok: true }));
     }
 
-    let repo = MediaQueueRepository::new(state.db.clone());
-    repo.add(
-        &MediaQueueRecord {
-            id: Uuid::new_v4().to_string(),
-            kind: "video".to_owned(),
-            payload: serde_json::to_value(&item)?,
-            request: MediaQueueRequestContext {
-                requested_by: "web".to_owned(),
-                requested_name: Some("admin".to_owned()),
-                source: "web".to_owned(),
-                command_name: None,
-                command_id: None,
-            },
+    let record = MediaQueueRecord {
+        id: Uuid::now_v7().to_string(),
+        kind: "video".to_owned(),
+        resource_id: Some(item.id.clone()),
+        provider: Some(item.provider.clone()),
+        payload: serde_json::to_value(&item)?,
+        request: MediaQueueRequestContext {
+            requested_by: "web".to_owned(),
+            requested_name: Some("admin".to_owned()),
+            source: "web".to_owned(),
+            command_name: None,
+            command_id: None,
+            channel_id: state.teamspeak.status().channel_id,
+            correlation_id: None,
         },
-        false,
-        MAX_UNIFIED_QUEUE_SIZE,
-    )?;
-    state.broadcast("video:queue", json!({}));
-    state.prefetch.sync(&state);
+    };
+    state.queue.enqueue(&state, &record, false)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -322,9 +317,7 @@ pub async fn reorder_video_queue(
     Json(body): Json<VideoReorderRequest>,
 ) -> AppResult<Json<OkResponse>> {
     let ids: Vec<String> = body.ids.into_iter().map(|i| i.to_string()).collect();
-    MediaQueueRepository::new(state.db.clone()).reorder(&ids)?;
-    state.broadcast("video:queue", json!({}));
-    state.prefetch.sync(&state);
+    state.queue.reorder(&state, &ids)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -333,17 +326,13 @@ pub async fn remove_video_queue_item(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<OkResponse>> {
-    MediaQueueRepository::new(state.db.clone()).remove(&id.to_string())?;
-    state.broadcast("video:queue", json!({}));
-    state.prefetch.sync(&state);
+    state.queue.remove(&state, &id.to_string())?;
     Ok(Json(OkResponse { ok: true }))
 }
 
 #[utoipa::path(delete, path = "/api/videos/queue", responses((status = 200, body = OkResponse)))]
 pub async fn clear_video_queue(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    MediaQueueRepository::new(state.db.clone()).clear()?;
-    state.broadcast("video:queue", json!({}));
-    state.prefetch.sync(&state);
+    state.queue.clear(&state)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -415,11 +404,10 @@ pub async fn resume_video(State(state): State<AppState>) -> AppResult<Json<Video
 #[utoipa::path(post, path = "/api/videos/player/next", responses((status = 200, body = VideoPlaybackStatus)))]
 pub async fn next_video(State(state): State<AppState>) -> AppResult<Json<VideoPlaybackStatus>> {
     let _ = state.video_player.stop_broadcast(&state).await;
-    let repo = MediaQueueRepository::new(state.db.clone());
-    if let Some(next_record) = repo.take_next_video()?
+    if let Some(next_record) = state.queue.dequeue_video()?
         && let Ok(next_item) = serde_json::from_value::<VideoItem>(next_record.payload)
     {
-        state.broadcast("video:queue", json!({}));
+        crate::domain::queue::broadcast_queue_changed(&state);
         let status = state
             .video_player
             .start_broadcast(&state, next_item)
@@ -436,7 +424,7 @@ pub async fn previous_video(State(state): State<AppState>) -> Json<VideoPlayback
 
 #[utoipa::path(post, path = "/api/videos/player/shuffle", responses((status = 200, body = OkResponse)))]
 pub async fn shuffle_video(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    MediaQueueRepository::new(state.db.clone()).shuffle()?;
+    state.queue.shuffle(&state)?;
     Ok(Json(OkResponse { ok: true }))
 }
 

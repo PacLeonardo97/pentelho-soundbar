@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
+use crate::domain::history::{HistorySource, now_utc_iso_ms};
 use crate::infrastructure::db::Database;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::pagination::{PaginatedResponse, Pagination};
@@ -23,12 +24,20 @@ pub struct MediaQueueRequestContext {
     pub command_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaQueueRecord {
     pub id: String,
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub payload: Value,
     pub request: MediaQueueRequestContext,
 }
@@ -49,7 +58,13 @@ impl MediaQueueRepository {
 
     pub fn add(&self, record: &MediaQueueRecord, front: bool, limit: usize) -> AppResult<()> {
         let payload_json = serde_json::to_string(&record.payload)?;
-        let request_json = serde_json::to_string(&record.request)?;
+        let metadata_json = serde_json::to_string(&serde_json::json!({
+            "commandName": record.request.command_name,
+            "commandId": record.request.command_id,
+        }))?;
+        let source = HistorySource::from_str_lossy(&record.request.source);
+        let now = now_utc_iso_ms();
+
         self.db.with_app_conn(|conn| {
             let current = count_in_conn(conn)?;
             if current >= limit {
@@ -57,7 +72,10 @@ impl MediaQueueRepository {
             }
             let tx = conn.unchecked_transaction()?;
             let position: i64 = if front {
-                tx.execute("UPDATE media_queue SET position = position + 1", [])?;
+                tx.execute(
+                    "UPDATE media_queue SET position = position + 1, updated_at = ?1",
+                    params![now],
+                )?;
                 0
             } else {
                 tx.query_row(
@@ -67,9 +85,27 @@ impl MediaQueueRepository {
                 )?
             };
             tx.execute(
-                "INSERT INTO media_queue(id, kind, position, payload_json, request_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![record.id, record.kind, position, payload_json, request_json],
+                "INSERT INTO media_queue ( \
+                    id, kind, position, resource_id, provider, requested_by, requested_name, \
+                    source, channel_id, correlation_id, payload_json, metadata_json, \
+                    created_at, updated_at \
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    record.id,
+                    record.kind,
+                    position,
+                    record.resource_id,
+                    record.provider,
+                    record.request.requested_by,
+                    record.request.requested_name,
+                    source.as_str(),
+                    record.request.channel_id,
+                    record.request.correlation_id,
+                    payload_json,
+                    metadata_json,
+                    now,
+                    now,
+                ],
             )?;
             tx.commit()?;
             Ok(())
@@ -84,7 +120,9 @@ impl MediaQueueRepository {
         self.db.with_app_conn(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT id, kind, payload_json, request_json FROM media_queue \
+                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
+                            source, channel_id, correlation_id, payload_json, metadata_json \
+                     FROM media_queue \
                      ORDER BY position ASC, id ASC LIMIT 1",
                     [],
                     parse_queue_row,
@@ -98,7 +136,9 @@ impl MediaQueueRepository {
             let tx = conn.unchecked_transaction()?;
             let next = tx
                 .query_row(
-                    "SELECT id, kind, payload_json, request_json FROM media_queue \
+                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
+                            source, channel_id, correlation_id, payload_json, metadata_json \
+                     FROM media_queue \
                      WHERE kind IN ('sound', 'music') \
                      ORDER BY position ASC, id ASC LIMIT 1",
                     [],
@@ -118,7 +158,9 @@ impl MediaQueueRepository {
             let tx = conn.unchecked_transaction()?;
             let next = tx
                 .query_row(
-                    "SELECT id, kind, payload_json, request_json FROM media_queue \
+                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
+                            source, channel_id, correlation_id, payload_json, metadata_json \
+                     FROM media_queue \
                      WHERE kind = 'video' \
                      ORDER BY position ASC, id ASC LIMIT 1",
                     [],
@@ -138,7 +180,9 @@ impl MediaQueueRepository {
             let tx = conn.unchecked_transaction()?;
             let existing = tx
                 .query_row(
-                    "SELECT id, kind, payload_json, request_json FROM media_queue WHERE id = ?1",
+                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
+                            source, channel_id, correlation_id, payload_json, metadata_json \
+                     FROM media_queue WHERE id = ?1",
                     params![id],
                     parse_queue_row,
                 )
@@ -162,6 +206,7 @@ impl MediaQueueRepository {
     }
 
     pub fn reorder(&self, ids: &[String]) -> AppResult<()> {
+        let now = now_utc_iso_ms();
         self.db.with_app_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             let current: HashSet<String> =
@@ -178,8 +223,8 @@ impl MediaQueueRepository {
             for (index, id) in ids.iter().enumerate() {
                 let pos = i64::try_from(index).unwrap_or(i64::MAX);
                 tx.execute(
-                    "UPDATE media_queue SET position = ?1 WHERE id = ?2",
-                    params![pos, id],
+                    "UPDATE media_queue SET position = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![pos, now, id],
                 )?;
             }
             tx.commit()?;
@@ -203,7 +248,9 @@ impl MediaQueueRepository {
             let limit_i64 = i64::try_from(pagination.limit).unwrap_or(i64::MAX);
             let offset_i64 = i64::try_from(pagination.offset).unwrap_or(i64::MAX);
             let mut stmt = conn.prepare(
-                "SELECT id, kind, payload_json, request_json FROM media_queue \
+                "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
+                        source, channel_id, correlation_id, payload_json, metadata_json \
+                 FROM media_queue \
                  ORDER BY position ASC, id ASC LIMIT ?1 OFFSET ?2",
             )?;
             let records = stmt
@@ -225,7 +272,9 @@ fn count_in_conn(conn: &Connection) -> AppResult<usize> {
 
 fn entries_in_conn(conn: &Connection) -> AppResult<Vec<MediaQueueRecord>> {
     let mut stmt = conn.prepare(
-        "SELECT id, kind, payload_json, request_json FROM media_queue ORDER BY position ASC, id ASC",
+        "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
+                source, channel_id, correlation_id, payload_json, metadata_json \
+         FROM media_queue ORDER BY position ASC, id ASC",
     )?;
     let rows = stmt
         .query_map([], parse_queue_row)?
@@ -236,22 +285,41 @@ fn entries_in_conn(conn: &Connection) -> AppResult<Vec<MediaQueueRecord>> {
 fn parse_queue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaQueueRecord> {
     let id: String = row.get(0)?;
     let kind: String = row.get(1)?;
-    let payload_json: String = row.get(2)?;
-    let request_json: String = row.get(3)?;
-    let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
-    let request: MediaQueueRequestContext =
-        serde_json::from_str(&request_json).unwrap_or(MediaQueueRequestContext {
-            requested_by: "admin".to_owned(),
-            requested_name: None,
-            source: "web".to_owned(),
-            command_name: None,
-            command_id: None,
-        });
+    let resource_id: Option<String> = row.get(2)?;
+    let provider: Option<String> = row.get(3)?;
+    let requested_by: String = row.get(4)?;
+    let requested_name: Option<String> = row.get(5)?;
+    let source: String = row.get(6)?;
+    let channel_id: Option<String> = row.get(7)?;
+    let correlation_id: Option<String> = row.get(8)?;
+    let payload_json: String = row.get(9)?;
+    let metadata_json: String = row.get(10)?;
+
+    let payload: Value =
+        serde_json::from_str(&payload_json).unwrap_or_else(|_| Value::Object(Map::new()));
+    let meta: Value =
+        serde_json::from_str(&metadata_json).unwrap_or_else(|_| Value::Object(Map::new()));
+    let command_name = meta
+        .get("commandName")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let command_id = meta.get("commandId").and_then(Value::as_i64);
+
     Ok(MediaQueueRecord {
         id,
         kind,
+        resource_id,
+        provider,
         payload,
-        request,
+        request: MediaQueueRequestContext {
+            requested_by,
+            requested_name,
+            source,
+            command_name,
+            command_id,
+            channel_id,
+            correlation_id,
+        },
     })
 }
 
@@ -259,6 +327,12 @@ fn to_unified_item(conn: &Connection, record: &MediaQueueRecord) -> AppResult<Va
     let mut item = Map::new();
     item.insert("id".to_owned(), Value::String(record.id.clone()));
     item.insert("kind".to_owned(), Value::String(record.kind.clone()));
+    if let Some(ref res_id) = record.resource_id {
+        item.insert("resourceId".to_owned(), Value::String(res_id.clone()));
+    }
+    if let Some(ref corr) = record.request.correlation_id {
+        item.insert("correlationId".to_owned(), Value::String(corr.clone()));
+    }
     item.insert(
         "requestedBy".to_owned(),
         Value::String(record.request.requested_by.clone()),
@@ -288,18 +362,29 @@ fn populate_video_item(item: &mut Map<String, Value>, record: &MediaQueueRecord)
         .unwrap_or("Vídeo")
         .to_owned();
     let provider = record
-        .payload
-        .get("provider")
-        .and_then(Value::as_str)
-        .unwrap_or("local")
-        .to_owned();
+        .provider
+        .clone()
+        .or_else(|| {
+            record
+                .payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "local".to_owned());
     #[allow(clippy::cast_possible_truncation)]
     let duration_ms = record
         .payload
-        .get("duration")
-        .and_then(Value::as_f64)
-        .filter(|d| *d > 0.0 && d.is_finite())
-        .map(|d| (d * 1000.0).round() as i64);
+        .get("durationMs")
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            record
+                .payload
+                .get("duration")
+                .and_then(Value::as_f64)
+                .filter(|d| *d > 0.0 && d.is_finite())
+                .map(|d| (d * 1000.0).round() as i64)
+        });
     let size_bytes = record
         .payload
         .get("sizeBytes")
@@ -336,7 +421,7 @@ fn populate_music_item(
     let (title, raw_provider, duration_ms) =
         track.unwrap_or_else(|| ("Áudio indisponível".to_owned(), "youtube".to_owned(), None));
     let provider = match raw_provider.as_str() {
-        "youtube_music" | "spotify" => raw_provider,
+        "youtube_music" | "spotify" | "local" => raw_provider,
         _ => "youtube".to_owned(),
     };
     item.insert("title".to_owned(), Value::String(title));

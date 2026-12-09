@@ -1,6 +1,8 @@
 import { api } from "../../lib/api";
 import type {
+  ActionTemplateSpec,
   InstallExternalVoiceModelInput,
+  PreviewTtsTemplateResponse,
   VoiceHistoryPage,
   VoiceModelDownloadProgress,
   VoiceModelInfo,
@@ -21,12 +23,18 @@ export const voiceTriggerApi = {
     api<VoiceRecognitionStatus>("/voice-triggers/status", "GET", undefined, { signal }),
   providers: (signal?: AbortSignal) =>
     api<VoiceProvider[]>("/voice-triggers/providers", "GET", undefined, { signal }),
+  templates: (signal?: AbortSignal) =>
+    api<ActionTemplateSpec[]>("/voice-triggers/templates", "GET", undefined, { signal }),
+  previewTts: (payload: { action: string; template: string; speak: boolean }) =>
+    api<PreviewTtsTemplateResponse>("/voice-triggers/tts/preview", "POST", payload),
   models: (signal?: AbortSignal) =>
     api<VoiceModelInfo[]>("/voice-triggers/models", "GET", undefined, { signal }),
   installModel: (modelId: string) =>
     api<VoiceModelDownloadProgress>("/voice-triggers/models/install", "POST", { modelId }),
   installExternalModel: (input: InstallExternalVoiceModelInput) =>
     api<VoiceModelDownloadProgress>("/voice-triggers/models/install-external", "POST", input),
+  cancelModelDownload: (provider: string, id: string) =>
+    api<{ ok: true }>("/voice-triggers/models/cancel", "POST", { provider, id }),
   removeModel: (provider: string, id: string) =>
     api<{ ok: true }>(
       `/voice-triggers/models/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`,

@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -864,27 +863,44 @@ fn broadcast_video_state(state: &AppState, status: &VideoPlaybackStatus) {
 }
 
 fn record_video_history_start(state: &AppState, video: &VideoItem) -> String {
-    let id = Uuid::new_v4().to_string();
-    let json_str = serde_json::to_string(video).unwrap_or_else(|_| "{}".to_owned());
-    let _ = state.db.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO video_history(id, video_json, status, requested_by, requested_name, source) \
-             VALUES (?1, ?2, 'playing', 'web', 'admin', 'web')",
-            params![id, json_str],
-        )?;
-        Ok(())
-    });
-    id
+    let history_repo =
+        crate::infrastructure::repositories::history::HistoryRepository::new(state.db.clone());
+    let video_val = serde_json::to_value(video).unwrap_or_else(|_| json!({ "title": video.title }));
+    #[allow(clippy::cast_possible_truncation)]
+    let duration_ms = (video.duration.is_finite() && video.duration > 0.0)
+        .then(|| (video.duration * 1000.0).round() as i64);
+    let entry = crate::domain::history::NewHistoryEntry {
+        category: crate::domain::history::HistoryCategory::Video,
+        action: "video.play".to_owned(),
+        status: crate::domain::history::HistoryStatus::Playing,
+        title: video.title.clone(),
+        resource_id: Some(video.id.clone()),
+        queue_item_id: None,
+        correlation_id: None,
+        requested_by: "web".to_owned(),
+        requested_name: Some("admin".to_owned()),
+        source: crate::domain::history::HistorySource::Web,
+        channel_id: state.teamspeak.status().channel_id,
+        provider: Some(video.provider.clone()),
+        error_message: None,
+        metadata: crate::domain::history::HistoryMetadata::Video {
+            video: video_val,
+            duration_ms,
+            command_name: None,
+        },
+    };
+    history_repo
+        .record(&entry)
+        .unwrap_or_else(|_| Uuid::now_v7().to_string())
 }
 
 fn finish_video_history(state: &AppState, id: &str, status: &str, error: Option<&str>) {
-    let _ = state.db.with_conn(|conn| {
-        conn.execute(
-            "UPDATE video_history SET status = ?1, error = ?2 WHERE id = ?3",
-            params![status, error, id],
-        )?;
-        Ok(())
-    });
+    let history_repo =
+        crate::infrastructure::repositories::history::HistoryRepository::new(state.db.clone());
+    let next = status
+        .parse::<crate::domain::history::HistoryStatus>()
+        .unwrap_or(crate::domain::history::HistoryStatus::Stopped);
+    let _ = history_repo.transition(id, next, error);
 }
 
 #[cfg(test)]

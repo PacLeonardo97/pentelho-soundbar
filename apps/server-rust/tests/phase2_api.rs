@@ -7,8 +7,11 @@ use serde_json::{Value, json};
 use soundbot_server::app::{AppState, build_router};
 use soundbot_server::config::env::Environment;
 use soundbot_server::domain::auth::hash_password;
+use soundbot_server::domain::history::{
+    HistoryCategory, HistoryMetadata, HistorySource, HistoryStatus, NewHistoryEntry,
+};
 use soundbot_server::infrastructure::db::Database;
-use soundbot_server::infrastructure::repositories::history::{HistoryRecord, HistoryRepository};
+use soundbot_server::infrastructure::repositories::history::HistoryRepository;
 use soundbot_server::infrastructure::repositories::queue::{
     MAX_UNIFIED_QUEUE_SIZE, MediaQueueRecord, MediaQueueRepository, MediaQueueRequestContext,
 };
@@ -159,35 +162,54 @@ async fn history_pagination_and_torrent_enrichment_work() {
     let (state, _dir) = test_state();
     let history = HistoryRepository::new(state.db.clone());
     history
-        .record(&HistoryRecord {
-            category: "sound".to_owned(),
-            reference: Some("1".to_owned()),
+        .record(&NewHistoryEntry {
+            category: HistoryCategory::Sound,
+            action: "sound.play".to_owned(),
+            status: HistoryStatus::Completed,
             title: "Airhorn".to_owned(),
+            resource_id: Some("1".to_owned()),
+            queue_item_id: None,
+            correlation_id: None,
             requested_by: "admin".to_owned(),
             requested_name: Some("Admin".to_owned()),
-            source: "web".to_owned(),
-            status: "completed".to_owned(),
-            error: None,
-            metadata: json!({ "sound_id": 1 }),
+            source: HistorySource::Web,
+            channel_id: None,
+            provider: Some("soundboard".to_owned()),
+            error_message: None,
+            metadata: HistoryMetadata::Sound {
+                sound_id: Some(1),
+                sound_name: Some("Airhorn".to_owned()),
+                command_id: None,
+                command_name: None,
+                duration_ms: None,
+            },
         })
         .expect("record sound");
     history
-        .record(&HistoryRecord {
-            category: "video".to_owned(),
-            reference: Some("vid-1".to_owned()),
+        .record(&NewHistoryEntry {
+            category: HistoryCategory::Video,
+            action: "video.play".to_owned(),
+            status: HistoryStatus::Completed,
             title: "Torrent Clip".to_owned(),
+            resource_id: Some("vid-1".to_owned()),
+            queue_item_id: None,
+            correlation_id: None,
             requested_by: "admin".to_owned(),
             requested_name: None,
-            source: "web".to_owned(),
-            status: "completed".to_owned(),
-            error: None,
-            metadata: json!({
-                "video": {
+            source: HistorySource::Web,
+            channel_id: None,
+            provider: Some("torrent".to_owned()),
+            error_message: None,
+            metadata: HistoryMetadata::Video {
+                video: json!({
                     "id": "vid-1",
                     "provider": "torrent",
+                    "sourceUrl": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
                     "torrent": { "infoHash": "0123456789abcdef0123456789abcdef01234567" }
-                }
-            }),
+                }),
+                duration_ms: None,
+                command_name: None,
+            },
         })
         .expect("record video");
 
@@ -206,7 +228,7 @@ async fn history_pagination_and_torrent_enrichment_work() {
     assert_eq!(page["meta"]["total"], 1);
     assert_eq!(page["data"][0]["kind"], "video");
     assert_eq!(
-        page["data"][0]["video"]["sourceUrl"],
+        page["data"][0]["metadata"]["video"]["sourceUrl"],
         "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
     );
 
@@ -232,6 +254,8 @@ async fn unified_queue_reorder_shuffle_and_delete_work() {
             &MediaQueueRecord {
                 id: id.clone(),
                 kind: "sound".to_owned(),
+                resource_id: Some(sound_id.to_string()),
+                provider: Some("soundboard".to_owned()),
                 payload: json!({ "soundId": sound_id }),
                 request: MediaQueueRequestContext {
                     requested_by: "admin".to_owned(),
@@ -239,6 +263,8 @@ async fn unified_queue_reorder_shuffle_and_delete_work() {
                     source: "web".to_owned(),
                     command_name: None,
                     command_id: None,
+                    channel_id: None,
+                    correlation_id: None,
                 },
             },
             false,

@@ -9,14 +9,14 @@
   "sources": {
     "src/domain/audio/playback.rs": {
       "rules": ["media-process"],
-      "sha256": "15ac6fc7e92de807a5806aeff1bf05963a56fc9e6b78ecab19f298aaaead67f6",
-      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only the fallible shared-parser constructor changed in this reviewed step.",
+      "sha256": "17f10fcd8ab46b7224ff679564823e58b04fe8a4e1e15e6c29ad4d11480eac2d",
+      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step.",
       "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
     },
     "src/domain/torrent/engine.rs": {
       "rules": ["backend-api"],
-      "sha256": "ed6c2a44682d7fa536b9ad4297f770a031ba21ed54a3636a88e65f777b4df0a3",
-      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks.",
+      "sha256": "11a48691c51aee5ad28ed09f650a44034e13c57ac2cecf17555c516eabf7a69f",
+      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks. Only torrent_sources.size_bytes column and UUID v7 ID changed in this reviewed step.",
       "remove_when": "Library generic progressive sessions replace this engine with enforced dynamic network policy and bounded large-file storage."
     },
     "src/domain/video/pipeline.rs": {

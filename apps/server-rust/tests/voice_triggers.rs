@@ -173,7 +173,7 @@ impl VoiceAudioDecoder for MockReadyDecoder {
 /// followed by silence so WebRTC VAD detects speech onset and utterance completion.
 fn generate_speech_and_silence_pcm() -> Vec<i16> {
     let speech_frames = 15usize;
-    let silence_frames = 20usize;
+    let silence_frames = 60usize;
     let mut samples =
         Vec::with_capacity((speech_frames + silence_frames) * VOICE_FRAME_SAMPLES_20MS);
 
@@ -251,8 +251,8 @@ async fn voice_settings_default_disabled_enforce_admin_and_reject_non_vosk_provi
     assert_eq!(status, StatusCode::OK);
     assert_eq!(voice_status["state"], json!("disabled"));
 
-    // Reject Whisper / OpenAI / LLM providers.
-    for forbidden_stt in ["whisper", "openai", "llm"] {
+    // Reject external cloud / LLM providers (only offline Vosk and Whisper are allowed).
+    for forbidden_stt in ["openai", "llm", "google", "deepgram"] {
         let mut bad = settings.clone();
         bad["sttProvider"] = json!(forbidden_stt);
         let (status, _, _) = send_json(
@@ -266,7 +266,7 @@ async fn voice_settings_default_disabled_enforce_admin_and_reject_non_vosk_provi
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    // Providers endpoint returns real runtime probes (Vosk + Piper + eSpeak NG, no Whisper/OpenAI).
+    // Providers endpoint returns real offline runtime probes (Vosk + Whisper + Piper + eSpeak NG, no cloud/OpenAI).
     let (status, _, providers) = send_json(
         &app,
         Method::GET,
@@ -278,10 +278,8 @@ async fn voice_settings_default_disabled_enforce_admin_and_reject_non_vosk_provi
     assert_eq!(status, StatusCode::OK);
     let arr = providers.as_array().expect("providers array");
     assert!(arr.iter().any(|p| p["id"] == "vosk"));
-    assert!(
-        arr.iter()
-            .all(|p| p["id"] != "whisper" && p["id"] != "openai")
-    );
+    assert!(arr.iter().any(|p| p["id"] == "whisper"));
+    assert!(arr.iter().all(|p| p["id"] != "openai" && p["id"] != "llm"));
 }
 
 #[tokio::test]
@@ -510,13 +508,25 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
     assert_eq!(sim["parameters"]["query"], json!("daft punk secreto"));
     assert_eq!(sim["responseTts"], json!("Tocando daft punk secreto"));
 
-    // Live dispatch (`dryRun: false`) for `sound.play` enqueues into PlaybackManager.
-    let (status, _, live_sound) = send_json(
+    // Without wake word, `sound.play` MUST be rejected even if the trigger was created with requireWakeWord=false.
+    let (status, _, no_wake) = send_json(
         &app,
         Method::POST,
         "/api/voice-triggers/simulate",
         Some(&cookie),
         Some(json!({ "text": "toca a buzina", "dryRun": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(no_wake["recognized"], json!(false));
+
+    // Live dispatch (`dryRun: false`) for `sound.play` WITH wake word enqueues into PlaybackManager.
+    let (status, _, live_sound) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({ "text": "Pentelho, toca a buzina", "dryRun": false })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -531,19 +541,20 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
         "sound.play must enqueue into PlaybackManager"
     );
 
-    // Live dispatch (`dryRun: false`) for `playback.volume` updates PlaybackManager volume.
+    // Live dispatch (`dryRun: false`) for `playback.volume` WITH wake word updates PlaybackManager volume.
     let (status, _, _) = send_json(
         &app,
         Method::POST,
         "/api/voice-triggers/simulate",
         Some(&cookie),
-        Some(json!({ "text": "volume 35", "dryRun": false })),
+        Some(json!({ "text": "Pentelho, volume 35", "dryRun": false })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(state.playback.status().volume, 35);
 
-    // Paginated history must NOT contain raw user conversation text ("Daft Punk secreto").
+    // Paginated history records raw `spokenText` for wake-word commands (so heard vs. executed
+    // can be compared) while never storing `spokenText` for non-wake-word utterances.
     let (status, _, history) = send_json(
         &app,
         Method::GET,
@@ -553,11 +564,23 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(history["meta"]["total"], json!(3));
-    let serialized = history.to_string().to_lowercase();
+    assert_eq!(history["meta"]["total"], json!(4));
+    let entries = history["data"].as_array().expect("history data");
     assert!(
-        !serialized.contains("daft punk secreto"),
-        "history must never store full conversations or dynamic user speech"
+        entries.iter().any(|e| {
+            e["spokenText"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains("daft punk secreto"))
+                && e["phraseMatched"] == "toca a música {query}"
+        }),
+        "wake-word command must record raw spokenText alongside matched phrase"
+    );
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e["status"] == "ignored")
+            .all(|e| e.get("spokenText").is_none_or(Value::is_null)),
+        "non-wake-word ignored utterances must never leak spokenText"
     );
 }
 
@@ -992,33 +1015,24 @@ async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
         .expect("flush");
     assert_eq!(
         outcomes,
-        vec![LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance)]
+        vec![LiveVoiceOutcome::Rejected(
+            TriggerRejection::WakeWordMissing
+        )]
     );
 
-    let voice_hist_count: i64 = db
-        .with_conn(|c| {
-            c.query_row("SELECT COUNT(*) FROM voice_trigger_history", [], |r| {
-                r.get(0)
-            })
-        })
-        .expect("count voice_trigger_history");
     let unified_hist_count: i64 = db
         .with_conn(|c| {
             c.query_row(
-                "SELECT COUNT(*) FROM history_entries WHERE category = 'voice'",
+                "SELECT COUNT(*) FROM history WHERE category = 'voice'",
                 [],
                 |r| r.get(0),
             )
         })
-        .expect("count history_entries");
+        .expect("count unified voice history");
 
     assert_eq!(
-        voice_hist_count, 0,
-        "fala_vazia must not be inserted into voice_trigger_history"
-    );
-    assert_eq!(
         unified_hist_count, 0,
-        "fala_vazia must not be mirrored into history_entries"
+        "fala_vazia must not be inserted into unified history"
     );
 }
 
@@ -1149,6 +1163,354 @@ async fn unrecognized_command_after_wake_word_emits_configurable_fallback_and_mo
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn stage1_all_11_seeded_templates_and_migration_015_preserve_user_customizations() {
+    use soundbot_server::domain::voice::templates::default_template_for_action;
+
+    let (state, _dir) = test_state();
+    let triggers = state.voice.repo().list_triggers().expect("list triggers");
+    assert_eq!(triggers.len(), 11);
+
+    for trigger in &triggers {
+        let expected = default_template_for_action(&trigger.action);
+        assert_eq!(
+            trigger.response_tts, expected,
+            "seeded trigger '{}' ({}) must have canonical Stage 1 confirmation template",
+            trigger.id, trigger.action
+        );
+        if matches!(trigger.action.as_str(), "sound.play" | "bot.move") {
+            assert!(
+                !trigger.enabled,
+                "example trigger '{}' must stay disabled after migration 015",
+                trigger.id
+            );
+        }
+    }
+
+    // Verify consolidated 001_initial.sql baseline preserves user-customized response_tts on re-application.
+    state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE voice_triggers SET response_tts = 'Minha resposta customizada {query}' \
+                 WHERE id = 'seed-voice-music-play'",
+                [],
+            )?;
+            conn.execute_batch(include_str!("../migrations/001_initial.sql"))?;
+            Ok(())
+        })
+        .expect("re-apply consolidated baseline");
+
+    let after = state
+        .voice
+        .repo()
+        .list_triggers()
+        .expect("list after")
+        .into_iter()
+        .find(|t| t.id == "seed-voice-music-play")
+        .expect("seed-voice-music-play");
+    assert_eq!(after.response_tts, "Minha resposta customizada {query}");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn stage1_prepare_resolves_providers_dynamic_volume_sound_and_real_track_history() {
+    use soundbot_server::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
+    use soundbot_server::infrastructure::repositories::music::{MusicRepository, NewMusicTrack};
+
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // Seed tracks across YouTube, YouTube Music, and Spotify in local cache.
+    let music_repo = MusicRepository::new(state.db.clone());
+    music_repo
+        .save_track(&NewMusicTrack {
+            provider: "youtube_music".to_owned(),
+            provider_id: "ytm-queen-1".to_owned(),
+            title: "Bohemian Rhapsody (Remastered)".to_owned(),
+            artist: Some("Queen".to_owned()),
+            album: None,
+            duration_ms: Some(354_000),
+            thumbnail: None,
+            url: "https://music.youtube.com/watch?v=fJ9rUzIMcZQ".to_owned(),
+            playable: true,
+        })
+        .expect("save ytm track");
+    music_repo
+        .save_track(&NewMusicTrack {
+            provider: "youtube".to_owned(),
+            provider_id: "yt-daft-1".to_owned(),
+            title: "Daft Punk - Get Lucky".to_owned(),
+            artist: Some("Daft Punk".to_owned()),
+            album: None,
+            duration_ms: Some(248_000),
+            thumbnail: None,
+            url: "https://www.youtube.com/watch?v=5NV6Rdv1a3I".to_owned(),
+            playable: true,
+        })
+        .expect("save yt track");
+
+    // 1. YouTube Music enabled -> announces "YouTube Music" and records real track title in history phrase.
+    let voice_settings = state.voice.repo().get_settings().expect("voice settings");
+    let prepared_ytm = ActionDispatcher::prepare(
+        &state,
+        "music.play",
+        &VoiceActionParameters {
+            query: Some("Queen Bohemian Rhapsody".to_owned()),
+            ..Default::default()
+        },
+        &voice_settings,
+        "uid-1",
+        Some("Leonardo".to_owned()),
+    )
+    .await
+    .expect("prepare ytm");
+    assert_eq!(
+        prepared_ytm.render_confirmation("Tocando no {provider} a música {query}."),
+        Some("Tocando no YouTube Music a música Queen Bohemian Rhapsody.".to_owned())
+    );
+    assert_eq!(
+        prepared_ytm.history_phrase("tocar música {query}"),
+        "tocar música Bohemian Rhapsody (Remastered)"
+    );
+
+    // 2. YouTube track resolved when query matches YouTube track -> announces "YouTube".
+    let prepared_yt = ActionDispatcher::prepare(
+        &state,
+        "music.play",
+        &VoiceActionParameters {
+            query: Some("Daft Punk".to_owned()),
+            ..Default::default()
+        },
+        &voice_settings,
+        "uid-1",
+        Some("Leonardo".to_owned()),
+    )
+    .await
+    .expect("prepare yt");
+    assert_eq!(
+        prepared_yt.render_confirmation("Tocando no {provider} a música {query}."),
+        Some("Tocando no YouTube a música Daft Punk.".to_owned())
+    );
+    assert_eq!(
+        prepared_yt.history_phrase("tocar música {query}"),
+        "tocar música Daft Punk - Get Lucky"
+    );
+
+    // 3. Disabled music providers -> explicit error without enabling disabled providers.
+    let mut app_cfg = state.settings.application();
+    app_cfg.youtube_enabled = false;
+    app_cfg.youtube_music_enabled = false;
+    app_cfg.spotify_enabled = false;
+    state
+        .settings
+        .update_application(app_cfg)
+        .expect("disable providers");
+    let err = ActionDispatcher::prepare(
+        &state,
+        "music.play",
+        &VoiceActionParameters {
+            query: Some("Queen".to_owned()),
+            ..Default::default()
+        },
+        &voice_settings,
+        "uid-1",
+        None,
+    )
+    .await
+    .expect_err("must fail when all music providers are disabled");
+    assert_eq!(
+        spoken_error_for_action("music.play", &err),
+        "Não consegui reproduzir a música."
+    );
+
+    // 4. Dynamic volume (both digits and Portuguese words) overrides fixed seed fallback 50.
+    let mut settings = state.voice.repo().get_settings().expect("settings");
+    settings.enabled = true;
+    state.voice.repo().save_settings(&settings).expect("save");
+    let sim_digits = state
+        .voice
+        .simulate_text(
+            "Pentelho, coloca o volume em 35",
+            true,
+            vec!["todos".to_owned()],
+        )
+        .expect("sim digits");
+    assert!(sim_digits.recognized);
+    assert_eq!(sim_digits.parameters.volume, Some(35));
+
+    let sim_words = state
+        .voice
+        .simulate_text(
+            "Pentelho, coloca o volume em trinta e cinco",
+            true,
+            vec!["todos".to_owned()],
+        )
+        .expect("sim words");
+    assert!(sim_words.recognized);
+    assert_eq!(sim_words.parameters.volume, Some(35));
+
+    let prepared_vol = ActionDispatcher::prepare(
+        &state,
+        "playback.volume",
+        &sim_words.parameters,
+        &voice_settings,
+        "uid-1",
+        None,
+    )
+    .await
+    .expect("prepare volume");
+    assert_eq!(
+        prepared_vol.render_confirmation("Ajustando o volume para {volume} por cento."),
+        Some("Ajustando o volume para 35 por cento.".to_owned())
+    );
+    ActionDispatcher::execute(&state, &prepared_vol, &voice_settings)
+        .await
+        .expect("execute volume");
+    assert_eq!(state.playback.status().volume, 35);
+
+    // 5. Soundboard name resolution.
+    let sound = SoundboardRepository::new(state.db.clone())
+        .insert_sound(&NewSound {
+            name: "Buzina".to_owned(),
+            original_filename: "buzina.wav".to_owned(),
+            stored_filename: "buzina.wav".to_owned(),
+            file_path: "buzina.wav".to_owned(),
+            mime_type: "audio/wav".to_owned(),
+            size_bytes: 512,
+            duration_ms: 400,
+            volume: 80,
+        })
+        .expect("insert sound");
+    let prepared_sound = ActionDispatcher::prepare(
+        &state,
+        "sound.play",
+        &VoiceActionParameters {
+            sound_id: Some(sound.id),
+            ..Default::default()
+        },
+        &voice_settings,
+        "uid-1",
+        None,
+    )
+    .await
+    .expect("prepare sound");
+    assert_eq!(
+        prepared_sound.render_confirmation("Reproduzindo o som {soundName}."),
+        Some("Reproduzindo o som Buzina.".to_owned())
+    );
+
+    // 6. Templates metadata and TTS preview HTTP endpoints.
+    let (status, _, specs) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/templates",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(specs.as_array().map(Vec::len), Some(11));
+
+    let (status, _, preview) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/tts/preview",
+        Some(&cookie),
+        Some(json!({
+            "action": "music.play",
+            "template": "Tocando no {provider} a música {query}.",
+            "speak": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        preview["renderedText"],
+        json!("Tocando no YouTube Music a música Queen Bohemian Rhapsody.")
+    );
+    assert_eq!(preview["spoken"], json!(false));
+}
+
+#[tokio::test]
+async fn stage1_strict_tts_before_action_ordering_and_tts_failure_fallback() {
+    use soundbot_server::domain::voice::service::run_confirmed_action;
+    use soundbot_server::shared::error::AppError;
+
+    // 1. TTS must finish completely BEFORE action starts.
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev_speak = Arc::clone(&events);
+    let ev_exec = Arc::clone(&events);
+
+    let out = run_confirmed_action(
+        Some("Pausando a música."),
+        move |_text| {
+            let ev = Arc::clone(&ev_speak);
+            async move {
+                ev.lock().expect("lock").push("tts_start");
+                tokio::task::yield_now().await;
+                ev.lock().expect("lock").push("tts_end");
+                Ok(())
+            }
+        },
+        move || {
+            let ev = Arc::clone(&ev_exec);
+            async move {
+                ev.lock().expect("lock").push("action_start");
+                ev.lock().expect("lock").push("action_end");
+                Ok("ok")
+            }
+        },
+    )
+    .await
+    .expect("run_confirmed_action");
+    assert_eq!(out, "ok");
+    assert_eq!(
+        *events.lock().expect("lock"),
+        vec!["tts_start", "tts_end", "action_start", "action_end"]
+    );
+
+    // 2. When TTS fails, fallback policy still executes the action exactly once.
+    let exec_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let exec_count_c = Arc::clone(&exec_count);
+    let res = run_confirmed_action(
+        Some("Pausando a música."),
+        |_| async { Err(AppError::service_unavailable("tts offline")) },
+        move || {
+            let c = Arc::clone(&exec_count_c);
+            async move {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok("executed_despite_tts_error")
+            }
+        },
+    )
+    .await
+    .expect("fallback execution");
+    assert_eq!(res, "executed_despite_tts_error");
+    assert_eq!(exec_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // 3. When TTS is disabled (None), speak is never called and action runs directly.
+    let speak_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let speak_called_c = Arc::clone(&speak_called);
+    let res2 = run_confirmed_action(
+        None,
+        move |_| {
+            let flag = Arc::clone(&speak_called_c);
+            async move {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        },
+        || async { Ok("direct") },
+    )
+    .await
+    .expect("direct execution");
+    assert_eq!(res2, "direct");
+    assert!(!speak_called.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
 async fn voice_trigger_executions_mirror_into_unified_history_entries() {
     let (state, _dir) = test_state();
     let app = build_router(state);
@@ -1214,7 +1576,7 @@ async fn voice_trigger_executions_mirror_into_unified_history_entries() {
     assert!(items.iter().any(|e| {
         e["title"] == "Tocar música"
             && e["status"] == "simulated"
-            && e["metadata"]["action"] == "music.play"
+            && e["action"] == "music.play"
             && e["metadata"]["phrase_matched"] == "toca a música {query}"
     }));
     let serialized = serde_json::to_string(&unified).expect("serialize");
@@ -1222,4 +1584,356 @@ async fn voice_trigger_executions_mirror_into_unified_history_entries() {
         !serialized.contains("segredo super confidencial"),
         "unified history must never store raw speech text"
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn stage2_whisper_models_catalog_and_active_model_deletion_protection() {
+    let (state, dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. All 6 multilingual Whisper GGML models are present in the catalog.
+    let (status, _, models) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/models",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = models.as_array().expect("models array");
+    for expected in [
+        "ggml-tiny.bin",
+        "ggml-tiny-q5_1.bin",
+        "ggml-base.bin",
+        "ggml-base-q5_1.bin",
+        "ggml-small.bin",
+        "ggml-small-q5_1.bin",
+    ] {
+        assert!(
+            arr.iter()
+                .any(|m| m["id"] == expected && m["provider"] == "whisper" && m["kind"] == "stt"),
+            "missing Whisper catalog model {expected}"
+        );
+    }
+
+    // 2. Place a valid GGML header file for ggml-base-q5_1.bin and select it in settings.
+    let whisper_dir = dir.path().join("models").join("whisper");
+    std::fs::create_dir_all(&whisper_dir).expect("mkdir whisper");
+    let model_path = whisper_dir.join("ggml-base-q5_1.bin");
+    let mut ggml_bytes = b"lmgg".to_vec();
+    ggml_bytes.resize(2048, 0);
+    std::fs::write(&model_path, &ggml_bytes).expect("write dummy ggml");
+
+    let (_, _, mut settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    settings["sttProvider"] = json!("whisper");
+    settings["sttModel"] = json!("ggml-base-q5_1.bin");
+    settings["whisperThreads"] = json!(2);
+    settings["language"] = json!("auto");
+    let (status, _, saved) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["sttProvider"], json!("whisper"));
+    assert_eq!(saved["sttModel"], json!("ggml-base-q5_1.bin"));
+    assert_eq!(saved["whisperThreads"], json!(2));
+    assert_eq!(saved["wakeWordProvider"], json!("vosk"));
+
+    // 3. Model shows installed=true & active=true, and DELETE returns 409 Conflict.
+    let (status, _, models_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/models",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let base_q5 = models_after
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|m| m["id"] == "ggml-base-q5_1.bin")
+        .expect("ggml-base-q5_1.bin");
+    assert_eq!(base_q5["installed"], json!(true));
+    assert_eq!(base_q5["active"], json!(true));
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/voice-triggers/models/whisper/ggml-base-q5_1.bin",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(model_path.exists(), "active model must not be deleted");
+
+    // 4. Switch back to Vosk and verify deletion now succeeds.
+    settings["sttProvider"] = json!("vosk");
+    settings["sttModel"] = json!("vosk-model-small-pt-0.3");
+    settings["language"] = json!("pt-BR");
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/voice-triggers/models/whisper/ggml-base-q5_1.bin",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!model_path.exists(), "inactive model should be removed");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn stage2_multilingual_commands_and_wake_word_isolation() {
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // Enable voice triggers with Whisper as Command STT and Vosk as Wake Word.
+    let (_, _, mut settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    settings["enabled"] = json!(true);
+    settings["sttProvider"] = json!("whisper");
+    settings["sttModel"] = json!("ggml-base-q5_1.bin");
+    settings["whisperThreads"] = json!(2);
+    settings["language"] = json!("pt-BR");
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Invalid thread count (0 or 9) and unsupported wakeWordProvider are rejected.
+    let mut bad_threads = settings.clone();
+    bad_threads["whisperThreads"] = json!(0);
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(bad_threads),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let mut bad_wake = settings.clone();
+    bad_wake["wakeWordProvider"] = json!("whisper");
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(bad_wake),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Multilingual music commands (PT + EN song/artist names) preserve arguments & Stage 1 confirmations.
+    let cases = [
+        (
+            "Pentelho, toca a música Queen Bohemian Rhapsody",
+            "queen bohemian rhapsody",
+        ),
+        ("Pentelho, toca a música Linkin Park", "linkin park"),
+        (
+            "Pentelho, toca a música The Sound of Silence",
+            "the sound of silence",
+        ),
+        (
+            "Pentelho, toca a música Bring Me to Life",
+            "bring me to life",
+        ),
+    ];
+    for (spoken, expected_query) in cases {
+        let (status, _, sim) = send_json(
+            &app,
+            Method::POST,
+            "/api/voice-triggers/simulate",
+            Some(&cookie),
+            Some(json!({ "text": spoken, "dryRun": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(sim["recognized"], json!(true), "failed on: {spoken}");
+        assert_eq!(sim["parameters"]["query"], json!(expected_query));
+        let tts = sim["responseTts"].as_str().unwrap_or_default();
+        assert!(
+            tts.to_lowercase().contains(expected_query),
+            "expected confirmation to contain query '{expected_query}', got '{tts}'"
+        );
+    }
+
+    // Passive audio without wake word must only invoke Wake Word (Vosk), never Whisper.
+    let mock_vosk = Arc::new(MockVoskRecognizer::new("conversa normal do canal", 0.9));
+    let svc = VoiceTriggerService::with_adapters(
+        state.db.clone(),
+        mock_vosk.clone(),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+    let speech_pcm = generate_speech_and_silence_pcm();
+    let frame = VoicePcmFrame {
+        speaker_id: 77,
+        speaker_uid: Some("uid-77".to_owned()),
+        speaker_name: Some("Alice".to_owned()),
+        speaker_roles: vec!["admin".to_owned()],
+        sample_rate: VOICE_SAMPLE_RATE_HZ,
+        samples: speech_pcm,
+    };
+    let outcomes = svc
+        .process_pcm_frame(&frame)
+        .expect("process passive frame");
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [LiveVoiceOutcome::Rejected(
+                TriggerRejection::WakeWordMissing
+            )]
+        ),
+        "passive speech without wake word should be rejected with WakeWordMissing without invoking Whisper, got {outcomes:?}"
+    );
+    assert!(
+        !mock_vosk.restricted_calls.lock().expect("lock").is_empty(),
+        "Vosk wake word recognizer should have been called"
+    );
+}
+
+#[test]
+fn stage2_whisper_missing_or_corrupt_model_and_silence_guard() {
+    use soundbot_server::domain::voice::whisper::{
+        WhisperRecognizer, WhisperTranscribeOptions, is_near_silence, is_valid_ggml_file,
+        sanitize_whisper_transcript,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let recognizer = WhisperRecognizer::new(dir.path().to_path_buf());
+
+    // Missing model returns clean error.
+    let err = recognizer
+        .transcribe_pcm(
+            &[1000i16; 3200],
+            &WhisperTranscribeOptions {
+                model_id: "does-not-exist.bin".to_owned(),
+                ..WhisperTranscribeOptions::default()
+            },
+        )
+        .expect_err("missing model must error");
+    assert!(err.to_string().contains("não encontrado"));
+
+    // Corrupt non-GGML file is rejected by integrity check.
+    let bad = dir.path().join("corrupt.bin");
+    std::fs::write(&bad, vec![0u8; 2048]).expect("write corrupt");
+    assert!(!is_valid_ggml_file(&bad));
+    let err = recognizer
+        .transcribe_pcm(
+            &[1000i16; 3200],
+            &WhisperTranscribeOptions {
+                model_id: "corrupt.bin".to_owned(),
+                ..WhisperTranscribeOptions::default()
+            },
+        )
+        .expect_err("corrupt model must error");
+    assert!(err.to_string().contains("inválido"));
+
+    // Silence and spurious Whisper tokens are rejected.
+    assert!(is_near_silence(&vec![0i16; 16_000]));
+    assert_eq!(
+        sanitize_whisper_transcript("[BLANK_AUDIO] (música) [silêncio]"),
+        ""
+    );
+    assert_eq!(
+        sanitize_whisper_transcript("  Toca   Bohemian Rhapsody! "),
+        "Toca Bohemian Rhapsody!"
+    );
+}
+
+#[tokio::test]
+async fn regression_whisper_phonetic_wake_variants_still_match_pattern_triggers() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    let (_, _, mut settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    settings["enabled"] = json!(true);
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Real Whisper transcriptions observed in SQLite history where wake word was slightly altered.
+    for (spoken, expected_query) in [
+        (
+            "Pentelho, Ele tocar música, malonas assassinas.",
+            "malonas assassinas",
+        ),
+        (
+            "Pentelho, Peintelho, tocar música, mamonas assassinas.",
+            "mamonas assassinas",
+        ),
+        (
+            "Pentelho, tocar musica mamonas assassinas",
+            "mamonas assassinas",
+        ),
+    ] {
+        let (status, _, sim) = send_json(
+            &app,
+            Method::POST,
+            "/api/voice-triggers/simulate",
+            Some(&cookie),
+            Some(json!({ "text": spoken, "dryRun": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(sim["recognized"], json!(true), "failed on: {spoken}");
+        assert_eq!(sim["parameters"]["query"], json!(expected_query));
+    }
 }

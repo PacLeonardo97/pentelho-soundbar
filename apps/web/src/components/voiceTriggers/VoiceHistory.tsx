@@ -47,7 +47,14 @@ export function VoiceHistory() {
                 <strong className="block truncate text-sm text-slate-100">
                   {entry.triggerName}
                 </strong>
-                <span className="block truncate text-xs text-slate-400">{entry.phraseMatched}</span>
+                {entry.spokenText && (
+                  <span className="block truncate text-xs text-slate-300">
+                    Ouvido: “{entry.spokenText}”
+                  </span>
+                )}
+                <span className="block truncate text-xs text-slate-400">
+                  {entry.spokenText ? `Resultado: ${entry.phraseMatched}` : entry.phraseMatched}
+                </span>
                 {entry.error && (
                   <span className="mt-1 block text-xs text-rose-300">{entry.error}</span>
                 )}

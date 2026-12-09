@@ -49,11 +49,14 @@ export type VoiceSettings = {
   enabled: boolean;
   language: string;
   recognitionMode: VoiceRecognitionMode;
+  wakeWordProvider: string;
+  wakeWordModel: string;
   wakeWord: string;
   wakeWordSensitivity: number;
   wakeWordTimeoutSeconds: number;
   sttProvider: string;
   sttModel: string;
+  whisperThreads: number;
   ttsEnabled: boolean;
   ttsProvider: string;
   ttsModel: string;
@@ -61,6 +64,20 @@ export type VoiceSettings = {
   ttsSpeed: number;
   ttsVolume: number;
   unrecognizedResponseTts: string;
+};
+
+export type ActionTemplateSpec = {
+  action: VoiceAction;
+  defaultTemplate: string;
+  variables: string[];
+  examplePreview: string;
+  exampleContext: Record<string, string | number | undefined>;
+};
+
+export type PreviewTtsTemplateResponse = {
+  renderedText: string;
+  spoken: boolean;
+  message: string;
 };
 
 export type VoiceModelDownloadProgress = {
@@ -86,13 +103,15 @@ export type InstallExternalVoiceModelInput = {
 export type VoiceModelInfo = {
   id: string;
   name: string;
-  provider: "vosk" | "piper" | "espeak-ng" | string;
+  provider: "vosk" | "whisper" | "piper" | "espeak-ng" | string;
   kind: "stt" | "tts" | string;
   language: string;
   description: string;
   sizeLabel: string;
   installed: boolean;
   removable: boolean;
+  active?: boolean;
+  loaded?: boolean;
   download?: VoiceModelDownloadProgress;
 };
 
@@ -128,6 +147,7 @@ export type VoiceHistoryEntry = {
   triggerId: string | null;
   triggerName: string;
   phraseMatched: string;
+  spokenText?: string | null;
   action: VoiceAction | null;
   status: "simulated" | "completed" | "error" | "ignored";
   confidence: number;

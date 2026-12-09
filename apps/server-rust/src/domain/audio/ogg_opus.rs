@@ -26,8 +26,18 @@ impl<R: AsyncRead + Unpin> OggOpusReader<R> {
     /// Apply the library's packet budget and ten-second incomplete-read deadline.
     /// Dropping a pending read terminates that reader rather than reusing a partial page.
     pub fn new(reader: R) -> io::Result<Self> {
+        Self::with_timeout(reader, Config::default().timeout)
+    }
+
+    /// Creates a bounded reader with an explicit read-inactivity timeout (e.g. 30s for cold
+    /// `yt-dlp` music startup while still bounding stalls).
+    pub fn with_timeout(reader: R, timeout: std::time::Duration) -> io::Result<Self> {
+        let cfg = Config {
+            timeout,
+            ..Config::default()
+        };
         Ok(Self {
-            reader: MediaReader::new(reader, Config::default()).map_err(io_error)?,
+            reader: MediaReader::new(reader, cfg).map_err(io_error)?,
             cancel: CancellationToken::new(),
         })
     }

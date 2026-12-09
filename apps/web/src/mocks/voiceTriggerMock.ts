@@ -80,8 +80,11 @@ export function createVoiceTriggerMock() {
     wakeWord: "Pentelho",
     wakeWordSensitivity: 0.7,
     wakeWordTimeoutSeconds: 6,
+    wakeWordProvider: "vosk",
+    wakeWordModel: "vosk-model-small-pt-0.3",
     sttProvider: "vosk",
     sttModel: "vosk-model-small-pt-0.3",
+    whisperThreads: 2,
     ttsEnabled: false,
     ttsProvider: "piper",
     ttsModel: "pt_BR-faber-medium",
@@ -101,6 +104,75 @@ export function createVoiceTriggerMock() {
       sizeLabel: "31 MB",
       installed: true,
       removable: true,
+      active: true,
+      loaded: false,
+    },
+    {
+      id: "ggml-tiny.bin",
+      name: "Whisper Tiny Multilingual",
+      provider: "whisper",
+      kind: "stt",
+      language: "multilingual",
+      description: "Modelo Whisper Tiny multilíngue em FP16.",
+      sizeLabel: "75 MB",
+      installed: false,
+      removable: false,
+    },
+    {
+      id: "ggml-tiny-q5_1.bin",
+      name: "Whisper Tiny Multilingual (Q5_1)",
+      provider: "whisper",
+      kind: "stt",
+      language: "multilingual",
+      description: "Whisper Tiny quantizado Q5_1 — menor uso de RAM e maior velocidade.",
+      sizeLabel: "31 MB",
+      installed: false,
+      removable: false,
+    },
+    {
+      id: "ggml-base.bin",
+      name: "Whisper Base Multilingual",
+      provider: "whisper",
+      kind: "stt",
+      language: "multilingual",
+      description: "Modelo Whisper Base multilíngue em FP16.",
+      sizeLabel: "142 MB",
+      installed: false,
+      removable: false,
+    },
+    {
+      id: "ggml-base-q5_1.bin",
+      name: "Whisper Base Multilingual (Q5_1 · Recomendado)",
+      provider: "whisper",
+      kind: "stt",
+      language: "multilingual",
+      description:
+        "Modelo inicial recomendado para Raspberry Pi 5 (equilíbrio velocidade/precisão).",
+      sizeLabel: "57 MB",
+      installed: true,
+      removable: true,
+    },
+    {
+      id: "ggml-small.bin",
+      name: "Whisper Small Multilingual",
+      provider: "whisper",
+      kind: "stt",
+      language: "multilingual",
+      description: "Modelo Whisper Small multilíngue em FP16.",
+      sizeLabel: "466 MB",
+      installed: false,
+      removable: false,
+    },
+    {
+      id: "ggml-small-q5_1.bin",
+      name: "Whisper Small Multilingual (Q5_1)",
+      provider: "whisper",
+      kind: "stt",
+      language: "multilingual",
+      description: "Whisper Small quantizado Q5_1 — alta precisão multilíngue.",
+      sizeLabel: "181 MB",
+      installed: false,
+      removable: false,
     },
     {
       id: "pt_BR-faber-medium",
@@ -112,6 +184,8 @@ export function createVoiceTriggerMock() {
       sizeLabel: "63 MB",
       installed: true,
       removable: true,
+      active: true,
+      loaded: false,
     },
     {
       id: "pt_BR-cadu-medium",
@@ -132,6 +206,14 @@ export function createVoiceTriggerMock() {
       kind: "stt",
       available: true,
       latencyMs: 92,
+      error: null,
+    },
+    {
+      id: "whisper",
+      name: "Whisper Offline (ggml-base-q5_1.bin)",
+      kind: "stt",
+      available: true,
+      latencyMs: 380,
       error: null,
     },
     {
@@ -391,10 +473,96 @@ export function createVoiceTriggerMock() {
       throw new Error("Modelo não encontrado");
     }
 
+    if (found.active || found.loaded) {
+      throw new Error("Não é possível remover um modelo que está ativo ou carregado em memória.");
+    }
+
     found.installed = false;
     found.removable = false;
 
     return { ok: true };
+  }
+
+  function listTemplates() {
+    return [
+      {
+        action: "music.play",
+        defaultTemplate: "Tocando no {provider} a música {query}.",
+        variables: ["provider", "query", "trackTitle", "artistName", "username"],
+        exampleRendered: "Tocando no YouTube Music a música Queen Bohemian Rhapsody.",
+      },
+      {
+        action: "music.pause",
+        defaultTemplate: "Pausando a música.",
+        variables: ["username"],
+        exampleRendered: "Pausando a música.",
+      },
+      {
+        action: "music.resume",
+        defaultTemplate: "Retomando a reprodução.",
+        variables: ["username"],
+        exampleRendered: "Retomando a reprodução.",
+      },
+      {
+        action: "music.skip",
+        defaultTemplate: "Pulando para a próxima música.",
+        variables: ["username"],
+        exampleRendered: "Pulando para a próxima música.",
+      },
+      {
+        action: "playback.stop",
+        defaultTemplate: "Parando a reprodução.",
+        variables: ["username"],
+        exampleRendered: "Parando a reprodução.",
+      },
+      {
+        action: "playback.volume",
+        defaultTemplate: "Ajustando o volume para {volume} por cento.",
+        variables: ["volume", "username"],
+        exampleRendered: "Ajustando o volume para 35 por cento.",
+      },
+      {
+        action: "video.play",
+        defaultTemplate: "Reproduzindo o vídeo {query}.",
+        variables: ["query", "videoName", "videoId", "username"],
+        exampleRendered: "Reproduzindo o vídeo Trailer Oficial.",
+      },
+      {
+        action: "video.stop",
+        defaultTemplate: "Parando a reprodução do vídeo.",
+        variables: ["username"],
+        exampleRendered: "Parando a reprodução do vídeo.",
+      },
+      {
+        action: "tts.speak",
+        defaultTemplate: "Claro, vou falar.",
+        variables: ["text", "username"],
+        exampleRendered: "Claro, vou falar.",
+      },
+      {
+        action: "sound.play",
+        defaultTemplate: "Reproduzindo o som {soundName}.",
+        variables: ["soundName", "soundId", "username"],
+        exampleRendered: "Reproduzindo o som Buzina.",
+      },
+      {
+        action: "bot.move",
+        defaultTemplate: "Movendo para o canal {channelName}.",
+        variables: ["channelName", "channelId", "username"],
+        exampleRendered: "Movendo para o canal Sala Geral.",
+      },
+    ];
+  }
+
+  function previewTts(body?: unknown) {
+    const input = body as { template?: string; speak?: boolean };
+    const rendered = (input.template ?? "").trim();
+
+    return {
+      rendered,
+      spoken: Boolean(input.speak && settings.ttsEnabled && rendered),
+      ttsError: null,
+    };
   }
 
   function createTrigger(body?: unknown): unknown {
@@ -512,8 +680,11 @@ export function createVoiceTriggerMock() {
       "GET /voice-triggers/status": () => status(),
       "GET /voice-triggers/providers": () => clone(providers),
       "GET /voice-triggers/models": () => clone(models),
+      "GET /voice-triggers/templates": () => listTemplates(),
+      "POST /voice-triggers/tts/preview": () => previewTts(body),
       "POST /voice-triggers/models/install": () => installModel(body),
       "POST /voice-triggers/models/install-external": () => installExternalModel(body),
+      "POST /voice-triggers/models/cancel": () => ({ cancelled: true }),
       "GET /voice-triggers": () => clone(triggers),
       "POST /voice-triggers": () => createTrigger(body),
       "POST /voice-triggers/simulate": () => simulateTrigger(body),

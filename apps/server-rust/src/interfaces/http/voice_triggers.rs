@@ -11,11 +11,15 @@ use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
 use crate::domain::voice::models::{
     InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
-    list_voice_models, remove_installed_model, start_catalog_model_install,
-    start_external_model_install,
+    cancel_model_download, list_voice_models_with_runtime, remove_installed_model_checked,
+    start_catalog_model_install, start_external_model_install,
 };
 use crate::domain::voice::ports::VoiceProvider;
 use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
+use crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak;
+use crate::domain::voice::templates::{
+    ActionTemplateSpec, all_action_template_specs, example_context_for_action, render_safe_template,
+};
 use crate::infrastructure::repositories::voice_triggers::{
     VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
 };
@@ -42,6 +46,30 @@ pub struct InstallVoiceModelRequest {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelVoiceModelRequest {
+    pub provider: String,
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTtsTemplateRequest {
+    pub action: String,
+    pub template: String,
+    #[serde(default)]
+    pub speak: bool,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTtsTemplateResponse {
+    pub rendered_text: String,
+    pub spoken: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum UpdateVoiceTriggerBody {
     Full(Box<VoiceTriggerInput>),
@@ -56,12 +84,18 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/voice-triggers/status", get(get_voice_status))
         .route("/api/voice-triggers/providers", get(get_voice_providers))
+        .route("/api/voice-triggers/templates", get(list_action_templates))
+        .route(
+            "/api/voice-triggers/tts/preview",
+            post(preview_tts_template),
+        )
         .route("/api/voice-triggers/models", get(list_models))
         .route("/api/voice-triggers/models/install", post(install_model))
         .route(
             "/api/voice-triggers/models/install-external",
             post(install_external_model),
         )
+        .route("/api/voice-triggers/models/cancel", post(cancel_model))
         .route(
             "/api/voice-triggers/models/{provider}/{id}",
             axum::routing::delete(delete_model),
@@ -105,7 +139,13 @@ pub async fn patch_voice_settings(
     Json(mut settings): Json<VoiceSettings>,
 ) -> AppResult<Json<VoiceSettings>> {
     validate_voice_settings(&mut settings)?;
+    let previous = state.voice.repo().get_settings().ok();
     let saved = state.voice.repo().save_settings(&settings)?;
+    if let Some(prev) = previous
+        && (prev.stt_provider != saved.stt_provider || prev.stt_model != saved.stt_model)
+    {
+        state.voice.whisper().unload();
+    }
     if let Ok(val) = serde_json::to_value(&saved) {
         state.broadcast("voice_triggers.settings.updated", val);
     }
@@ -140,11 +180,116 @@ pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<Voic
 
 #[utoipa::path(
     get,
+    path = "/api/voice-triggers/templates",
+    responses((status = 200, body = Vec<ActionTemplateSpec>))
+)]
+pub async fn list_action_templates() -> Json<Vec<ActionTemplateSpec>> {
+    Json(all_action_template_specs())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/tts/preview",
+    request_body = PreviewTtsTemplateRequest,
+    responses(
+        (status = 200, body = PreviewTtsTemplateResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn preview_tts_template(
+    State(state): State<AppState>,
+    Json(body): Json<PreviewTtsTemplateRequest>,
+) -> AppResult<Json<PreviewTtsTemplateResponse>> {
+    if !ActionRegistry::is_supported(&body.action) {
+        return Err(AppError::bad_request(format!(
+            "Ação '{}' não suportada",
+            body.action
+        )));
+    }
+    if body.template.len() > 500 {
+        return Err(AppError::bad_request("Template TTS excede 500 caracteres"));
+    }
+
+    let ctx = example_context_for_action(&body.action);
+    let rendered_text = render_safe_template(&body.template, &body.action, &ctx);
+    if rendered_text.is_empty() {
+        return Ok(Json(PreviewTtsTemplateResponse {
+            rendered_text,
+            spoken: false,
+            message: "Template vazio: nenhuma confirmação falada será emitida.".to_owned(),
+        }));
+    }
+
+    if !body.speak {
+        return Ok(Json(PreviewTtsTemplateResponse {
+            rendered_text,
+            spoken: false,
+            message: "Prévia renderizada sem executar a ação.".to_owned(),
+        }));
+    }
+
+    let settings = state.voice.repo().get_settings()?;
+    let voice_svc = state.voice.clone();
+    let text_for_tts = rendered_text.clone();
+    let settings_for_tts = settings.clone();
+    let synth = tokio::task::spawn_blocking(move || {
+        voice_svc.synthesize_tts_with_fallback(&text_for_tts, &settings_for_tts)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha ao sintetizar TTS: {err}")))??;
+
+    let wav_path = synth.wav_path;
+    if state.teamspeak.status().connected {
+        let play_res = play_tts_wav_to_teamspeak(&state, &wav_path, settings.tts_volume).await;
+        let _ = std::fs::remove_file(&wav_path);
+        play_res?;
+        return Ok(Json(PreviewTtsTemplateResponse {
+            rendered_text,
+            spoken: true,
+            message: format!(
+                "Resposta TTS reproduzida no TeamSpeak sem executar a ação ({} ms).",
+                synth.latency_ms
+            ),
+        }));
+    }
+    let _ = std::fs::remove_file(&wav_path);
+
+    Ok(Json(PreviewTtsTemplateResponse {
+        rendered_text,
+        spoken: false,
+        message: format!(
+            "Áudio TTS sintetizado localmente ({} ms). Conecte o bot ao TeamSpeak para ouvir no canal.",
+            synth.latency_ms
+        ),
+    }))
+}
+
+#[utoipa::path(
+    get,
     path = "/api/voice-triggers/models",
     responses((status = 200, body = Vec<VoiceModelInfo>))
 )]
-pub async fn list_models(State(state): State<AppState>) -> Json<Vec<VoiceModelInfo>> {
-    Json(list_voice_models(&state.env.storage.data_root))
+pub async fn list_models(State(state): State<AppState>) -> AppResult<Json<Vec<VoiceModelInfo>>> {
+    let settings = state.voice.repo().get_settings()?;
+    Ok(Json(list_voice_models_with_runtime(
+        &state.env.storage.data_root,
+        &settings,
+        state.voice.whisper(),
+    )))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/cancel",
+    request_body = CancelVoiceModelRequest,
+    responses((status = 200, body = OkResponse))
+)]
+pub async fn cancel_model(
+    State(state): State<AppState>,
+    Json(body): Json<CancelVoiceModelRequest>,
+) -> Json<OkResponse> {
+    let _ = cancel_model_download(&state, &body.provider, &body.id);
+    Json(OkResponse { ok: true })
 }
 
 #[utoipa::path(
@@ -199,7 +344,14 @@ pub async fn delete_model(
     State(state): State<AppState>,
     Path((provider, id)): Path<(String, String)>,
 ) -> AppResult<Json<OkResponse>> {
-    remove_installed_model(&state.env.storage.data_root, &provider, &id)?;
+    let settings = state.voice.repo().get_settings()?;
+    remove_installed_model_checked(
+        &state.env.storage.data_root,
+        &provider,
+        &id,
+        &settings,
+        state.voice.whisper(),
+    )?;
     state.broadcast(
         "voice_triggers.models.updated",
         json!({ "provider": provider, "id": id }),
@@ -397,6 +549,8 @@ fn sanitize_trigger_input(input: &mut VoiceTriggerInput) {
 
 fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
     settings.language = settings.language.trim().to_owned();
+    settings.wake_word_provider = settings.wake_word_provider.trim().to_ascii_lowercase();
+    settings.wake_word_model = settings.wake_word_model.trim().to_owned();
     settings.wake_word = settings.wake_word.trim().to_owned();
     settings.stt_provider = settings.stt_provider.trim().to_ascii_lowercase();
     settings.stt_model = settings.stt_model.trim().to_owned();
@@ -414,6 +568,14 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
     if settings.language.len() < 2 || settings.language.len() > 20 {
         return Err(AppError::bad_request("Idioma inválido"));
     }
+    if settings.wake_word_provider != "vosk" {
+        return Err(AppError::bad_request(
+            "Apenas o provider offline 'vosk' é suportado para Wake Word",
+        ));
+    }
+    if settings.wake_word_model.is_empty() {
+        return Err(AppError::bad_request("Modelo de Wake Word obrigatório"));
+    }
     if settings.wake_word.is_empty() || settings.wake_word.len() > 100 {
         return Err(AppError::bad_request("Palavra de ativação inválida"));
     }
@@ -427,9 +589,14 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
             "Timeout da wake word deve estar entre 1 e 60 segundos",
         ));
     }
-    if settings.stt_provider != "vosk" {
+    if !matches!(settings.stt_provider.as_str(), "vosk" | "whisper") {
         return Err(AppError::bad_request(
-            "Apenas o provider STT offline 'vosk' é suportado (sem Whisper, OpenAI ou LLMs)",
+            "Apenas providers STT offline ('vosk' ou 'whisper') são suportados (sem OpenAI ou nuvem)",
+        ));
+    }
+    if !(1..=8).contains(&settings.whisper_threads) {
+        return Err(AppError::bad_request(
+            "Quantidade de threads do Whisper deve estar entre 1 e 8",
         ));
     }
     if settings.stt_model.is_empty() {

@@ -240,6 +240,9 @@ pub async fn set_volume(
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
     let volume = state.playback.set_volume(body.volume);
+    let mut next = state.settings.application();
+    next.volume = volume;
+    let _ = state.settings.update_application(next);
     state.broadcast("playback.volume.changed", json!(volume));
     Ok(Json(VolumeResponse { volume }))
 }
@@ -258,6 +261,9 @@ pub async fn set_music_volume(
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
     let volume = state.playback.set_music_volume(body.volume);
+    let mut next = state.settings.application();
+    next.music_volume = volume;
+    let _ = state.settings.update_application(next);
     state.broadcast("playback.music_volume.changed", json!(volume));
     Ok(Json(VolumeResponse { volume }))
 }

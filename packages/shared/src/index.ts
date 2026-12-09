@@ -137,17 +137,28 @@ export type VideoHistoryItem = {
   error?: string;
 };
 
-/** Domain-independent activity; legacy media fields remain available during migration. */
+/** Unified execution history entry returned by `GET /api/history`. */
 export interface ActivityHistoryEntry {
-  entry_id: number;
-  id: number;
+  entry_id?: number;
+  id: string | number;
+  category?: string;
   kind: string;
+  action?: string;
   title: string;
+  resource_id?: string | null;
+  queue_item_id?: string | null;
+  correlation_id?: string | null;
   requested_by: string;
   requested_name: string | null;
   source: string;
+  channel_id?: string | null;
+  provider?: string | null;
   status: string;
   played_at: string;
+  created_at?: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  updated_at?: string;
   error_message: string | null;
   metadata: Record<string, unknown>;
   artist: string | null;

@@ -99,8 +99,7 @@ export function VoiceTriggerList({
                     {Math.round(trigger.minConfidence * 100)}%
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    {trigger.requireWakeWord ? "Exige wake word" : "Não exige wake word"} ·
-                    permissões:{" "}
+                    Permissões:{" "}
                     {trigger.permissions.length ? trigger.permissions.join(", ") : "todos"}
                   </p>
                 </div>
