@@ -9,7 +9,8 @@
 **/.vite
 
 # Rust
-apps/server-rust
+apps/server-rust/**
+!apps/server-rust/package.json
 **/target
 
 # Environment

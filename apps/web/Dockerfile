@@ -1,16 +1,20 @@
-FROM node:24-bookworm-slim AS build
+FROM node:24.20.0-bookworm-slim AS build
 
 ARG TARGETARCH
 
 WORKDIR /app
 
 COPY package*.json ./
+COPY mise.toml ./
+COPY scripts/toolchain.sh scripts/toolchain.sh
+COPY apps/server-rust/package.json apps/server-rust/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/code-style/package.json packages/code-style/package.json
 
 RUN --mount=type=cache,id=soundbot-npm-${TARGETARCH},target=/root/.npm,sharing=locked \
-    npm ci --ignore-scripts --no-audit --no-fund \
+    test "$(npm --version)" = "11.19.0" \
+    && npm ci --ignore-scripts --no-audit --no-fund \
     && npm rebuild esbuild
 
 COPY packages/code-style packages/code-style

@@ -19,7 +19,7 @@ O usuário inicial é o valor de `ADMIN_USERNAME` (padrão: `admin`). A senha ac
 
 ## Desenvolvimento
 
-Node 24, FFmpeg e FFprobe são necessários. No macOS com Homebrew, instale os dois últimos com `brew install ffmpeg`; confirme com `ffmpeg -version` e `ffprobe -version`. Na raiz do projeto, crie `.env` a partir de `.env.example` e defina `ADMIN_USERNAME`, `ADMIN_PASSWORD` e `JWT_SECRET`. Execute `npm ci`. Em um terminal, execute `npm run dev:server`; em outro, `npm run dev:web`. Acesse `http://localhost:5173`. O comando local carrega o `.env`, usa `NODE_ENV=development` e grava banco, sons, identidade, vídeos e thumbnails em `apps/server/data/`. O caminho relativo `DATA_PATH` do `.env` é resolvido a partir de `apps/server`, independentemente do diretório de execução. No Docker, o mesmo diretório é montado em `/app/apps/server/data`. Reinicie o backend após alterar a senha no `.env`.
+O desenvolvimento usa Node 24.20.0, npm 11.19.0 e o backend Rust 1.100.1. Consulte o [README principal](README.md#como-rodar-localmente-desenvolvimento) e a [política de toolchains](docs/TOOLCHAINS.md) para os fluxos com e sem Mise, configuração local e pacotes de mídia. Use `make setup`, `make doctor` e `make dev`; os dados locais do backend Rust ficam em `apps/server-rust/data`.
 
 ## Uso
 

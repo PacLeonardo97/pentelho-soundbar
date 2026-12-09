@@ -109,7 +109,7 @@ impl AuthService {
 
 /// Node.js `crypto.scryptSync(password, salt, 64)` uses `N=16384 (log_n=14), r=8, p=1, dkLen=64`.
 fn compute_node_scrypt(password: &str, salt: &str) -> [u8; 64] {
-    let params = Params::new(14, 8, 1, 64).expect("valid static scrypt params");
+    let params = Params::new(14, 8, 1).expect("valid static scrypt params");
     let mut output = [0u8; 64];
     scrypt(password.as_bytes(), salt.as_bytes(), &params, &mut output)
         .expect("scrypt derivation with valid params");

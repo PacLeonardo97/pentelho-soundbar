@@ -1,7 +1,7 @@
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::traits::Identity;
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha512};
 
 use crate::shared::error::{AppError, AppResult};

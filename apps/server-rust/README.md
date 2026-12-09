@@ -1,6 +1,8 @@
 # SoundBot Rust Backend (`apps/server-rust`)
 
-Reescrita do backend do SoundBot em **Rust** (`edition = "2024"`, Rust `1.100.1` via `mise`), mantendo compatibilidade com os contratos HTTP/WebSocket do frontend, banco SQLite existente (`soundbot.sqlite`, migrations `001`–`009`), e suporte a macOS ARM64, Linux ARM64 (Raspberry Pi 5) e Linux AMD64.
+Reescrita do backend do SoundBot em **Rust** (`edition = "2024"`, Rust `1.100.1` com Mise opcional), mantendo compatibilidade com os contratos HTTP/WebSocket do frontend, banco SQLite existente (`soundbot.sqlite`, migrations `001`–`009`), e suporte a macOS ARM64, Linux ARM64 (Raspberry Pi 5) e Linux AMD64.
+
+Consulte a [política de toolchains](../../docs/TOOLCHAINS.md) para os fluxos com e sem Mise.
 
 ## Pré-requisitos
 
@@ -13,23 +15,23 @@ Reescrita do backend do SoundBot em **Rust** (`edition = "2024"`, Rust `1.100.1`
 cd apps/server-rust
 
 # Formatação
-mise exec -- cargo fmt --all -- --check
+cargo fmt --all -- --check
 
 # Lint estrito (zero warnings, unsafe_code = deny)
-mise exec -- cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 
 # Testes unitários e de integração
-mise exec -- cargo test --all-targets --all-features
+cargo test --all-targets --all-features
 
 # Build de produção otimizado
-mise exec -- cargo build --release --locked
+cargo build --release --locked
 ```
 
 ## Execução Local
 
 ```bash
 cp .env.example .env
-mise exec -- cargo run
+cargo run
 ```
 
 - API HTTP: `http://127.0.0.1:3030`
@@ -45,7 +47,7 @@ docker compose -f apps/server-rust/docker-compose.rust.yml up --build -d
 ## Run locally
 
 ```bash
-cd apps/server-rust && set -a && source .env && set +a && mise exec -- cargo watch -w src -w Cargo.toml -x run
+make dev-backend # na raiz; valida cargo-watch e preserva hot reload
 ```
 
 ## Documentação

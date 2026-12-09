@@ -1,3 +1,17 @@
+# Reference and minimum tested Mise release. Mise itself remains optional.
+min_version = "2026.11.15"
+
 [tools]
-# Rust and Cargo share the same toolchain version in mise (rustc 1.100.1 / cargo 1.100.1)
-rust = "1.100.1"
+# npm 11.19.0 ships with this Node distribution; do not install a second npm.
+node = "24.20.0"
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
+python = "3.12.14"
+"cargo:cargo-watch" = "8.5.3"
+
+[vars]
+# Versions enforced by scripts/toolchain.sh; Python is a build-script minimum.
+npm_version = "11.19.0"
+python_min = "3.11.0"
+rust_min = "1.100"
+rustfmt_version = "1.11.0"
+clippy_version = "0.1.100"

@@ -125,60 +125,38 @@ cp .env.example .env
 
 ## Como rodar localmente (Desenvolvimento)
 
-### Pré-requisitos
+As versões de referência são Node **24.20.0**, npm **11.19.0**, Rust/Cargo
+**1.100.1** e cargo-watch **8.5.3**. Mise é recomendado e opcional.
+Consulte [Toolchains](docs/TOOLCHAINS.md) para a auditoria, pacotes do sistema,
+instalação manual, manutenção de versões e diagnóstico.
 
-- **Rust** (`1.100+`, configurável automaticamente via `mise install` usando `mise.toml`)
-- **Node.js 24+** e **npm** (para o painel web `apps/web`)
-- **FFmpeg** e **FFprobe** no `PATH` (`brew install ffmpeg` no macOS ou `sudo apt install -y ffmpeg` no Debian/Ubuntu)
-- **yt-dlp** no `PATH` (`brew install yt-dlp` ou `python3 -m pip install yt-dlp`)
-
-Confirme as ferramentas instaladas:
+Com Mise instalado (mínimo e referência testada **2026.11.15**):
 
 ```bash
-rustc --version
-cargo --version
-node -v
-ffmpeg -version
-ffprobe -version
-yt-dlp --version
+mise install
+make setup
+make doctor
+make dev
 ```
 
-### Passo a passo local
+Sem Mise, instale as versões acima, componentes Rust `rustfmt`/`clippy`, Python
 
-1. Clone o repositório e instale as dependências do frontend:
+> = 3.11 e os pacotes de mídia/build descritos na documentação:
 
-   ```bash
-   git clone <url-do-repositorio>
-   cd <pasta-do-repositorio>
-   npm ci
-   ```
+```bash
+make check-env
+make setup
+make dev
+```
 
-2. Crie e configure o `.env` na raiz do projeto:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-   Defina `NODE_ENV=development` e preencha `TS_HOST` com o endereço do seu servidor TeamSpeak 6.
-
-3. Inicie o backend Rust em um terminal:
-
-   ```bash
-   cd apps/server-rust
-   cargo run
-   ```
-
-   _(Ou na raiz do repositório: `npm run dev:server`.)_
-
-4. Inicie o frontend em outro terminal:
-
-   ```bash
-   npm run dev:web
-   ```
-
-5. Acesse o painel em `http://localhost:5173`. A documentação Swagger/OpenAPI fica em `http://localhost:3030/docs`.
-
-> **Modo frontend com mocks (sem backend):** crie `apps/web/.env` com `DEBUG=true` para desenvolver a interface usando os dados simulados em `apps/web/src/mocks/`.
+Prepare os `.env` pelos exemplos existentes antes de conectar o backend ao TeamSpeak.
+`make` inicia frontend e backend simultaneamente pelo Turbo com TUI e hot reload.
+Use `make dev-backend` ou `make dev-frontend` para iniciar apenas um serviço.
+`npm run dev:web` e `npm run dev:server` também funcionam diretamente.
+`npm run dev` continua iniciando apenas o frontend.
+O painel local fica em `http://localhost:5173` e a API em `http://localhost:3030/docs`.
+`make doctor`, `make versions` e `make help` exibem diagnósticos e comandos disponíveis.
+Nenhuma ferramenta é instalada automaticamente durante `make dev`.
 
 ### Scripts úteis
 

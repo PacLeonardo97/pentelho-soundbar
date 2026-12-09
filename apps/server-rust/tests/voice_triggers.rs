@@ -172,20 +172,30 @@ impl VoiceAudioDecoder for MockReadyDecoder {
 /// Generates a synthetic speech-like 16 kHz PCM signal (multi-harmonic formant burst)
 /// followed by silence so WebRTC VAD detects speech onset and utterance completion.
 fn generate_speech_and_silence_pcm() -> Vec<i16> {
-    let speech_frames = 15usize;
-    let silence_frames = 60usize;
+    let speech_frames = 35usize; // 700 ms of speech-like vocal formants
+    let silence_frames = 60usize; // 1200 ms trailing silence
     let mut samples =
         Vec::with_capacity((speech_frames + silence_frames) * VOICE_FRAME_SAMPLES_20MS);
 
     let speech_samples = speech_frames * VOICE_FRAME_SAMPLES_20MS;
+    let mut phase_f0 = 0.0f64;
     for i in 0..speech_samples {
         let i_u32 = u32::try_from(i).expect("fits u32");
         let t = f64::from(i_u32) / f64::from(VOICE_SAMPLE_RATE_HZ);
-        let sig = (2.0 * PI * 300.0 * t).sin() * 9000.0
-            + (2.0 * PI * 900.0 * t).sin() * 6000.0
-            + (2.0 * PI * 1800.0 * t).sin() * 4000.0;
+        let env = (0.5 + 0.5 * (2.0 * PI * 3.5 * t).sin()).powf(0.6);
+        let f0 = 140.0 + 15.0 * (2.0 * PI * 1.2 * t).sin();
+        phase_f0 += 2.0 * PI * f0 / f64::from(VOICE_SAMPLE_RATE_HZ);
+        let mut sig = 0.0f64;
+        for h in 1..=14 {
+            let hf = f0 * f64::from(h);
+            let f1 = (-((hf - 650.0) / 180.0).powi(2)).exp();
+            let f2 = 0.7 * (-((hf - 1450.0) / 260.0).powi(2)).exp();
+            let f3 = 0.35 * (-((hf - 2550.0) / 320.0).powi(2)).exp();
+            sig += (0.15 + f1 + f2 + f3) * (phase_f0 * f64::from(h)).sin();
+        }
+        let scaled = (sig * env * 2200.0).clamp(-28000.0, 28000.0);
         #[allow(clippy::cast_possible_truncation)]
-        samples.push(sig.round() as i16);
+        samples.push(scaled.round() as i16);
     }
     samples.resize(
         (speech_frames + silence_frames) * VOICE_FRAME_SAMPLES_20MS,

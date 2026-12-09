@@ -57,10 +57,15 @@ jobs:
             ffmpeg \
             python3
 
+      - name: Check toolchain policy on ARM64
+        run: |
+          python3 -B ../../scripts/check-toolchains.py
+          python3 -B -m unittest discover -s ../../scripts/tests -p test_toolchains.py -v
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.100"
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - name: Cache Rust dependencies
@@ -121,9 +126,18 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "24.20.0"
           cache: npm
           cache-dependency-path: package-lock.json
+
+      - name: Verify bundled npm
+        run: test "$(npm --version)" = "11.19.0"
+
+      - name: Check toolchain consistency and resolver
+        run: |
+          bash scripts/toolchain.sh check node
+          bash scripts/toolchain.sh exec python python3 -B scripts/check-toolchains.py
+          bash scripts/toolchain.sh exec python python3 -B -m unittest discover -s scripts/tests -p test_toolchains.py -v
 
       - name: Install dependencies
         run: npm ci
