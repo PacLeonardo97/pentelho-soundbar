@@ -10,3 +10,4 @@ pub mod tts;
 pub mod vad;
 pub mod vosk;
 pub mod wake_word;
+pub mod whisper;

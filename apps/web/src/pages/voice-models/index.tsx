@@ -63,6 +63,15 @@ export function VoiceModels() {
     onSettled: () => setRemovingKey(null),
   });
 
+  const cancel = useMutation({
+    mutationFn: ({ provider, id }: { provider: string; id: string }) =>
+      voiceTriggerApi.cancelModelDownload(provider, id),
+    onSuccess: (_res, { provider, id }) => {
+      clearDownload(provider, id);
+      refreshModels();
+    },
+  });
+
   // Merge API models with live WebSocket download progress (including brand-new external models).
   const mergedModels: VoiceModelInfo[] = (() => {
     const base = (models ?? []).map((model) => {
@@ -97,7 +106,7 @@ export function VoiceModels() {
     <>
       <PageHeader
         title="Modelos de Voz"
-        description="Instale e gerencie modelos offline de reconhecimento (Vosk) e síntese de fala (Piper / eSpeak NG), incluindo vozes externas do PiperHub e HuggingFace."
+        description="Instale e gerencie modelos offline de reconhecimento (Vosk e Whisper multilíngue) e síntese de fala (Piper / eSpeak NG), incluindo vozes externas do PiperHub e HuggingFace."
       />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -106,7 +115,7 @@ export function VoiceModels() {
             [
               ["all", "Todos"],
               ["tts", "TTS (Voz / Piper & eSpeak)"],
-              ["stt", "STT (Reconhecimento / Vosk)"],
+              ["stt", "STT (Vosk & Whisper)"],
             ] as const
           ).map(([value, label]) => (
             <Button
@@ -152,7 +161,7 @@ export function VoiceModels() {
 
       <Panel>
         <SectionHeading
-          title="Modelos offline (Vosk, Piper & externos)"
+          title="Modelos offline (Vosk, Whisper, Piper & externos)"
           description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nos seletores de Voice Triggers."
         />
         {isPending && !models && <p role="status">Carregando modelos de voz…</p>}
@@ -172,8 +181,10 @@ export function VoiceModels() {
                 isRemoving={removingKey === key}
                 installDisabled={install.isPending || remove.isPending}
                 removeDisabled={remove.isPending}
+                cancelDisabled={cancel.isPending}
                 onInstall={() => install.mutate(model.id)}
                 onRemove={() => remove.mutate({ provider: model.provider, id: model.id })}
+                onCancel={() => cancel.mutate({ provider: model.provider, id: model.id })}
                 onClearError={() => clearDownload(model.provider, model.id)}
               />
             );
@@ -215,20 +226,25 @@ function VoiceModelRow({
   isRemoving,
   installDisabled,
   removeDisabled,
+  cancelDisabled,
   onInstall,
   onRemove,
+  onCancel,
   onClearError,
 }: {
   model: VoiceModelInfo;
   isRemoving: boolean;
   installDisabled: boolean;
   removeDisabled: boolean;
+  cancelDisabled: boolean;
   onInstall: () => void;
   onRemove: () => void;
+  onCancel: () => void;
   onClearError: () => void;
 }) {
   const dl = model.download;
   const active = isDownloadActive(dl);
+  const inUse = Boolean(model.active || model.loaded);
 
   return (
     <li className="grid gap-3 py-4 first:pt-0 last:pb-0">
@@ -247,37 +263,35 @@ function VoiceModelRow({
                 {model.language}
               </span>
               <span className="text-xs text-slate-500">{model.sizeLabel}</span>
+              {model.active && (
+                <span className="rounded-full border border-indigo-600/70 bg-indigo-950/50 px-2.5 py-0.5 text-xs font-medium text-indigo-200">
+                  Ativo
+                </span>
+              )}
+              {model.loaded && (
+                <span className="rounded-full border border-emerald-600/70 bg-emerald-950/50 px-2.5 py-0.5 text-xs font-medium text-emerald-200">
+                  Carregado em memória
+                </span>
+              )}
             </div>
             <p className="text-sm text-slate-400">{model.description}</p>
             <small className="font-mono text-xs text-slate-500">{model.id}</small>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span
-            className={cx(
-              "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs tabular-nums",
-              modelStatusTone(model, dl),
-            )}
-          >
-            {model.installed && !active && <CheckCircle2 size={13} />}
-            {modelStatusLabel(model, dl)}
-          </span>
-
-          {!model.installed && !active && model.provider !== "espeak-ng" && (
-            <Button variant="primary" disabled={installDisabled} onClick={onInstall}>
-              <Download size={15} />
-              Instalar
-            </Button>
-          )}
-
-          {model.installed && model.removable && !active && (
-            <Button variant="secondary" disabled={removeDisabled} onClick={onRemove}>
-              <Trash2 size={15} />
-              {isRemoving ? "Removendo…" : "Remover"}
-            </Button>
-          )}
-        </div>
+        <VoiceModelActions
+          model={model}
+          dl={dl}
+          active={active}
+          inUse={inUse}
+          isRemoving={isRemoving}
+          installDisabled={installDisabled}
+          removeDisabled={removeDisabled}
+          cancelDisabled={cancelDisabled}
+          onInstall={onInstall}
+          onRemove={onRemove}
+          onCancel={onCancel}
+        />
       </div>
 
       {active && dl && <VoiceModelProgressBar name={model.name} dl={dl} />}
@@ -296,6 +310,76 @@ function VoiceModelRow({
         </div>
       )}
     </li>
+  );
+}
+
+function VoiceModelActions({
+  model,
+  dl,
+  active,
+  inUse,
+  isRemoving,
+  installDisabled,
+  removeDisabled,
+  cancelDisabled,
+  onInstall,
+  onRemove,
+  onCancel,
+}: {
+  model: VoiceModelInfo;
+  dl?: VoiceModelDownloadProgress;
+  active: boolean;
+  inUse: boolean;
+  isRemoving: boolean;
+  installDisabled: boolean;
+  removeDisabled: boolean;
+  cancelDisabled: boolean;
+  onInstall: () => void;
+  onRemove: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <span
+        className={cx(
+          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs tabular-nums",
+          modelStatusTone(model, dl),
+        )}
+      >
+        {model.installed && !active && <CheckCircle2 size={13} />}
+        {modelStatusLabel(model, dl)}
+      </span>
+
+      {active && (
+        <Button variant="secondary" disabled={cancelDisabled} onClick={onCancel}>
+          <X size={15} />
+          Cancelar
+        </Button>
+      )}
+
+      {!model.installed && !active && model.provider !== "espeak-ng" && (
+        <Button variant="primary" disabled={installDisabled} onClick={onInstall}>
+          <Download size={15} />
+          Instalar
+        </Button>
+      )}
+
+      {model.installed && model.removable && !active && (
+        <Button
+          variant="secondary"
+          disabled={removeDisabled || inUse}
+          title={
+            inUse
+              ? "Selecione outro modelo nas configurações antes de remover este modelo em uso."
+              : undefined
+          }
+          onClick={onRemove}
+        >
+          <Trash2 size={15} />
+          {inUse ? "Em uso" : isRemoving ? "Removendo…" : "Remover"}
+        </Button>
+      )}
+    </div>
   );
 }
 

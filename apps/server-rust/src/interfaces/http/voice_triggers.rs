@@ -11,8 +11,8 @@ use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
 use crate::domain::voice::models::{
     InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
-    list_voice_models, remove_installed_model, start_catalog_model_install,
-    start_external_model_install,
+    cancel_model_download, list_voice_models_with_runtime, remove_installed_model_checked,
+    start_catalog_model_install, start_external_model_install,
 };
 use crate::domain::voice::ports::VoiceProvider;
 use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
@@ -43,6 +43,13 @@ const fn default_true() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct InstallVoiceModelRequest {
     pub model_id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelVoiceModelRequest {
+    pub provider: String,
+    pub id: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -88,6 +95,7 @@ pub fn routes() -> Router<AppState> {
             "/api/voice-triggers/models/install-external",
             post(install_external_model),
         )
+        .route("/api/voice-triggers/models/cancel", post(cancel_model))
         .route(
             "/api/voice-triggers/models/{provider}/{id}",
             axum::routing::delete(delete_model),
@@ -131,7 +139,13 @@ pub async fn patch_voice_settings(
     Json(mut settings): Json<VoiceSettings>,
 ) -> AppResult<Json<VoiceSettings>> {
     validate_voice_settings(&mut settings)?;
+    let previous = state.voice.repo().get_settings().ok();
     let saved = state.voice.repo().save_settings(&settings)?;
+    if let Some(prev) = previous
+        && (prev.stt_provider != saved.stt_provider || prev.stt_model != saved.stt_model)
+    {
+        state.voice.whisper().unload();
+    }
     if let Ok(val) = serde_json::to_value(&saved) {
         state.broadcast("voice_triggers.settings.updated", val);
     }
@@ -255,8 +269,27 @@ pub async fn preview_tts_template(
     path = "/api/voice-triggers/models",
     responses((status = 200, body = Vec<VoiceModelInfo>))
 )]
-pub async fn list_models(State(state): State<AppState>) -> Json<Vec<VoiceModelInfo>> {
-    Json(list_voice_models(&state.env.storage.data_root))
+pub async fn list_models(State(state): State<AppState>) -> AppResult<Json<Vec<VoiceModelInfo>>> {
+    let settings = state.voice.repo().get_settings()?;
+    Ok(Json(list_voice_models_with_runtime(
+        &state.env.storage.data_root,
+        &settings,
+        state.voice.whisper(),
+    )))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/cancel",
+    request_body = CancelVoiceModelRequest,
+    responses((status = 200, body = OkResponse))
+)]
+pub async fn cancel_model(
+    State(state): State<AppState>,
+    Json(body): Json<CancelVoiceModelRequest>,
+) -> Json<OkResponse> {
+    let _ = cancel_model_download(&state, &body.provider, &body.id);
+    Json(OkResponse { ok: true })
 }
 
 #[utoipa::path(
@@ -311,7 +344,14 @@ pub async fn delete_model(
     State(state): State<AppState>,
     Path((provider, id)): Path<(String, String)>,
 ) -> AppResult<Json<OkResponse>> {
-    remove_installed_model(&state.env.storage.data_root, &provider, &id)?;
+    let settings = state.voice.repo().get_settings()?;
+    remove_installed_model_checked(
+        &state.env.storage.data_root,
+        &provider,
+        &id,
+        &settings,
+        state.voice.whisper(),
+    )?;
     state.broadcast(
         "voice_triggers.models.updated",
         json!({ "provider": provider, "id": id }),
@@ -509,6 +549,8 @@ fn sanitize_trigger_input(input: &mut VoiceTriggerInput) {
 
 fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
     settings.language = settings.language.trim().to_owned();
+    settings.wake_word_provider = settings.wake_word_provider.trim().to_ascii_lowercase();
+    settings.wake_word_model = settings.wake_word_model.trim().to_owned();
     settings.wake_word = settings.wake_word.trim().to_owned();
     settings.stt_provider = settings.stt_provider.trim().to_ascii_lowercase();
     settings.stt_model = settings.stt_model.trim().to_owned();
@@ -526,6 +568,14 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
     if settings.language.len() < 2 || settings.language.len() > 20 {
         return Err(AppError::bad_request("Idioma inválido"));
     }
+    if settings.wake_word_provider != "vosk" {
+        return Err(AppError::bad_request(
+            "Apenas o provider offline 'vosk' é suportado para Wake Word",
+        ));
+    }
+    if settings.wake_word_model.is_empty() {
+        return Err(AppError::bad_request("Modelo de Wake Word obrigatório"));
+    }
     if settings.wake_word.is_empty() || settings.wake_word.len() > 100 {
         return Err(AppError::bad_request("Palavra de ativação inválida"));
     }
@@ -539,9 +589,14 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
             "Timeout da wake word deve estar entre 1 e 60 segundos",
         ));
     }
-    if settings.stt_provider != "vosk" {
+    if !matches!(settings.stt_provider.as_str(), "vosk" | "whisper") {
         return Err(AppError::bad_request(
-            "Apenas o provider STT offline 'vosk' é suportado (sem Whisper, OpenAI ou LLMs)",
+            "Apenas providers STT offline ('vosk' ou 'whisper') são suportados (sem OpenAI ou nuvem)",
+        ));
+    }
+    if !(1..=8).contains(&settings.whisper_threads) {
+        return Err(AppError::bad_request(
+            "Quantidade de threads do Whisper deve estar entre 1 e 8",
         ));
     }
     if settings.stt_model.is_empty() {

@@ -33,6 +33,8 @@ export const voiceTriggerApi = {
     api<VoiceModelDownloadProgress>("/voice-triggers/models/install", "POST", { modelId }),
   installExternalModel: (input: InstallExternalVoiceModelInput) =>
     api<VoiceModelDownloadProgress>("/voice-triggers/models/install-external", "POST", input),
+  cancelModelDownload: (provider: string, id: string) =>
+    api<{ ok: true }>("/voice-triggers/models/cancel", "POST", { provider, id }),
   removeModel: (provider: string, id: string) =>
     api<{ ok: true }>(
       `/voice-triggers/models/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`,

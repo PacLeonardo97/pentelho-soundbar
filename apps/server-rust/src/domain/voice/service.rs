@@ -23,6 +23,9 @@ use crate::domain::voice::tts::LocalTtsService;
 use crate::domain::voice::vad::WebRtcVadSegmenter;
 use crate::domain::voice::vosk::{VoskRecognizer, build_restricted_grammar};
 use crate::domain::voice::wake_word::WakeWordState;
+use crate::domain::voice::whisper::{
+    DEFAULT_WHISPER_TIMEOUT_MS, WhisperRecognizer, WhisperTranscribeOptions,
+};
 use crate::infrastructure::db::Database;
 use crate::infrastructure::repositories::voice_triggers::{
     NewVoiceHistoryEntry, VoiceActionParameters, VoiceHistoryStatus, VoiceMatchType,
@@ -77,12 +80,13 @@ struct VoiceRuntime {
     engine: TriggerEngine,
 }
 
-/// Central orchestrator for offline Voice Triggers (WebRTC VAD + Vosk + Wake Word +
-/// Trigger Engine + Local TTS + SQLite persistence).
+/// Central orchestrator for offline Voice Triggers (WebRTC VAD + Wake Word Vosk +
+/// Command STT Vosk/Whisper + Trigger Engine + Local TTS + SQLite persistence).
 #[derive(Clone)]
 pub struct VoiceTriggerService {
     repo: VoiceTriggersRepository,
     recognizer: Arc<dyn SpeechRecognizer>,
+    whisper: Arc<WhisperRecognizer>,
     tts: Arc<dyn LocalTtsSynthesizer>,
     decoder: Arc<dyn VoiceAudioDecoder>,
     runtime: Arc<Mutex<VoiceRuntime>>,
@@ -91,9 +95,10 @@ pub struct VoiceTriggerService {
 impl VoiceTriggerService {
     #[must_use]
     pub fn new(db: Database, data_root: &Path) -> Self {
-        Self::with_adapters(
+        Self::with_whisper_and_adapters(
             db,
             Arc::new(VoskRecognizer::from_env(data_root)),
+            Arc::new(WhisperRecognizer::from_env(data_root)),
             Arc::new(LocalTtsService::from_env(data_root)),
             Arc::new(StreamforgeVoiceAudioDecoder::new()),
         )
@@ -401,9 +406,27 @@ impl VoiceTriggerService {
         tts: Arc<dyn LocalTtsSynthesizer>,
         decoder: Arc<dyn VoiceAudioDecoder>,
     ) -> Self {
+        Self::with_whisper_and_adapters(
+            db,
+            recognizer,
+            Arc::new(WhisperRecognizer::new(std::path::PathBuf::new())),
+            tts,
+            decoder,
+        )
+    }
+
+    #[must_use]
+    pub fn with_whisper_and_adapters(
+        db: Database,
+        recognizer: Arc<dyn SpeechRecognizer>,
+        whisper: Arc<WhisperRecognizer>,
+        tts: Arc<dyn LocalTtsSynthesizer>,
+        decoder: Arc<dyn VoiceAudioDecoder>,
+    ) -> Self {
         Self {
             repo: VoiceTriggersRepository::new(db),
             recognizer,
+            whisper,
             tts,
             decoder,
             runtime: Arc::new(Mutex::new(VoiceRuntime {
@@ -412,6 +435,11 @@ impl VoiceTriggerService {
                 engine: TriggerEngine::new(),
             })),
         }
+    }
+
+    #[must_use]
+    pub fn whisper(&self) -> &WhisperRecognizer {
+        &self.whisper
     }
 
     #[must_use]
@@ -481,13 +509,23 @@ impl VoiceTriggerService {
     }
 
     pub fn providers(&self) -> Vec<VoiceProvider> {
-        let mut list = vec![self.recognizer.probe()];
+        let whisper_model = self.repo.get_settings().map_or_else(
+            |_| crate::domain::voice::whisper::DEFAULT_WHISPER_MODEL.to_owned(),
+            |s| {
+                if s.stt_provider == "whisper" {
+                    s.stt_model
+                } else {
+                    crate::domain::voice::whisper::DEFAULT_WHISPER_MODEL.to_owned()
+                }
+            },
+        );
+        let mut list = vec![self.recognizer.probe(), self.whisper.probe(&whisper_model)];
         list.extend(self.tts.probe_providers());
         list
     }
 
     /// Reports the honest operational status of Voice Triggers.
-    /// Never claims `listening` when disabled, when Vosk/model is missing, or when
+    /// Never claims `listening` when disabled, when active STT model is missing, or when
     /// live `TeamSpeak` audio decoding is unavailable.
     pub fn status(&self, ts_connected: bool) -> AppResult<VoiceRecognitionStatus> {
         let settings = self.repo.get_settings()?;
@@ -501,22 +539,36 @@ impl VoiceTriggerService {
             });
         }
 
-        let stt_probe = self.recognizer.probe();
-        if !stt_probe.available {
+        let wake_probe = self.recognizer.probe();
+        if !wake_probe.available {
             return Ok(VoiceRecognitionStatus {
                 state: "unavailable".to_owned(),
-                detail: stt_probe.error.unwrap_or_else(|| {
-                    "Reconhecedor Vosk offline indisponível no ambiente atual.".to_owned()
+                detail: wake_probe.error.unwrap_or_else(|| {
+                    "Reconhecedor Vosk offline indisponível para Wake Word no ambiente atual."
+                        .to_owned()
                 }),
                 last_recognized_at,
             });
+        }
+
+        if settings.stt_provider == "whisper" {
+            let whisper_probe = self.whisper.probe(&settings.stt_model);
+            if !whisper_probe.available {
+                return Ok(VoiceRecognitionStatus {
+                    state: "unavailable".to_owned(),
+                    detail: whisper_probe.error.unwrap_or_else(|| {
+                        "Modelo Whisper offline indisponível no ambiente atual.".to_owned()
+                    }),
+                    last_recognized_at,
+                });
+            }
         }
 
         if !self.decoder.is_available() {
             return Ok(VoiceRecognitionStatus {
                 state: "degraded".to_owned(),
                 detail: self.decoder.unavailable_reason().unwrap_or_else(|| {
-                    "Vosk pronto; captura de áudio ao vivo do TeamSpeak aguardando adapter Opus->PCM."
+                    "STT pronto; captura de áudio ao vivo do TeamSpeak aguardando adapter Opus->PCM."
                         .to_owned()
                 }),
                 last_recognized_at,
@@ -526,21 +578,30 @@ impl VoiceTriggerService {
         if !ts_connected {
             return Ok(VoiceRecognitionStatus {
                 state: "degraded".to_owned(),
-                detail: "Vosk pronto, mas o bot está desconectado do TeamSpeak.".to_owned(),
+                detail: "STT offline pronto, mas o bot está desconectado do TeamSpeak.".to_owned(),
                 last_recognized_at,
             });
         }
 
-        let mode_label = match settings.recognition_mode {
-            VoiceRecognitionMode::Restricted => "gramática restrita",
-            VoiceRecognitionMode::Free => "reconhecimento livre",
-        };
-        Ok(VoiceRecognitionStatus {
-            state: "listening".to_owned(),
-            detail: format!(
+        let detail = if settings.stt_provider == "whisper" {
+            format!(
+                "Wake Word Vosk + Comando Whisper offline ({}, idioma {}, {} threads).",
+                settings.stt_model, settings.language, settings.whisper_threads
+            )
+        } else {
+            let mode_label = match settings.recognition_mode {
+                VoiceRecognitionMode::Restricted => "gramática restrita",
+                VoiceRecognitionMode::Free => "reconhecimento livre",
+            };
+            format!(
                 "Reconhecimento offline ativo com Vosk ({}, {mode_label}).",
                 settings.stt_model
-            ),
+            )
+        };
+
+        Ok(VoiceRecognitionStatus {
+            state: "listening".to_owned(),
+            detail,
             last_recognized_at,
         })
     }
@@ -748,19 +809,43 @@ impl VoiceTriggerService {
             .iter()
             .any(|t| t.enabled && t.match_type == VoiceMatchType::Pattern);
 
-        // Step 2: Run full command recognition in restricted (default) or free (optional) mode.
-        let mut hyp = match settings.recognition_mode {
-            VoiceRecognitionMode::Restricted => {
-                let grammar = build_restricted_grammar(&settings.wake_word, triggers);
-                self.recognizer.recognize_restricted(pcm, &grammar)?
+        // Step 2: Run command recognition via Whisper (on-demand after wake word only)
+        // or Vosk (restricted default / free optional).
+        let mut hyp = if settings.stt_provider == "whisper" {
+            if !wake_active {
+                // Never run continuous Whisper inference on normal conversations without wake word.
+                return Ok(vec![LiveVoiceOutcome::Rejected(
+                    TriggerRejection::WakeWordMissing,
+                )]);
             }
-            VoiceRecognitionMode::Free => self.recognizer.recognize_free(pcm)?,
+            self.whisper.transcribe_pcm(
+                pcm,
+                &WhisperTranscribeOptions {
+                    model_id: settings.stt_model.clone(),
+                    language: settings.language.clone(),
+                    threads: settings.whisper_threads,
+                    timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
+                    initial_prompt: Some(format!(
+                        "{}, tocar música, pausar, pular, volume, vídeo",
+                        settings.wake_word
+                    )),
+                },
+            )?
+        } else {
+            match settings.recognition_mode {
+                VoiceRecognitionMode::Restricted => {
+                    let grammar = build_restricted_grammar(&settings.wake_word, triggers);
+                    self.recognizer.recognize_restricted(pcm, &grammar)?
+                }
+                VoiceRecognitionMode::Free => self.recognizer.recognize_free(pcm)?,
+            }
         };
 
-        // When restricted grammar encounters out-of-vocabulary tokens (e.g. open-ended `{query}`
+        // When Vosk restricted grammar encounters out-of-vocabulary tokens (e.g. open-ended `{query}`
         // like "Daft Punk") after a confirmed wake word and a pattern trigger is enabled,
         // run a targeted offline Vosk free-recognition pass on this utterance.
-        if settings.recognition_mode == VoiceRecognitionMode::Restricted
+        if settings.stt_provider == "vosk"
+            && settings.recognition_mode == VoiceRecognitionMode::Restricted
             && wake_active
             && has_enabled_pattern_trigger
             && hyp.text.contains("[unk]")

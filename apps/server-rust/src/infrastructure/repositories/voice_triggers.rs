@@ -86,11 +86,17 @@ pub struct VoiceSettings {
     pub language: String,
     #[serde(default)]
     pub recognition_mode: VoiceRecognitionMode,
+    #[serde(default = "default_wake_word_provider")]
+    pub wake_word_provider: String,
+    #[serde(default = "default_wake_word_model")]
+    pub wake_word_model: String,
     pub wake_word: String,
     pub wake_word_sensitivity: f64,
     pub wake_word_timeout_seconds: u32,
     pub stt_provider: String,
     pub stt_model: String,
+    #[serde(default = "default_whisper_threads")]
+    pub whisper_threads: u8,
     pub tts_enabled: bool,
     pub tts_provider: String,
     pub tts_model: String,
@@ -99,6 +105,18 @@ pub struct VoiceSettings {
     pub tts_volume: u8,
     #[serde(default = "default_unrecognized_response_tts")]
     pub unrecognized_response_tts: String,
+}
+
+fn default_wake_word_provider() -> String {
+    "vosk".to_owned()
+}
+
+fn default_wake_word_model() -> String {
+    "vosk-model-small-pt-0.3".to_owned()
+}
+
+const fn default_whisper_threads() -> u8 {
+    2
 }
 
 fn default_unrecognized_response_tts() -> String {
@@ -111,11 +129,14 @@ impl Default for VoiceSettings {
             enabled: false,
             language: "pt-BR".to_owned(),
             recognition_mode: VoiceRecognitionMode::Restricted,
+            wake_word_provider: default_wake_word_provider(),
+            wake_word_model: default_wake_word_model(),
             wake_word: "Pentelho".to_owned(),
             wake_word_sensitivity: 0.70,
             wake_word_timeout_seconds: 6,
             stt_provider: "vosk".to_owned(),
             stt_model: "vosk-model-small-pt-0.3".to_owned(),
+            whisper_threads: default_whisper_threads(),
             tts_enabled: false,
             tts_provider: "piper".to_owned(),
             tts_model: "pt_BR-faber-medium".to_owned(),
@@ -266,7 +287,7 @@ impl VoiceTriggersRepository {
                     "SELECT enabled, language, recognition_mode, wake_word, \
                      wake_word_sensitivity, wake_word_timeout_seconds, stt_provider, stt_model, \
                      tts_enabled, tts_provider, tts_model, tts_voice, tts_speed, tts_volume, \
-                     unrecognized_response_tts \
+                     unrecognized_response_tts, wake_word_provider, wake_word_model, whisper_threads \
                      FROM voice_settings WHERE id = 1",
                     [],
                     |r| {
@@ -289,6 +310,10 @@ impl VoiceTriggersRepository {
                             tts_volume: u8::try_from(r.get::<_, i64>(13)?.clamp(0, 100))
                                 .unwrap_or(80),
                             unrecognized_response_tts: r.get(14)?,
+                            wake_word_provider: r.get(15)?,
+                            wake_word_model: r.get(16)?,
+                            whisper_threads: u8::try_from(r.get::<_, i64>(17)?.clamp(1, 8))
+                                .unwrap_or(2),
                         })
                     },
                 )
@@ -304,8 +329,9 @@ impl VoiceTriggersRepository {
                 "INSERT INTO voice_settings ( \
                     id, enabled, language, recognition_mode, wake_word, wake_word_sensitivity, \
                     wake_word_timeout_seconds, stt_provider, stt_model, tts_enabled, tts_provider, \
-                    tts_model, tts_voice, tts_speed, tts_volume, unrecognized_response_tts, updated_at \
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+                    tts_model, tts_voice, tts_speed, tts_volume, unrecognized_response_tts, \
+                    wake_word_provider, wake_word_model, whisper_threads, updated_at \
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19) \
                  ON CONFLICT(id) DO UPDATE SET \
                     enabled = excluded.enabled, \
                     language = excluded.language, \
@@ -322,6 +348,9 @@ impl VoiceTriggersRepository {
                     tts_speed = excluded.tts_speed, \
                     tts_volume = excluded.tts_volume, \
                     unrecognized_response_tts = excluded.unrecognized_response_tts, \
+                    wake_word_provider = excluded.wake_word_provider, \
+                    wake_word_model = excluded.wake_word_model, \
+                    whisper_threads = excluded.whisper_threads, \
                     updated_at = excluded.updated_at",
                 params![
                     i64::from(settings.enabled),
@@ -339,6 +368,9 @@ impl VoiceTriggersRepository {
                     settings.tts_speed,
                     i64::from(settings.tts_volume),
                     settings.unrecognized_response_tts,
+                    settings.wake_word_provider,
+                    settings.wake_word_model,
+                    i64::from(settings.whisper_threads.clamp(1, 8)),
                     now,
                 ],
             )?;

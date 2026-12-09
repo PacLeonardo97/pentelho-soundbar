@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,8 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::voice::bootstrap::{extract_zip_to_dir, is_espeak_available};
+use crate::domain::voice::whisper::{WhisperRecognizer, is_valid_ggml_file};
+use crate::infrastructure::repositories::voice_triggers::VoiceSettings;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::security::assert_scoped_path;
 
@@ -50,7 +53,7 @@ fn default_piper_provider() -> String {
     "piper".to_owned()
 }
 
-/// Metadata for a local offline STT (Vosk) or TTS (Piper / eSpeak NG) voice model.
+/// Metadata for a local offline STT (Vosk / Whisper) or TTS (Piper / eSpeak NG) voice model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceModelInfo {
@@ -63,6 +66,10 @@ pub struct VoiceModelInfo {
     pub size_label: String,
     pub installed: bool,
     pub removable: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub loaded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download: Option<VoiceModelDownloadProgress>,
 }
@@ -132,6 +139,73 @@ const MODEL_CATALOG: &[CatalogEntry] = &[
         description: "Modelo compacto em espanhol para reconhecimento offline.",
         size_label: "39 MB",
         primary_url: "https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip",
+        config_url: None,
+    },
+    // --- Whisper STT (Offline Multilingual GGML via whisper.cpp) ---
+    CatalogEntry {
+        id: "ggml-tiny.bin",
+        name: "Whisper Tiny Multilingual",
+        provider: "whisper",
+        kind: "stt",
+        language: "multilingual",
+        description: "Modelo Whisper multilíngue ultrarrápido (F16). Ideal para testes rápidos em CPU.",
+        size_label: "75 MB",
+        primary_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+        config_url: None,
+    },
+    CatalogEntry {
+        id: "ggml-tiny-q5_1.bin",
+        name: "Whisper Tiny Multilingual Q5_1",
+        provider: "whisper",
+        kind: "stt",
+        language: "multilingual",
+        description: "Versão quantizada Q5_1 do Whisper Tiny com menor uso de RAM e boa velocidade.",
+        size_label: "31 MB",
+        primary_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin",
+        config_url: None,
+    },
+    CatalogEntry {
+        id: "ggml-base.bin",
+        name: "Whisper Base Multilingual",
+        provider: "whisper",
+        kind: "stt",
+        language: "multilingual",
+        description: "Modelo Whisper Base multilíngue (F16) com ótimo equilíbrio entre português e termos em inglês.",
+        size_label: "142 MB",
+        primary_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        config_url: None,
+    },
+    CatalogEntry {
+        id: "ggml-base-q5_1.bin",
+        name: "Whisper Base Multilingual Q5_1 (Recomendado)",
+        provider: "whisper",
+        kind: "stt",
+        language: "multilingual",
+        description: "Modelo inicial recomendado para Raspberry Pi 5: multilíngue PT+EN quantizado com ótima precisão e baixa latência.",
+        size_label: "57 MB",
+        primary_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+        config_url: None,
+    },
+    CatalogEntry {
+        id: "ggml-small.bin",
+        name: "Whisper Small Multilingual",
+        provider: "whisper",
+        kind: "stt",
+        language: "multilingual",
+        description: "Modelo Whisper Small multilíngue (F16) de alta precisão para nomes de artistas e bandas estrangeiras.",
+        size_label: "466 MB",
+        primary_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+        config_url: None,
+    },
+    CatalogEntry {
+        id: "ggml-small-q5_1.bin",
+        name: "Whisper Small Multilingual Q5_1",
+        provider: "whisper",
+        kind: "stt",
+        language: "multilingual",
+        description: "Versão quantizada Q5_1 do Whisper Small: alta precisão multilíngue com menos da metade da RAM.",
+        size_label: "182 MB",
+        primary_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
         config_url: None,
     },
     // --- Piper TTS (Offline Neural ONNX) ---
@@ -213,6 +287,67 @@ fn active_downloads() -> &'static Mutex<HashMap<String, VoiceModelDownloadProgre
     static DOWNLOADS: OnceLock<Mutex<HashMap<String, VoiceModelDownloadProgress>>> =
         OnceLock::new();
     DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn download_cancellations() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    static CANCELS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    CANCELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_download_cancel(provider: &str, id: &str) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut map = download_cancellations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.insert(download_key(provider, id), Arc::clone(&flag));
+    flag
+}
+
+fn remove_download_cancel(provider: &str, id: &str) {
+    let mut map = download_cancellations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.remove(&download_key(provider, id));
+}
+
+fn is_download_cancelled(provider: &str, id: &str) -> bool {
+    let map = download_cancellations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.get(&download_key(provider, id))
+        .is_some_and(|f| f.load(Ordering::Acquire))
+}
+
+/// Cancels an active model download, removes its partial temp file, and notifies clients.
+pub fn cancel_model_download(state: &AppState, provider: &str, id: &str) -> bool {
+    let key = download_key(provider, id);
+    let cancelled = {
+        let map = download_cancellations()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(flag) = map.get(&key) {
+            flag.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    };
+    if cancelled {
+        clear_download_progress(provider, id);
+        state.broadcast(
+            "voice_triggers.models.updated",
+            serde_json::json!({ "provider": provider, "id": id, "cancelled": true }),
+        );
+    }
+    cancelled
+}
+
+#[must_use]
+pub fn whisper_models_dir(data_root: &Path) -> PathBuf {
+    std::env::var("WHISPER_MODELS_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map_or_else(|| models_root_dir(data_root).join("whisper"), PathBuf::from)
 }
 
 fn download_key(provider: &str, id: &str) -> String {
@@ -353,10 +488,39 @@ pub fn derive_model_id_from_url(url: &str) -> Option<String> {
 
 /// Lists curated offline voice models plus locally discovered Vosk/Piper models and any
 /// currently active downloads (including external `PiperHub` / `HuggingFace` models).
+/// Lists curated offline voice models plus locally discovered Vosk/Whisper/Piper models,
+/// annotated with active-settings and in-memory loaded status.
+#[must_use]
+pub fn list_voice_models_with_runtime(
+    data_root: &Path,
+    settings: &VoiceSettings,
+    whisper: &WhisperRecognizer,
+) -> Vec<VoiceModelInfo> {
+    let mut models = list_voice_models(data_root);
+    for model in &mut models {
+        let is_active = (model.provider == "vosk"
+            && (model.id == settings.wake_word_model
+                || (settings.stt_provider == "vosk" && model.id == settings.stt_model)))
+            || (model.provider == "whisper"
+                && settings.stt_provider == "whisper"
+                && model.id == settings.stt_model)
+            || (model.provider == settings.tts_provider
+                && (model.id == settings.tts_model || model.id == settings.tts_voice));
+        let is_loaded = model.provider == "whisper" && whisper.is_model_loaded(&model.id);
+        model.active = is_active;
+        model.loaded = is_loaded;
+        if is_active || is_loaded {
+            model.removable = false;
+        }
+    }
+    models
+}
+
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
     let vosk_root = models_root_dir(data_root);
+    let whisper_root = whisper_models_dir(data_root);
     let piper_root = piper_models_dir(data_root);
     let has_espeak = is_espeak_available();
     let downloads_snapshot: HashMap<String, VoiceModelDownloadProgress> = active_downloads()
@@ -371,6 +535,7 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
     for entry in MODEL_CATALOG {
         let installed = match entry.provider {
             "vosk" => vosk_root.join(entry.id).is_dir(),
+            "whisper" => is_valid_ggml_file(&whisper_root.join(entry.id)),
             "piper" => piper_root.join(format!("{}.onnx", entry.id)).is_file(),
             _ => false,
         };
@@ -388,6 +553,8 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
             size_label: entry.size_label.to_owned(),
             installed,
             removable: installed,
+            active: false,
+            loaded: false,
             download: dl,
         });
     }
@@ -402,7 +569,7 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                     return None;
                 }
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name == "piper" || name.starts_with('.') {
+                if name == "piper" || name == "whisper" || name.starts_with('.') {
                     return None;
                 }
                 let looks_vosk = name.starts_with("vosk-")
@@ -425,6 +592,48 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                     size_label: "Local".to_owned(),
                     installed: true,
                     removable: true,
+                    active: false,
+                    loaded: false,
+                    download: dl,
+                });
+            }
+        }
+    }
+
+    // 2b. Discover any extra Whisper `.bin` models manually placed in `<data_root>/models/whisper/`.
+    if let Ok(entries) = std::fs::read_dir(&whisper_root) {
+        let mut extra_whisper: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                if !is_valid_ggml_file(&path) {
+                    return None;
+                }
+                let ext = path.extension()?.to_str()?;
+                if !ext.eq_ignore_ascii_case("bin") {
+                    return None;
+                }
+                Some(e.file_name().to_string_lossy().into_owned())
+            })
+            .collect();
+        extra_whisper.sort();
+        for id in extra_whisper {
+            if seen.insert(("whisper".to_owned(), id.clone())) {
+                let dl = downloads_snapshot
+                    .get(&download_key("whisper", &id))
+                    .cloned();
+                models.push(VoiceModelInfo {
+                    name: format!("Whisper Local ({id})"),
+                    id,
+                    provider: "whisper".to_owned(),
+                    kind: "stt".to_owned(),
+                    language: "multilingual".to_owned(),
+                    description: "Modelo Whisper GGML detectado localmente em disco.".to_owned(),
+                    size_label: "Local".to_owned(),
+                    installed: true,
+                    removable: true,
+                    active: false,
+                    loaded: false,
                     download: dl,
                 });
             }
@@ -462,6 +671,8 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                     size_label: "Local".to_owned(),
                     installed: true,
                     removable: true,
+                    active: false,
+                    loaded: false,
                     download: dl,
                 });
             }
@@ -490,6 +701,8 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                     ),
                     installed: false,
                     removable: false,
+                    active: false,
+                    loaded: false,
                     download: Some(progress.clone()),
                 },
             );
@@ -509,6 +722,8 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
             size_label: "Integrado".to_owned(),
             installed: has_espeak,
             removable: false,
+            active: false,
+            loaded: false,
             download: None,
         });
     }
@@ -542,6 +757,7 @@ pub fn start_catalog_model_install(
         stage: "Iniciando download…".to_owned(),
         error: None,
     };
+    let _ = register_download_cancel(entry.provider, entry.id);
     set_download_progress(&state, &initial);
 
     let data_root = state.env.storage.data_root.clone();
@@ -555,6 +771,9 @@ pub fn start_catalog_model_install(
     tokio::spawn(async move {
         let res = match provider.as_str() {
             "vosk" => install_vosk_from_url(&state, &data_root, &id, &name, &primary_url).await,
+            "whisper" => {
+                install_whisper_from_url(&state, &data_root, &id, &name, &primary_url).await
+            }
             "piper" => {
                 install_piper_from_urls(
                     &state,
@@ -625,6 +844,7 @@ pub fn start_external_model_install(
         stage: "Resolvendo arquivos do modelo…".to_owned(),
         error: None,
     };
+    let _ = register_download_cancel(&provider, &model_id);
     set_download_progress(&state, &initial);
 
     let data_root = state.env.storage.data_root.clone();
@@ -675,12 +895,19 @@ fn finish_download_task(
                 state.broadcast("voice_triggers.models.progress", val);
             }
             clear_download_progress(provider, id);
+            remove_download_cancel(provider, id);
             state.broadcast(
                 "voice_triggers.models.updated",
                 serde_json::json!({ "provider": provider, "id": id }),
             );
         }
         Err(err) => {
+            let was_cancelled = is_download_cancelled(provider, id);
+            remove_download_cancel(provider, id);
+            if was_cancelled {
+                clear_download_progress(provider, id);
+                return;
+            }
             tracing::warn!(provider, id, error = %err, "voice model download failed");
             let failed = VoiceModelDownloadProgress {
                 id: id.to_owned(),
@@ -699,7 +926,32 @@ fn finish_download_task(
     }
 }
 
-/// Removes an installed Vosk or Piper model from disk.
+/// Removes an installed model only if it is not currently active in settings or loaded in memory.
+pub fn remove_installed_model_checked(
+    data_root: &Path,
+    provider: &str,
+    model_id: &str,
+    settings: &VoiceSettings,
+    whisper: &WhisperRecognizer,
+) -> AppResult<()> {
+    let id = model_id.trim();
+    let in_use = (provider == "vosk"
+        && (id == settings.wake_word_model
+            || (settings.stt_provider == "vosk" && id == settings.stt_model)))
+        || (provider == "whisper"
+            && ((settings.stt_provider == "whisper" && id == settings.stt_model)
+                || whisper.is_model_loaded(id)))
+        || (provider == settings.tts_provider
+            && (id == settings.tts_model || id == settings.tts_voice));
+    if in_use {
+        return Err(AppError::conflict(
+            "Não é possível remover um modelo que está ativo nas configurações ou carregado em memória. Selecione outro modelo primeiro.",
+        ));
+    }
+    remove_installed_model(data_root, provider, id)
+}
+
+/// Removes an installed Vosk, Whisper, or Piper model from disk.
 pub fn remove_installed_model(data_root: &Path, provider: &str, model_id: &str) -> AppResult<()> {
     let id = model_id.trim();
     if !is_valid_model_id(id) {
@@ -718,6 +970,16 @@ pub fn remove_installed_model(data_root: &Path, provider: &str, model_id: &str) 
             std::fs::remove_dir_all(&target)?;
             Ok(())
         }
+        "whisper" => {
+            let root = whisper_models_dir(data_root);
+            let target = root.join(id);
+            assert_scoped_path(&root, &target)?;
+            if !target.is_file() {
+                return Err(AppError::not_found("Modelo Whisper não instalado"));
+            }
+            std::fs::remove_file(&target)?;
+            Ok(())
+        }
         "piper" => {
             let root = piper_models_dir(data_root);
             let onnx = root.join(format!("{id}.onnx"));
@@ -733,9 +995,42 @@ pub fn remove_installed_model(data_root: &Path, provider: &str, model_id: &str) 
             Ok(())
         }
         _ => Err(AppError::bad_request(
-            "Apenas modelos 'vosk' ou 'piper' podem ser removidos",
+            "Apenas modelos 'vosk', 'whisper' ou 'piper' podem ser removidos",
         )),
     }
+}
+
+async fn install_whisper_from_url(
+    state: &AppState,
+    data_root: &Path,
+    model_id: &str,
+    model_name: &str,
+    url: &str,
+) -> AppResult<()> {
+    let root = whisper_models_dir(data_root);
+    std::fs::create_dir_all(&root)?;
+    let target = root.join(model_id);
+    assert_scoped_path(&root, &target)?;
+
+    download_to_file_with_progress(
+        state,
+        "whisper",
+        "stt",
+        model_id,
+        model_name,
+        "Baixando modelo Whisper GGML (.bin)…",
+        url,
+        &target,
+    )
+    .await?;
+
+    if !is_valid_ggml_file(&target) {
+        let _ = std::fs::remove_file(&target);
+        return Err(AppError::service_unavailable(
+            "Arquivo GGML do Whisper inválido ou incompleto após o download",
+        ));
+    }
+    Ok(())
 }
 
 async fn resolve_and_install_external_piper(
@@ -895,6 +1190,58 @@ async fn probe_content_length(url: &str) -> Option<u64> {
     .flatten()
 }
 
+fn run_cancellable_curl(
+    url: &str,
+    tmp_path: &Path,
+    provider: &str,
+    model_id: &str,
+) -> AppResult<()> {
+    let mut child = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "600",
+            "-o",
+            &tmp_path.to_string_lossy(),
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| AppError::service_unavailable(format!("Falha ao executar curl: {err}")))?;
+
+    loop {
+        if is_download_cancelled(provider, model_id) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(tmp_path);
+            return Err(AppError::conflict("Download cancelado pelo usuário"));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    let _ = std::fs::remove_file(tmp_path);
+                    return Err(AppError::service_unavailable(
+                        "Falha ao baixar arquivo do modelo",
+                    ));
+                }
+                return Ok(());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(150)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = std::fs::remove_file(tmp_path);
+                return Err(AppError::service_unavailable(format!(
+                    "Erro ao aguardar download: {err}"
+                )));
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn download_to_file_with_progress(
     state: &AppState,
@@ -931,35 +1278,15 @@ async fn download_to_file_with_progress(
 
     let url_owned = url.to_owned();
     let tmp_for_curl = tmp.clone();
+    let provider_for_cancel = provider.to_owned();
+    let id_for_cancel = model_id.to_owned();
     let mut download_handle = tokio::task::spawn_blocking(move || {
-        let out = Command::new("curl")
-            .args([
-                "-fsSL",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "600",
-                "-o",
-                &tmp_for_curl.to_string_lossy(),
-                &url_owned,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|err| {
-                AppError::service_unavailable(format!("Falha ao executar curl: {err}"))
-            })?;
-
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&tmp_for_curl);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(AppError::service_unavailable(format!(
-                "Falha ao baixar modelo: {}",
-                stderr.trim()
-            )));
-        }
-        Ok(())
+        run_cancellable_curl(
+            &url_owned,
+            &tmp_for_curl,
+            &provider_for_cancel,
+            &id_for_cancel,
+        )
     });
 
     // Poll downloaded file size every 250ms and broadcast live percentage over WebSocket.
