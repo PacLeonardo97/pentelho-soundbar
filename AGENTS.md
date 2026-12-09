@@ -763,3 +763,20 @@ When an implementation conflicts with the harness, correct the implementation ra
 Migration status and temporary capability gaps are tracked in
 `apps/server-rust/docs/MEDIA_INFRASTRUCTURE_AUDIT.md` (relative to the repository root).
 Existing gaps are migration debt, not authorization to add parallel implementations.
+
+## Development toolchain policy
+
+- `mise.toml` is the central source of development tool versions; Mise is optional.
+- Read `docs/TOOLCHAINS.md` before changing tool versions or development entry points.
+- Reuse `scripts/toolchain.sh`: validate the effective PATH executable version first,
+  then select an already installed Mise tool when necessary. Resolve tools individually;
+  do not replace compatible native tools by loading an entire Mise environment.
+- Never implicitly install tools during development startup. Installation requires an
+  explicit setup/install command. Do not change developer global configuration.
+- Keep ecosystem declarations, build images and CI consistent with Mise. Preserve the
+  distinction between supported minimums and reproducible pins. Run
+  `npm run check:toolchains` and `npm run test:toolchains` after changes.
+- Turbo stays a local npm dependency. Preserve its TUI, hot reload and development
+  environment propagation. `make` starts both services; `npm run dev` starts the web app.
+- Keep OS media libraries and application dependencies in their existing ownership.
+  Do not update dependencies as a side effect of toolchain maintenance.

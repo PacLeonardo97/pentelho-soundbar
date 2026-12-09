@@ -4,16 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
-    "build": "tsc -b && vite build",
-    "typecheck": "tsc -b --noEmit",
-    "build:dev": "vite build --mode development --outDir ../../dist --emptyOutDir",
-    "lint": "eslint . --cache --cache-location ../../.cache/eslint-web",
-    "lint:fix": "npm run lint -- --fix",
-    "format": "prettier . --write",
-    "format:check": "prettier . --check",
-    "test": "node --import tsx --test tests/*.test.mjs",
-    "test:browser": "node tests/run-browser.mjs"
+    "dev": "bash ../../scripts/toolchain.sh exec node vite --host 0.0.0.0",
+    "build": "bash ../../scripts/toolchain.sh exec node sh -c 'tsc -b && vite build'",
+    "typecheck": "bash ../../scripts/toolchain.sh exec node tsc -b --noEmit",
+    "build:dev": "bash ../../scripts/toolchain.sh exec node vite build --mode development --outDir ../../dist --emptyOutDir",
+    "lint": "bash ../../scripts/toolchain.sh exec node eslint . --cache --cache-location ../../.cache/eslint-web",
+    "lint:fix": "bash ../../scripts/toolchain.sh exec node npm run lint -- --fix",
+    "format": "bash ../../scripts/toolchain.sh exec node prettier . --write",
+    "format:check": "bash ../../scripts/toolchain.sh exec node prettier . --check",
+    "test": "bash ../../scripts/toolchain.sh exec node node --import tsx --test tests/*.test.mjs",
+    "test:browser": "bash ../../scripts/toolchain.sh exec node node tests/run-browser.mjs"
   },
   "dependencies": {
     "@soundbot/shared": "0.1.0",

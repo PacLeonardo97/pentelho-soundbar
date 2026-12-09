@@ -4,7 +4,7 @@
 # BUILD
 # ============================================================
 
-FROM rust:1.100-slim-bookworm AS builder
+FROM rust:1.100.1-slim-bookworm AS builder
 
 ARG TARGETARCH
 

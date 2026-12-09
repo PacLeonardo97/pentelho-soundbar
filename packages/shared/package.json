@@ -8,10 +8,10 @@
     "@soundbot/code-style": "0.1.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint src --cache",
-    "lint:fix": "npm run lint -- --fix",
-    "format": "prettier src --write",
-    "format:check": "prettier src --check"
+    "typecheck": "bash ../../scripts/toolchain.sh exec node tsc --noEmit",
+    "lint": "bash ../../scripts/toolchain.sh exec node eslint src --cache",
+    "lint:fix": "bash ../../scripts/toolchain.sh exec node npm run lint -- --fix",
+    "format": "bash ../../scripts/toolchain.sh exec node prettier src --write",
+    "format:check": "bash ../../scripts/toolchain.sh exec node prettier src --check"
   }
 }
