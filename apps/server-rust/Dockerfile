@@ -61,6 +61,9 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
         espeak-ng \
         ffmpeg \
         gosu \
+        libatomic1 \
+        libgomp1 \
+        libstdc++6 \
         python3 \
         python3-venv \
         unzip \
@@ -72,6 +75,8 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
     && /opt/voice-venv/bin/pip install --no-cache-dir --disable-pip-version-check \
         vosk \
         piper-tts \
+    && /opt/voice-venv/bin/python3 -c "import vosk; print('vosk ok')" \
+    && /opt/voice-venv/bin/piper --help > /dev/null \
     && mkdir -p /opt/voice-models \
     && curl -fsSL \
         https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip \
@@ -93,7 +98,7 @@ WORKDIR /app
 
 COPY --from=builder /out/soundbot-server /usr/local/bin/soundbot-server
 
-RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdir -p "$DATA"\nchown -R soundbot:soundbot "$DATA"\nexec gosu soundbot /usr/local/bin/soundbot-server "$@"\n' > /usr/local/bin/docker-entrypoint.sh \
+RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdir -p "$DATA/models"\nif [ ! -d "$DATA/models/vosk-model-small-pt-0.3" ] && [ -d /opt/voice-models/vosk-model-small-pt-0.3 ]; then\n  cp -r /opt/voice-models/vosk-model-small-pt-0.3 "$DATA/models/"\nfi\nchown -R soundbot:soundbot "$DATA"\nexec gosu soundbot /usr/local/bin/soundbot-server "$@"\n' > /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV NODE_ENV=production \

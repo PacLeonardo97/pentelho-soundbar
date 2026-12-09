@@ -192,24 +192,39 @@ impl SpeechRecognizer for VoskRecognizer {
     fn probe(&self) -> VoiceProvider {
         let python_bin = self.python_bin();
         let started = Instant::now();
-        let has_vosk = Command::new(&python_bin)
+        let probe_out = Command::new(&python_bin)
             .args(["-c", "import vosk"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+            .stderr(Stdio::piped())
+            .output();
+        let (has_vosk, vosk_err) = match probe_out {
+            Ok(out) if out.status.success() => (true, None),
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                let detail = stderr
+                    .lines()
+                    .last()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(str::to_owned);
+                (false, detail)
+            }
+            Err(err) => (false, Some(err.to_string())),
+        };
         let has_model = self.model_path.is_dir();
         let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
 
         let (available, error) = match (has_vosk, has_model) {
             (true, true) => (true, None),
-            (false, _) => (
-                false,
-                Some(format!(
-                    "Pacote Python 'vosk' não instalado em '{python_bin}' (ARM64/RPi5: pip install vosk)"
-                )),
-            ),
+            (false, _) => {
+                let suffix = vosk_err.map_or_else(String::new, |d| format!(" — {d}"));
+                (
+                    false,
+                    Some(format!(
+                        "Falha ao carregar 'vosk' em '{python_bin}' (ARM64/RPi5: pip install vosk + libatomic1){suffix}"
+                    )),
+                )
+            }
             (true, false) => (
                 false,
                 Some(format!(
