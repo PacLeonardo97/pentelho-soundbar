@@ -79,34 +79,70 @@ jobs:
           network_id: ${{ secrets.ZEROTIER_NETWORK_ID }}
           auth_token: ${{ secrets.ZEROTIER_CENTRAL_TOKEN }}
 
+      - name: Diagnose ZeroTier connectivity
+        shell: bash
+        env:
+          PI_HOST: ${{ secrets.PI_HOST }}
+        run: |
+          echo "===== ZEROTIER STATUS ====="
+          sudo zerotier-cli info
+          sudo zerotier-cli listnetworks
+          sudo zerotier-cli peers
+
+          echo "===== NETWORK INTERFACES ====="
+          ip -br addr
+
+          echo "===== ROUTING TABLE ====="
+          ip route
+
+          echo "===== ROUTE TO RASPBERRY PI ====="
+          ip route get "$PI_HOST" || true
+
+          echo "===== PING RASPBERRY PI ====="
+          ping -c 4 -W 2 "$PI_HOST" || true
+
+          echo "===== NEIGHBOR TABLE ====="
+          ip neigh
+
+          echo "===== SSH PORT ====="
+          nc -vz -w 5 "$PI_HOST" 22 || true
+
       - name: Wait for Raspberry Pi SSH connectivity
         shell: bash
         env:
           PI_HOST: ${{ secrets.PI_HOST }}
         run: |
+          set -uo pipefail
+
+          echo "ZeroTier status:"
+          sudo zerotier-cli info
+          sudo zerotier-cli listnetworks
+          sudo zerotier-cli peers
+
+          echo "Route to Raspberry Pi:"
+          ip route get "$PI_HOST" || true
+
           delays=(0 5 10 15)
-          max_attempts=${#delays[@]}
 
           for i in "${!delays[@]}"; do
             attempt=$((i + 1))
             delay=${delays[$i]}
 
-            if [ "$delay" -gt 0 ]; then
-              echo "Waiting ${delay}s before retry..."
+            if (( delay > 0 )); then
               sleep "$delay"
             fi
 
-            echo "SSH connectivity attempt ${attempt}/${max_attempts}"
+            echo "SSH attempt ${attempt}/4"
 
-            if timeout 5s bash -c 'echo > /dev/tcp/"$PI_HOST"/22' 2>/dev/null; then
+            if timeout 5 bash -c 'echo > /dev/tcp/"$1"/22' _ "$PI_HOST"; then
               echo "SSH port is reachable."
               exit 0
             fi
 
-            echo "::warning::SSH connectivity attempt ${attempt}/${max_attempts} failed."
+            echo "::warning::SSH attempt ${attempt}/4 failed."
           done
 
-          echo "::error::Raspberry Pi is unreachable after ${max_attempts} attempts."
+          echo "::error::Raspberry Pi SSH is unreachable."
           exit 1
 
       - name: Deploy services on Raspberry Pi
