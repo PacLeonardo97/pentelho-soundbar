@@ -458,7 +458,6 @@ async fn local_seed(
             dht: None,
             disable_trackers: true,
             disable_local_service_discovery: true,
-            disable_upload: false,
             listen: Some(ListenerOptions {
                 listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
                 ipv4_only: true,

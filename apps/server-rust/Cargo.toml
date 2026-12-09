@@ -8,7 +8,7 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
-streamforge-rs = { version = "=0.1.0", default-features = false, features = ["torrent", "ffmpeg", "rtp", "webrtc"] }
+streamforge-rs = { version = "=0.2.0", default-features = false, features = ["torrent", "ffmpeg", "rtp", "webrtc"] }
 aes = "0.8"
 anyhow = "1.0"
 axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
