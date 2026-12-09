@@ -9,7 +9,7 @@
   "sources": {
     "src/domain/audio/playback.rs": {
       "rules": ["media-process"],
-      "sha256": "953fcda9805a60badd302cdf0037a1d499fdbf7501b246894d27616d4d2ff4c2",
+      "sha256": "8ff456d18e88d8c722b1485c5ddf82ba78aaff50a5e244c77cb1e7714a453a7a",
       "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step.",
       "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
     },

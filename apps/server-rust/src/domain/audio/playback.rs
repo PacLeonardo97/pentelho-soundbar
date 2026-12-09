@@ -649,11 +649,13 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         .get::<usize>("cpu.available_threads")?
         .unwrap_or(2);
 
-    let (mut child, mut decoder_child) = if audio.is_music {
-        // Real-time volume pipeline for music:
-        // yt-dlp/file -> ffmpeg (PCM s16le 48kHz stereo) -> live Rust PCM volume scaling
-        // -> ffmpeg (libopus Ogg 20ms frames) -> TeamSpeak.
-        // Changing `music_volume` in the UI takes effect immediately (~20-60ms) without restarting the track.
+    let (mut child, mut decoder_child, pcm_credits) = if audio.is_music {
+        // Real-time low-latency volume pipeline for music:
+        // yt-dlp/file -> ffmpeg (PCM s16le 48kHz stereo) -> backpressured 20ms Rust PCM gain
+        // -> ffmpeg (libopus Ogg with 20ms page_duration + flush_packets) -> TeamSpeak.
+        // Backpressure via `Semaphore(5)` caps pre-scaled audio to ~100ms total, so slider
+        // changes in the UI take effect in TeamSpeak almost instantaneously (~60-120ms).
+        let credits = Arc::new(tokio::sync::Semaphore::new(5));
         let mut dec_cmd = Command::new("ffmpeg");
         dec_cmd
             .args([
@@ -734,6 +736,10 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
                 "audio",
                 "-frame_duration",
                 "20",
+                "-flush_packets",
+                "1",
+                "-page_duration",
+                "20000",
                 "-f",
                 "ogg",
                 "pipe:1",
@@ -748,28 +754,46 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
 
         if let (Some(mut dec_out), Some(mut enc_in)) = (dec.stdout.take(), enc.stdin.take()) {
             let playback_for_gain = state.playback.clone();
+            let credits_for_pcm = credits.clone();
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 // 20ms at 48kHz stereo s16le = 960 * 2 * 2 = 3840 bytes.
-                let mut buf = vec![0u8; 3840];
+                let mut frame_buf = [0u8; 3840];
                 loop {
-                    match dec_out.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            let even_n = n & !1;
-                            let vol = playback_for_gain.status().music_volume;
-                            let scaled =
-                                crate::domain::audio::pcm::apply_pcm_volume(&buf[..even_n], vol);
-                            if enc_in.write_all(&scaled).await.is_err() {
+                    let Ok(permit) = credits_for_pcm.acquire().await else {
+                        break;
+                    };
+                    permit.forget();
+
+                    let mut filled = 0usize;
+                    let mut eof = false;
+                    while filled < frame_buf.len() {
+                        match dec_out.read(&mut frame_buf[filled..]).await {
+                            Ok(0) | Err(_) => {
+                                eof = true;
                                 break;
                             }
+                            Ok(n) => filled += n,
                         }
+                    }
+                    let even_n = filled & !1;
+                    if even_n > 0 {
+                        let vol = playback_for_gain.status().music_volume;
+                        let scaled =
+                            crate::domain::audio::pcm::apply_pcm_volume(&frame_buf[..even_n], vol);
+                        if enc_in.write_all(&scaled).await.is_err() {
+                            break;
+                        }
+                        let _ = enc_in.flush().await;
+                    }
+                    if eof {
+                        break;
                     }
                 }
             });
         }
 
-        (enc, Some(dec))
+        (enc, Some(dec), Some(credits))
     } else {
         let args = build_ffmpeg_opus_args(&ffmpeg_input, threads, vol_gain);
         let mut cmd = Command::new("ffmpeg");
@@ -810,7 +834,7 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
             });
         }
 
-        (single, None)
+        (single, None, None)
     };
 
     let stdout = child
@@ -826,7 +850,13 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
 
     loop {
         if state.playback.stop_flag.load(Ordering::SeqCst) {
+            if let Some(ref credits) = pcm_credits {
+                credits.close();
+            }
             let _ = child.kill().await;
+            if let Some(ref mut dec) = decoder_child {
+                let _ = dec.kill().await;
+            }
             if let Some(ref mut yt) = ytdlp_child {
                 let _ = yt.kill().await;
             }
@@ -846,7 +876,13 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         clock.wait().await;
 
         if state.playback.stop_flag.load(Ordering::SeqCst) {
+            if let Some(ref credits) = pcm_credits {
+                credits.close();
+            }
             let _ = child.kill().await;
+            if let Some(ref mut dec) = decoder_child {
+                let _ = dec.kill().await;
+            }
             if let Some(ref mut yt) = ytdlp_child {
                 let _ = yt.kill().await;
             }
@@ -854,11 +890,21 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         }
 
         if let Err(err) = state.teamspeak.send_voice_opus(frame).await {
+            if let Some(ref credits) = pcm_credits {
+                credits.close();
+            }
             let _ = child.kill().await;
+            if let Some(ref mut dec) = decoder_child {
+                let _ = dec.kill().await;
+            }
             if let Some(ref mut yt) = ytdlp_child {
                 let _ = yt.kill().await;
             }
             return Err(err);
+        }
+
+        if let Some(ref credits) = pcm_credits {
+            credits.add_permits(1);
         }
 
         frames_sent = frames_sent.saturating_add(1);
@@ -884,6 +930,9 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         }
     }
 
+    if let Some(ref credits) = pcm_credits {
+        credits.close();
+    }
     let exit_status = child.wait().await;
     if let Some(ref mut dec) = decoder_child {
         let _ = dec.kill().await;

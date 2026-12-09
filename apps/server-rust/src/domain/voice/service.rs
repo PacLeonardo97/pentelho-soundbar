@@ -878,7 +878,7 @@ impl VoiceTriggerService {
         }
 
         let ctx = TriggerEvaluationContext {
-            raw_text: hyp.text,
+            raw_text: hyp.text.clone(),
             confidence: hyp.confidence,
             wake_word_active: wake_active,
             speaker_roles: frame.speaker_roles.clone(),
@@ -941,10 +941,23 @@ impl VoiceTriggerService {
                     rt.wake_word.consume(frame.speaker_id);
                 }
 
+                let intercepted = hyp.text.trim();
+                let phrase_for_history = if wake_active
+                    && !intercepted.is_empty()
+                    && matches!(
+                        rejection,
+                        TriggerRejection::NoMatch | TriggerRejection::LowConfidence { .. }
+                    ) {
+                    let truncated: String = intercepted.chars().take(200).collect();
+                    format!("{truncated} ({})", rejection.short_reason())
+                } else {
+                    rejection.short_reason().to_owned()
+                };
+
                 self.repo.record_history(&NewVoiceHistoryEntry {
                     trigger_id: None,
                     trigger_name: "Ignorado".to_owned(),
-                    phrase_matched: rejection.short_reason().to_owned(),
+                    phrase_matched: phrase_for_history,
                     action: None,
                     status: VoiceHistoryStatus::Ignored,
                     confidence: hyp.confidence,
