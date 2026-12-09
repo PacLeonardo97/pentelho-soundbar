@@ -306,6 +306,7 @@ impl VoiceTriggerService {
                                             trigger_id: Some(matched.trigger.id.clone()),
                                             trigger_name: matched.trigger.name.clone(),
                                             phrase_matched: matched.phrase_matched.clone(),
+                                            spoken_text: Some(matched.spoken_text.clone()),
                                             action: Some(matched.trigger.action.clone()),
                                             status: VoiceHistoryStatus::Error,
                                             confidence: matched.confidence,
@@ -361,6 +362,7 @@ impl VoiceTriggerService {
                                             trigger_id: Some(matched.trigger.id.clone()),
                                             trigger_name: matched.trigger.name.clone(),
                                             phrase_matched: history_phrase,
+                                            spoken_text: Some(matched.spoken_text.clone()),
                                             action: Some(matched.trigger.action.clone()),
                                             status: VoiceHistoryStatus::Completed,
                                             confidence: matched.confidence,
@@ -380,6 +382,7 @@ impl VoiceTriggerService {
                                             trigger_id: Some(matched.trigger.id.clone()),
                                             trigger_name: matched.trigger.name.clone(),
                                             phrase_matched: history_phrase,
+                                            spoken_text: Some(matched.spoken_text.clone()),
                                             action: Some(matched.trigger.action.clone()),
                                             status: VoiceHistoryStatus::Error,
                                             confidence: matched.confidence,
@@ -646,6 +649,7 @@ impl VoiceTriggerService {
                     trigger_id: Some(matched.trigger.id.clone()),
                     trigger_name: matched.trigger.name.clone(),
                     phrase_matched: matched.phrase_matched.clone(),
+                    spoken_text: Some(matched.spoken_text.clone()),
                     action: Some(matched.trigger.action.clone()),
                     status: if dry_run {
                         VoiceHistoryStatus::Simulated
@@ -683,6 +687,7 @@ impl VoiceTriggerService {
                         trigger_id: None,
                         trigger_name: "Sem correspondência".to_owned(),
                         phrase_matched: rejection.short_reason().to_owned(),
+                        spoken_text: None,
                         action: None,
                         status: VoiceHistoryStatus::Ignored,
                         confidence: 0.0,
@@ -783,6 +788,9 @@ impl VoiceTriggerService {
         frame: &VoicePcmFrame,
         pcm: &[i16],
     ) -> AppResult<Vec<LiveVoiceOutcome>> {
+        let dev_log = is_dev_voice_logging();
+        let utterance_ms =
+            (pcm.len() * 1000) / usize::try_from(VOICE_SAMPLE_RATE_HZ).unwrap_or(16_000);
         let wake_already_active = {
             let rt = self
                 .runtime
@@ -790,6 +798,17 @@ impl VoiceTriggerService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             rt.wake_word.is_active(frame.speaker_id)
         };
+        if dev_log {
+            tracing::info!(
+                speaker_id = frame.speaker_id,
+                utterance_ms,
+                wake_already_active,
+                stt_provider = %settings.stt_provider,
+                stt_model = %settings.stt_model,
+                timeout_s = settings.wake_word_timeout_seconds,
+                "[DEV][VOICE] utterance recebida do VAD"
+            );
+        }
 
         // Step 1: If no active wake-word window, check wake word via restricted recognition first.
         let wake_check = if !wake_already_active && !settings.wake_word.trim().is_empty() {
@@ -811,6 +830,12 @@ impl VoiceTriggerService {
 
         let wake_just_detected = wake_check.as_ref().is_some_and(|w| w.detected);
         let wake_active = wake_already_active || wake_just_detected;
+        if !wake_active {
+            // Never execute commands or persist casual channel speech without wake word activation.
+            return Ok(vec![LiveVoiceOutcome::Rejected(
+                TriggerRejection::WakeWordMissing,
+            )]);
+        }
         let has_enabled_pattern_trigger = triggers
             .iter()
             .any(|t| t.enabled && t.match_type == VoiceMatchType::Pattern);
@@ -818,12 +843,6 @@ impl VoiceTriggerService {
         // Step 2: Run command recognition via Whisper (on-demand after wake word only)
         // or Vosk (restricted default / free optional).
         let mut hyp = if settings.stt_provider == "whisper" {
-            if !wake_active {
-                // Never run continuous Whisper inference on normal conversations without wake word.
-                return Ok(vec![LiveVoiceOutcome::Rejected(
-                    TriggerRejection::WakeWordMissing,
-                )]);
-            }
             self.whisper.transcribe_pcm(
                 pcm,
                 &WhisperTranscribeOptions {
@@ -859,6 +878,19 @@ impl VoiceTriggerService {
             && !free_hyp.text.trim().is_empty()
         {
             hyp = free_hyp;
+        }
+
+        if dev_log {
+            tracing::info!(
+                speaker_id = frame.speaker_id,
+                wake_active,
+                wake_just_detected,
+                stt_provider = %settings.stt_provider,
+                latency_ms = hyp.latency_ms,
+                confidence = hyp.confidence,
+                transcript = %hyp.text,
+                "[DEV][VOICE] transcrição STT concluída"
+            );
         }
 
         // If the speaker only said the wake word, speak "Como posso ajudar?" and keep the
@@ -942,22 +974,13 @@ impl VoiceTriggerService {
                 }
 
                 let intercepted = hyp.text.trim();
-                let phrase_for_history = if wake_active
-                    && !intercepted.is_empty()
-                    && matches!(
-                        rejection,
-                        TriggerRejection::NoMatch | TriggerRejection::LowConfidence { .. }
-                    ) {
-                    let truncated: String = intercepted.chars().take(200).collect();
-                    format!("{truncated} ({})", rejection.short_reason())
-                } else {
-                    rejection.short_reason().to_owned()
-                };
+                let raw_spoken = (!intercepted.is_empty()).then(|| intercepted.to_owned());
 
                 self.repo.record_history(&NewVoiceHistoryEntry {
                     trigger_id: None,
                     trigger_name: "Ignorado".to_owned(),
-                    phrase_matched: phrase_for_history,
+                    phrase_matched: rejection.short_reason().to_owned(),
+                    spoken_text: raw_spoken,
                     action: None,
                     status: VoiceHistoryStatus::Ignored,
                     confidence: hyp.confidence,
@@ -973,6 +996,13 @@ impl VoiceTriggerService {
             }
         }
     }
+}
+
+fn is_dev_voice_logging() -> bool {
+    !matches!(
+        std::env::var("NODE_ENV").as_deref(),
+        Ok("production" | "test")
+    )
 }
 
 fn command_dispatch_lock() -> &'static tokio::sync::Mutex<()> {

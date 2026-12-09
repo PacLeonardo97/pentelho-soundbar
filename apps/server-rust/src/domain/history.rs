@@ -279,6 +279,8 @@ pub enum HistoryMetadata {
         #[serde(skip_serializing_if = "Option::is_none")]
         trigger_id: Option<String>,
         phrase_matched: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        spoken_text: Option<String>,
         confidence: f64,
         latency_ms: i64,
         #[serde(skip_serializing_if = "Option::is_none")]

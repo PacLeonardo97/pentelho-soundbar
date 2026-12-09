@@ -21,6 +21,8 @@ pub struct TriggerEvaluationContext {
 pub struct TriggerMatch {
     pub trigger: VoiceTrigger,
     pub phrase_matched: String,
+    /// Raw, unsanitized transcript heard by STT before normalization/resolution.
+    pub spoken_text: String,
     pub parameters: VoiceActionParameters,
     pub response_tts: Option<String>,
     pub confidence: f64,
@@ -110,6 +112,9 @@ impl TriggerEngine {
         let (prefix_had_wake_word, stripped_cmd) =
             strip_wake_word_prefix(&ctx.raw_text, &settings.wake_word);
         let has_wake_word = ctx.wake_word_active || prefix_had_wake_word;
+        if !has_wake_word {
+            return Err(TriggerRejection::WakeWordMissing);
+        }
 
         // Sort by priority descending, then name ascending (deterministic conflict resolution).
         let mut ordered: Vec<&VoiceTrigger> = triggers.iter().filter(|t| t.enabled).collect();
@@ -173,6 +178,7 @@ impl TriggerEngine {
             return Ok(TriggerMatch {
                 trigger: trigger.clone(),
                 phrase_matched,
+                spoken_text: ctx.raw_text.trim().to_owned(),
                 parameters: resolved_params,
                 response_tts,
                 confidence: ctx.confidence,
@@ -230,33 +236,53 @@ fn match_trigger_phrases(
     trigger: &VoiceTrigger,
     normalized_text: &str,
 ) -> Option<(String, HashMap<String, String>)> {
-    for phrase in &trigger.phrases {
-        match trigger.match_type {
-            VoiceMatchType::Exact => {
+    match trigger.match_type {
+        VoiceMatchType::Exact => {
+            for phrase in &trigger.phrases {
                 let norm_phrase = normalize_text(phrase);
                 if !norm_phrase.is_empty() && normalized_text == norm_phrase {
                     return Some((phrase.clone(), HashMap::new()));
                 }
             }
-            VoiceMatchType::Contains => {
+            None
+        }
+        VoiceMatchType::Contains => {
+            for phrase in &trigger.phrases {
                 let norm_phrase = normalize_text(phrase);
                 if !norm_phrase.is_empty() && normalized_text.contains(&norm_phrase) {
                     return Some((phrase.clone(), HashMap::new()));
                 }
             }
-            VoiceMatchType::Pattern => {
-                if let Some(vars) = match_pattern(phrase, normalized_text) {
+            None
+        }
+        VoiceMatchType::Pattern => {
+            // Pass 1: strict start-of-utterance match (prefer most specific phrase).
+            for phrase in &trigger.phrases {
+                if let Some(vars) = match_pattern(phrase, normalized_text, true) {
                     return Some((phrase.clone(), vars));
                 }
             }
+            // Pass 2: word-boundary match (longest phrase first so "coloca o volume em {volume}"
+            // beats "volume {volume}" even after a phonetic wake-word variant like "peintelho ...").
+            let mut by_len: Vec<&String> = trigger.phrases.iter().collect();
+            by_len.sort_by_key(|p| std::cmp::Reverse(p.len()));
+            for phrase in by_len {
+                if let Some(vars) = match_pattern(phrase, normalized_text, false) {
+                    return Some((phrase.clone(), vars));
+                }
+            }
+            None
         }
     }
-    None
 }
 
 /// Matches a pattern containing `{name}` placeholders against normalized text.
 /// Example: `"toca a música {query}"` against `"toca a musica daft punk"` -> `{ "query": "daft punk" }`.
-fn match_pattern(pattern: &str, normalized_text: &str) -> Option<HashMap<String, String>> {
+fn match_pattern(
+    pattern: &str,
+    normalized_text: &str,
+    anchor_start: bool,
+) -> Option<HashMap<String, String>> {
     let mut parts: Vec<PatternSegment> = Vec::new();
     let mut cursor = 0;
     while let Some(open) = pattern[cursor..].find('{') {
@@ -294,10 +320,10 @@ fn match_pattern(pattern: &str, normalized_text: &str) -> Option<HashMap<String,
         match seg {
             PatternSegment::Literal(lit) => {
                 let pos = if idx == 0 {
-                    if rest.starts_with(lit.as_str()) {
-                        Some(0)
+                    if anchor_start {
+                        rest.starts_with(lit.as_str()).then_some(0)
                     } else {
-                        None
+                        find_word_boundary(rest, lit.as_str())
                     }
                 } else {
                     rest.find(lit.as_str())
@@ -331,6 +357,27 @@ fn match_pattern(pattern: &str, normalized_text: &str) -> Option<HashMap<String,
         return None;
     }
     Some(vars)
+}
+
+/// Finds `needle` inside `haystack` starting and ending on ASCII space/string boundaries.
+/// Allows phrases like `"peintelho tocar musica mamonas assassinas"` to match `"tocar musica {query}"`
+/// even when Whisper transcribes a phonetic variant of the wake word before the command.
+fn find_word_boundary(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let mut offset = 0;
+    while let Some(rel) = haystack[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + needle.len();
+        let left_ok = start == 0 || haystack.as_bytes()[start - 1] == b' ';
+        let right_ok = end == haystack.len() || haystack.as_bytes()[end] == b' ';
+        if left_ok && right_ok {
+            return Some(start);
+        }
+        offset = start + 1;
+    }
+    None
 }
 
 enum PatternSegment {

@@ -17,9 +17,9 @@ pub struct WebRtcVadSegmenter {
 
 impl Default for WebRtcVadSegmenter {
     fn default() -> Self {
-        // 45 trailing silence frames = 900 ms (avoids cutting natural pauses between
-        // command prefix and song/artist name), 500 frames = 10 s max continuous speech.
-        Self::new(VoiceActivityProfile::LBR, 45, 500, 3)
+        // AGGRESSIVE filters background mic/keyboard noise in TeamSpeak;
+        // 25 trailing silence frames = 500 ms; 300 frames = 6 s max continuous speech.
+        Self::new(VoiceActivityProfile::AGGRESSIVE, 25, 300, 3)
     }
 }
 

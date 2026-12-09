@@ -508,13 +508,25 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
     assert_eq!(sim["parameters"]["query"], json!("daft punk secreto"));
     assert_eq!(sim["responseTts"], json!("Tocando daft punk secreto"));
 
-    // Live dispatch (`dryRun: false`) for `sound.play` enqueues into PlaybackManager.
-    let (status, _, live_sound) = send_json(
+    // Without wake word, `sound.play` MUST be rejected even if the trigger was created with requireWakeWord=false.
+    let (status, _, no_wake) = send_json(
         &app,
         Method::POST,
         "/api/voice-triggers/simulate",
         Some(&cookie),
         Some(json!({ "text": "toca a buzina", "dryRun": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(no_wake["recognized"], json!(false));
+
+    // Live dispatch (`dryRun: false`) for `sound.play` WITH wake word enqueues into PlaybackManager.
+    let (status, _, live_sound) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({ "text": "Pentelho, toca a buzina", "dryRun": false })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -529,19 +541,20 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
         "sound.play must enqueue into PlaybackManager"
     );
 
-    // Live dispatch (`dryRun: false`) for `playback.volume` updates PlaybackManager volume.
+    // Live dispatch (`dryRun: false`) for `playback.volume` WITH wake word updates PlaybackManager volume.
     let (status, _, _) = send_json(
         &app,
         Method::POST,
         "/api/voice-triggers/simulate",
         Some(&cookie),
-        Some(json!({ "text": "volume 35", "dryRun": false })),
+        Some(json!({ "text": "Pentelho, volume 35", "dryRun": false })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(state.playback.status().volume, 35);
 
-    // Paginated history must NOT contain raw user conversation text ("Daft Punk secreto").
+    // Paginated history records raw `spokenText` for wake-word commands (so heard vs. executed
+    // can be compared) while never storing `spokenText` for non-wake-word utterances.
     let (status, _, history) = send_json(
         &app,
         Method::GET,
@@ -551,11 +564,23 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(history["meta"]["total"], json!(3));
-    let serialized = history.to_string().to_lowercase();
+    assert_eq!(history["meta"]["total"], json!(4));
+    let entries = history["data"].as_array().expect("history data");
     assert!(
-        !serialized.contains("daft punk secreto"),
-        "history must never store full conversations or dynamic user speech"
+        entries.iter().any(|e| {
+            e["spokenText"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains("daft punk secreto"))
+                && e["phraseMatched"] == "toca a música {query}"
+        }),
+        "wake-word command must record raw spokenText alongside matched phrase"
+    );
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e["status"] == "ignored")
+            .all(|e| e.get("spokenText").is_none_or(Value::is_null)),
+        "non-wake-word ignored utterances must never leak spokenText"
     );
 }
 
@@ -990,7 +1015,9 @@ async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
         .expect("flush");
     assert_eq!(
         outcomes,
-        vec![LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance)]
+        vec![LiveVoiceOutcome::Rejected(
+            TriggerRejection::WakeWordMissing
+        )]
     );
 
     let unified_hist_count: i64 = db
@@ -1855,4 +1882,58 @@ fn stage2_whisper_missing_or_corrupt_model_and_silence_guard() {
         sanitize_whisper_transcript("  Toca   Bohemian Rhapsody! "),
         "Toca Bohemian Rhapsody!"
     );
+}
+
+#[tokio::test]
+async fn regression_whisper_phonetic_wake_variants_still_match_pattern_triggers() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    let (_, _, mut settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    settings["enabled"] = json!(true);
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Real Whisper transcriptions observed in SQLite history where wake word was slightly altered.
+    for (spoken, expected_query) in [
+        (
+            "Pentelho, Ele tocar música, malonas assassinas.",
+            "malonas assassinas",
+        ),
+        (
+            "Pentelho, Peintelho, tocar música, mamonas assassinas.",
+            "mamonas assassinas",
+        ),
+        (
+            "Pentelho, tocar musica mamonas assassinas",
+            "mamonas assassinas",
+        ),
+    ] {
+        let (status, _, sim) = send_json(
+            &app,
+            Method::POST,
+            "/api/voice-triggers/simulate",
+            Some(&cookie),
+            Some(json!({ "text": spoken, "dryRun": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(sim["recognized"], json!(true), "failed on: {spoken}");
+        assert_eq!(sim["parameters"]["query"], json!(expected_query));
+    }
 }

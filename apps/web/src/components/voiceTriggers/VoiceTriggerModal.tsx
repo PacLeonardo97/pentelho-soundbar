@@ -323,17 +323,6 @@ export function VoiceTriggerModal({
           )}
         </form.Subscribe>
         <div className="mt-5 divide-y divide-[#2c3749]">
-          <form.AppField name="requireWakeWord">
-            {(input) => (
-              <input.SwitchInput
-                id="voice-trigger-wake-required"
-                label="Exigir palavra de ativação"
-                description="A frase só será considerada depois da wake word global."
-                tooltip="Quando ligado, o comando só funciona após o usuário falar a wake word global configurada (ex.: 'Pentelho, ...')."
-                containerClassName="py-3"
-              />
-            )}
-          </form.AppField>
           <form.AppField name="enabled">
             {(input) => (
               <input.SwitchInput

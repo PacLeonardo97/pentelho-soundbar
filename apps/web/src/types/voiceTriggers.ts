@@ -147,6 +147,7 @@ export type VoiceHistoryEntry = {
   triggerId: string | null;
   triggerName: string;
   phraseMatched: string;
+  spokenText?: string | null;
   action: VoiceAction | null;
   status: "simulated" | "completed" | "error" | "ignored";
   confidence: number;

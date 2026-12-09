@@ -206,6 +206,7 @@ function groupLabel(kind: string) {
 }
 
 function voiceSubtitle(item: ActivityHistoryEntry) {
+  const spoken = typeof item.metadata?.spoken_text === "string" ? item.metadata.spoken_text : "";
   const phrase =
     typeof item.metadata?.phrase_matched === "string" ? item.metadata.phrase_matched : "";
   const action =
@@ -214,7 +215,12 @@ function voiceSubtitle(item: ActivityHistoryEntry) {
     typeof item.metadata?.confidence === "number" && item.metadata.confidence > 0
       ? `${Math.round(item.metadata.confidence * 100)}%`
       : "";
-  const parts = [phrase && `“${phrase}”`, action, confidence].filter(Boolean);
+  const parts = [
+    spoken && `Ouvido: “${spoken}”`,
+    phrase && `Feito: “${phrase}”`,
+    action,
+    confidence,
+  ].filter(Boolean);
 
   return parts.length > 0 ? parts.join(" · ") : "Execução por comando de voz";
 }

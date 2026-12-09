@@ -250,6 +250,8 @@ pub struct VoiceHistoryEntry {
     pub trigger_id: Option<String>,
     pub trigger_name: String,
     pub phrase_matched: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spoken_text: Option<String>,
     pub action: Option<String>,
     pub status: VoiceHistoryStatus,
     pub confidence: f64,
@@ -263,6 +265,7 @@ pub struct NewVoiceHistoryEntry {
     pub trigger_id: Option<String>,
     pub trigger_name: String,
     pub phrase_matched: String,
+    pub spoken_text: Option<String>,
     pub action: Option<String>,
     pub status: VoiceHistoryStatus,
     pub confidence: f64,
@@ -591,6 +594,7 @@ impl VoiceTriggersRepository {
             metadata: crate::domain::history::HistoryMetadata::Voice {
                 trigger_id: entry.trigger_id.clone(),
                 phrase_matched: entry.phrase_matched.clone(),
+                spoken_text: entry.spoken_text.clone(),
                 confidence: entry.confidence,
                 latency_ms: entry.latency_ms,
                 stt_provider,
@@ -602,6 +606,7 @@ impl VoiceTriggersRepository {
             trigger_id: entry.trigger_id.clone(),
             trigger_name: entry.trigger_name.clone(),
             phrase_matched: entry.phrase_matched.clone(),
+            spoken_text: entry.spoken_text.clone(),
             action: entry.action.clone(),
             status: entry.status,
             confidence: entry.confidence,
@@ -642,6 +647,11 @@ impl VoiceTriggersRepository {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                spoken_text: e
+                    .metadata
+                    .get("spoken_text")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
                 action: (e.action != "voice.unmatched").then_some(e.action),
                 status: VoiceHistoryStatus::from_db(&e.status),
                 confidence: e

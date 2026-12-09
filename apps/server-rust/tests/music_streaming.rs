@@ -214,3 +214,127 @@ async fn live_youtube_music_resolves_and_encodes_opus_frames() {
     let _ = child.wait().await;
     assert!(frames >= 25, "expected >= 25 Opus frames from live YouTube");
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn two_stage_live_volume_pcm_to_ogg_opus_pipeline_streams_cleanly_without_io_error() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut dec = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn decoder ffmpeg");
+
+    let mut enc = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "64k",
+            "-vbr",
+            "on",
+            "-application",
+            "audio",
+            "-frame_duration",
+            "20",
+            "-flush_packets",
+            "1",
+            "-page_duration",
+            "20000",
+            "-f",
+            "ogg",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn encoder ffmpeg");
+
+    let credits = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
+    let credits_tx = credits.clone();
+    let mut dec_out = dec.stdout.take().expect("dec stdout");
+    let mut enc_in = enc.stdin.take().expect("enc stdin");
+
+    let pump = tokio::spawn(async move {
+        let mut frame_buf = [0u8; 3840];
+        let mut idx = 0u8;
+        loop {
+            let Ok(permit) = credits_tx.acquire().await else {
+                break;
+            };
+            permit.forget();
+            let mut filled = 0;
+            let mut eof = false;
+            while filled < frame_buf.len() {
+                match dec_out.read(&mut frame_buf[filled..]).await {
+                    Ok(0) | Err(_) => {
+                        eof = true;
+                        break;
+                    }
+                    Ok(n) => filled += n,
+                }
+            }
+            let even = filled & !1;
+            if even > 0 {
+                let vol = if idx < 15 { 80 } else { 20 };
+                idx = idx.saturating_add(1);
+                let scaled =
+                    soundbot_server::domain::audio::pcm::apply_pcm_volume(&frame_buf[..even], vol);
+                if enc_in.write_all(&scaled).await.is_err() {
+                    break;
+                }
+                let _ = enc_in.flush().await;
+            }
+            if eof {
+                break;
+            }
+        }
+    });
+
+    let enc_out = enc.stdout.take().expect("enc stdout");
+    let mut reader =
+        OggOpusReader::with_timeout(enc_out, std::time::Duration::from_secs(30)).expect("reader");
+    let mut frames = 0usize;
+    while let Some(pkt) = reader.next_packet().await.expect("opus packet") {
+        assert_ne!(pkt.len(), 0);
+        frames += 1;
+        credits.add_permits(1);
+    }
+    credits.close();
+    let _ = pump.await;
+    let _ = dec.wait().await;
+    let _ = enc.wait().await;
+    assert!(frames >= 40, "expected >= 40 Opus frames, got {frames}");
+}

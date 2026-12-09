@@ -48,8 +48,11 @@ impl WakeWordState {
         let grammar = build_wake_word_grammar(&norm_wake);
         let hyp = recognizer.recognize_restricted(pcm_16k_mono, &grammar)?;
         let norm_text = normalize_text(&hyp.text);
-        let threshold = (1.0 - sensitivity.clamp(0.0, 1.0)).clamp(0.15, 0.95);
-        let matched = norm_text == norm_wake || norm_text.contains(&norm_wake);
+        // Require a conservative floor (>= 0.50, default 0.65 at sensitivity 0.70) and exact
+        // word match so casual words like "papinho" never false-trigger "pentelho".
+        let threshold = (1.0 - sensitivity.clamp(0.0, 1.0) * 0.5).clamp(0.50, 0.95);
+        let matched =
+            norm_text == norm_wake || norm_text.split_whitespace().any(|word| word == norm_wake);
         let detected = matched && hyp.confidence >= threshold;
 
         if detected {

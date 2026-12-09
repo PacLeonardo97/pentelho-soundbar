@@ -653,9 +653,10 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         // Real-time low-latency volume pipeline for music:
         // yt-dlp/file -> ffmpeg (PCM s16le 48kHz stereo) -> backpressured 20ms Rust PCM gain
         // -> ffmpeg (libopus Ogg with 20ms page_duration + flush_packets) -> TeamSpeak.
-        // Backpressure via `Semaphore(5)` caps pre-scaled audio to ~100ms total, so slider
-        // changes in the UI take effect in TeamSpeak almost instantaneously (~60-120ms).
-        let credits = Arc::new(tokio::sync::Semaphore::new(5));
+        // Backpressure via `Semaphore(10)` caps pre-scaled audio to ~200ms total, giving
+        // libopus/Ogg enough frames to emit headers immediately while keeping slider
+        // changes in TeamSpeak near-instant (~100-200ms).
+        let credits = Arc::new(tokio::sync::Semaphore::new(10));
         let mut dec_cmd = Command::new("ffmpeg");
         dec_cmd
             .args([
@@ -842,7 +843,25 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
         .take()
         .ok_or_else(|| AppError::internal("stdout do ffmpeg indisponível"))?;
     let mut stderr_pipe = child.stderr.take();
-    let mut reader = OggOpusReader::new(stdout)?;
+    let mut reader = if audio.is_music {
+        OggOpusReader::with_timeout(stdout, Duration::from_secs(30))
+    } else {
+        OggOpusReader::new(stdout)
+    }
+    .map_err(|err| {
+        AppError::service_unavailable(format!("Falha ao inicializar leitor Ogg/Opus: {err}"))
+    })?;
+    let is_dev = state.env.node_env == crate::config::env::NodeEnv::Development;
+    if is_dev {
+        tracing::info!(
+            item_id = %audio.item.id,
+            title = ?audio.item.title,
+            is_music = audio.is_music,
+            use_ytdlp_pipe,
+            music_volume = state.playback.status().music_volume,
+            "[DEV][AUDIO] iniciando pipeline Opus para TeamSpeak"
+        );
+    }
     let mut clock = AudioFrameClock::new();
     let mut elapsed_ms = 0u64;
     let mut frames_sent = 0u64;
@@ -869,7 +888,41 @@ async fn stream_opus_to_teamspeak(state: &AppState, audio: &ResolvedAudio) -> Ap
             continue;
         }
 
-        let Some(frame) = reader.next_packet().await? else {
+        let Some(frame) = (match reader.next_packet().await {
+            Ok(pkt) => pkt,
+            Err(io_err) => {
+                if let Some(ref credits) = pcm_credits {
+                    credits.close();
+                }
+                let _ = child.kill().await;
+                if let Some(ref mut dec) = decoder_child {
+                    let _ = dec.kill().await;
+                }
+                if let Some(ref mut yt) = ytdlp_child {
+                    let _ = yt.kill().await;
+                }
+                let mut err_buf = String::new();
+                if let Some(ref mut stderr) = stderr_pipe {
+                    use tokio::io::AsyncReadExt;
+                    let _ = stderr.read_to_string(&mut err_buf).await;
+                }
+                let detail = err_buf.trim();
+                if is_dev {
+                    tracing::warn!(
+                        item_id = %audio.item.id,
+                        frames_sent,
+                        io_error = %io_err,
+                        ffmpeg_stderr = detail,
+                        "[DEV][AUDIO] falha ao ler pacote Ogg/Opus do pipeline"
+                    );
+                }
+                return Err(AppError::service_unavailable(if detail.is_empty() {
+                    format!("Falha no streaming de áudio ({io_err})")
+                } else {
+                    format!("Falha no streaming de áudio ({io_err}): {detail}")
+                }));
+            }
+        }) else {
             break;
         };
 
