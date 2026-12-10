@@ -38,10 +38,16 @@ RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/regist
 # Copy application source code, migrations and assets
 COPY apps/server-rust ./
 
-# Compile using persistent Cargo caches
+# Compile using persistent Cargo caches.
+# Disable host-CPU GGML_NATIVE detection so images built on ARMv9 CI runners
+# (e.g. GitHub ubuntu-24.04-arm Cobalt 100 / Neoverse-N2 with +i8mm/+sve/+sve2)
+# never emit illegal instructions (SIGILL) on Raspberry Pi 5 Cortex-A76 (ARMv8.2-A),
+# while preserving NEON, DotProd, and FP16 optimizations supported by Cortex-A76.
 RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=soundbot-cargo-target-${TARGETARCH},target=/build/apps/server-rust/target,sharing=locked \
+    GGML_NATIVE=OFF \
+    GGML_CPU_ARM_ARCH="$(if [ "$TARGETARCH" = "arm64" ]; then echo "armv8.2-a+dotprod+fp16"; fi)" \
     cargo build --release --locked \
     && install -Dm755 target/release/soundbot-server /out/soundbot-server
 
@@ -52,6 +58,7 @@ RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/regist
 FROM debian:bookworm-slim AS runtime
 
 ARG TARGETARCH
+ARG BUILD_GIT_SHA=unknown
 
 RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=runtime-apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked \
@@ -104,6 +111,7 @@ RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdi
     && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV NODE_ENV=production \
+    BUILD_GIT_SHA=${BUILD_GIT_SHA} \
     LOG_LEVEL=info \
     SERVER_PORT=3030 \
     DATA_PATH=/app/data \

@@ -37,3 +37,23 @@ This directory (`apps/server-rust/`) hosts the full Rust rewrite of the SoundBot
 Migration status and temporary capability gaps are tracked in
 `apps/server-rust/docs/MEDIA_INFRASTRUCTURE_AUDIT.md` (relative to the repository root).
 Existing gaps are migration debt, not authorization to add parallel implementations.
+
+## Observability and Error-Handling Policy
+
+All backend features and refactors MUST follow these permanent observability rules:
+
+1. **Structured logging (`tracing` + `tracing-subscriber`)**:
+   - Preserve JSON formatting in production and use explicit module `target:` fields so log levels can be tuned per subsystem.
+   - Standardize levels: `TRACE` (low-level detail), `DEBUG` (internal processing), `INFO` (lifecycle/key events), `WARN` (recoverable degradations), `ERROR` (critical component/operation failures).
+   - Never log raw audio, full casual transcripts, secrets, tokens, passwords, or `.env` values.
+   - Rate-limit or aggregate high-frequency audio/network events (never log every 20 ms voice packet in production).
+2. **Native FFI safety & crash visibility**:
+   - Always call `infrastructure::observability::flush_stdio()` immediately before native FFI calls (`whisper.cpp`, `ggml`, etc.) so pre-call diagnostics survive abrupt native signals (`SIGILL`, `SIGSEGV`, `SIGABRT`, `SIGKILL`).
+   - Route native engine logs through `tracing` (`whisper_rs::install_logging_hooks()`).
+   - Never build Docker/release images with host-specific `GGML_NATIVE=ON`; pin portable target flags (ARM64 Raspberry Pi 5 Cortex-A76: `GGML_NATIVE=OFF`, `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16`).
+3. **Global error handling & task supervision**:
+   - Keep the global panic hook (`install_global_panic_hook`) and shutdown signal logging active in `main.rs`.
+   - Wrap critical background Tokio tasks with `spawn_supervised_task` so panics or unexpected exits are logged with `JoinError` details.
+   - Do not silently discard meaningful errors with `let _ = ...` or `.ok()` on persistence, audio/voice, or subprocess boundaries; log recoverable errors at `WARN` with context and correlation IDs.
+4. **Honest engine lifecycle states**:
+   - Differentiate `unavailable`, `installed`, `validated`, `loaded`, `operational`, and `failed` states; never report an STT/TTS engine as operational solely because a model file exists on disk.

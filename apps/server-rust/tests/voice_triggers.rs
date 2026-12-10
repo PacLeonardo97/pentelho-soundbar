@@ -152,3 +152,6 @@ mod actions;
 
 #[path = "voice_triggers/models.rs"]
 mod models;
+
+#[path = "voice_triggers/observability.rs"]
+mod observability;
