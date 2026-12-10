@@ -1,0 +1,343 @@
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use soundbot_server::domain::voice::engine::{
+    ActivationPolicy, AudioFormat, AudioFrame, AudioSource, BoundedTtsCache, CachedTtsEntry,
+    ProviderCapabilities, ProviderCategory, ProviderLifecycleState, SessionCloseReason,
+    SessionTransitionError, SynthesisRequest, TtsCacheKey, VoiceProviderRegistry,
+    VoiceSessionOrchestrator, VoiceSessionState,
+};
+use uuid::Uuid;
+
+#[test]
+fn stage1_domain_engine_has_zero_direct_infrastructure_dependencies() {
+    let engine_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/domain/voice/engine");
+    let forbidden = [
+        "infrastructure::teamspeak",
+        "infrastructure::db",
+        "axum::",
+        "rusqlite::",
+        "whisper_rs",
+        "earshot",
+        "std::process::Command",
+        "tokio::process::Command",
+    ];
+
+    let entries = fs::read_dir(&engine_dir).expect("read engine dir");
+    let mut checked = 0usize;
+    for entry in entries {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let content = fs::read_to_string(&path).expect("read engine source");
+        let code_only: String = content
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim_start();
+                !trimmed.starts_with("//")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for token in forbidden {
+            assert!(
+                !code_only.contains(token),
+                "pure domain file {} must not depend directly on `{token}`",
+                path.display()
+            );
+        }
+        checked += 1;
+    }
+    assert!(
+        checked >= 5,
+        "expected at least 5 pure-domain files in src/domain/voice/engine"
+    );
+}
+
+#[test]
+fn stage2_registry_tracks_explicit_provider_lifecycle_states() {
+    let registry = VoiceProviderRegistry::new();
+    registry.register_metadata(
+        ProviderCategory::Stt,
+        "whisper",
+        "Whisper.cpp Offline",
+        ProviderCapabilities {
+            offline: true,
+            streaming: false,
+            supports_custom_models: true,
+            commercial_opt_in: false,
+            languages: vec!["auto".to_owned(), "pt".to_owned(), "en".to_owned()],
+            sample_rates_hz: vec![16_000],
+        },
+    );
+
+    let initial = registry
+        .health_for(ProviderCategory::Stt, "whisper")
+        .expect("registered provider");
+    assert_eq!(initial.state, ProviderLifecycleState::Registered);
+
+    assert!(registry.set_state(
+        ProviderCategory::Stt,
+        "whisper",
+        ProviderLifecycleState::Operational,
+        Some("ggml-base-q5_1.bin loaded".to_owned()),
+        None,
+    ));
+
+    let op = registry
+        .health_for(ProviderCategory::Stt, "whisper")
+        .expect("operational provider");
+    assert_eq!(op.state, ProviderLifecycleState::Operational);
+    assert_eq!(op.detail.as_deref(), Some("ggml-base-q5_1.bin loaded"));
+
+    assert!(registry.set_state(
+        ProviderCategory::Stt,
+        "whisper",
+        ProviderLifecycleState::Failed,
+        None,
+        Some("model validation failed".to_owned()),
+    ));
+    let failed = registry
+        .health_for(ProviderCategory::Stt, "whisper")
+        .expect("failed provider");
+    assert_eq!(failed.state, ProviderLifecycleState::Failed);
+    assert_eq!(
+        failed.last_error.as_deref(),
+        Some("model validation failed")
+    );
+    assert_eq!(registry.health_snapshot().len(), 1);
+}
+
+#[test]
+fn stage5_session_orchestrator_isolated_lifecycle_and_stale_audio_rejection() {
+    let mut orchestrator =
+        VoiceSessionOrchestrator::new(4, Duration::from_secs(6), Duration::from_millis(1500));
+    let t0 = Instant::now();
+    let source = AudioSource::TeamSpeak {
+        client_id: 42,
+        user_uid: Some("uid-42".to_owned()),
+        channel_id: Some("10".to_owned()),
+    };
+
+    // 1. Wake word detected -> enters Acknowledging
+    let snap = orchestrator
+        .on_wake_detected(
+            source.clone(),
+            Uuid::new_v4(),
+            "whisper".to_owned(),
+            ActivationPolicy::Isolated,
+            true,
+            t0,
+        )
+        .expect("start session");
+    assert_eq!(snap.state, VoiceSessionState::Acknowledging);
+
+    // 2. Audio captured while bot is acknowledging must NOT be accepted for transcription
+    let frame_during_ack = AudioFrame::canonical_16k(
+        source.clone(),
+        t0 + Duration::from_millis(200),
+        vec![100i16; 320],
+    );
+    assert_eq!(frame_during_ack.duration_ms(), 20);
+    assert!(
+        orchestrator
+            .begin_transcribing(&frame_during_ack, t0 + Duration::from_millis(250))
+            .is_err()
+    );
+
+    // 3. Acknowledgment finishes at t0 + 900ms -> enters ListeningCommand
+    let ack_done_at = t0 + Duration::from_millis(900);
+    let snap = orchestrator
+        .on_acknowledgement_finished(&source, ack_done_at)
+        .expect("ack completed");
+    assert_eq!(snap.state, VoiceSessionState::ListeningCommand);
+
+    // 4. Stale audio captured BEFORE ack finished is rejected
+    assert!(frame_during_ack.is_stale_for(ack_done_at));
+    let stale_err = orchestrator
+        .begin_transcribing(&frame_during_ack, ack_done_at + Duration::from_millis(100))
+        .expect_err("stale audio must be rejected");
+    assert_eq!(stale_err, SessionTransitionError::StaleAudio);
+
+    // 5. Fresh audio captured AFTER ack finished is accepted -> Transcribing -> Executing
+    let fresh_frame = AudioFrame::canonical_16k(
+        source.clone(),
+        ack_done_at + Duration::from_millis(150),
+        vec![200i16; 320],
+    );
+    let snap = orchestrator
+        .begin_transcribing(&fresh_frame, ack_done_at + Duration::from_millis(400))
+        .expect("fresh audio accepted");
+    assert_eq!(snap.state, VoiceSessionState::Transcribing);
+
+    let snap = orchestrator
+        .begin_executing(&source)
+        .expect("first command executes");
+    assert_eq!(snap.state, VoiceSessionState::Executing);
+    assert_eq!(snap.executed_commands, 1);
+
+    // 6. Second command in the same activation is rejected (1 command per activation)
+    assert_eq!(
+        orchestrator.begin_executing(&source),
+        Err(SessionTransitionError::DuplicateCommandExecution)
+    );
+
+    // 7. Complete session -> Cooldown -> expires to Idle
+    let done_at = ack_done_at + Duration::from_secs(1);
+    let snap = orchestrator
+        .finish_session(&source, SessionCloseReason::Completed, done_at)
+        .expect("finish session");
+    assert_eq!(snap.state, VoiceSessionState::Cooldown);
+
+    // Cannot immediately re-activate during cooldown
+    assert_eq!(
+        orchestrator.on_wake_detected(
+            source.clone(),
+            Uuid::new_v4(),
+            "whisper".to_owned(),
+            ActivationPolicy::Isolated,
+            true,
+            done_at + Duration::from_millis(200),
+        ),
+        Err(SessionTransitionError::InCooldown)
+    );
+
+    // After cooldown expires, session is swept cleanly
+    orchestrator.sweep_expired(done_at + Duration::from_secs(2));
+    assert_eq!(orchestrator.active_snapshots().len(), 0);
+}
+
+#[test]
+fn stage5_session_orchestrator_isolates_users_origins_and_cleans_up_timeouts() {
+    let mut orchestrator =
+        VoiceSessionOrchestrator::new(2, Duration::from_secs(5), Duration::from_millis(500));
+    let t0 = Instant::now();
+    let ts_user = AudioSource::TeamSpeak {
+        client_id: 1,
+        user_uid: Some("u1".to_owned()),
+        channel_id: Some("1".to_owned()),
+    };
+    let browser_user = AudioSource::Browser {
+        session_id: "sess-1".to_owned(),
+        user_id: "u1".to_owned(),
+    };
+    let third_user = AudioSource::HttpUpload {
+        request_id: "req-9".to_owned(),
+    };
+
+    assert_ne!(ts_user.isolation_key(), browser_user.isolation_key());
+
+    orchestrator
+        .on_wake_detected(
+            ts_user.clone(),
+            Uuid::new_v4(),
+            "whisper".to_owned(),
+            ActivationPolicy::SinglePhrase,
+            false,
+            t0,
+        )
+        .expect("ts session");
+    orchestrator
+        .on_wake_detected(
+            browser_user.clone(),
+            Uuid::new_v4(),
+            "whisper".to_owned(),
+            ActivationPolicy::SinglePhrase,
+            false,
+            t0,
+        )
+        .expect("browser session");
+
+    // Max concurrent sessions = 2 rejects a 3rd simultaneous session
+    assert_eq!(
+        orchestrator.on_wake_detected(
+            third_user,
+            Uuid::new_v4(),
+            "whisper".to_owned(),
+            ActivationPolicy::SinglePhrase,
+            false,
+            t0,
+        ),
+        Err(SessionTransitionError::TooManyConcurrentSessions { max: 2 })
+    );
+
+    // Clearing TeamSpeak sessions preserves Browser session
+    let cleared = orchestrator.clear_teamspeak_sessions();
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(orchestrator.active_snapshots().len(), 1);
+    assert_eq!(orchestrator.active_snapshots()[0].source, browser_user);
+
+    // Timeout sweep closes expired ListeningCommand session cleanly
+    let timed_out = orchestrator.sweep_expired(t0 + Duration::from_secs(6));
+    assert_eq!(timed_out.len(), 1);
+    assert_eq!(timed_out[0].close_reason, Some(SessionCloseReason::Timeout));
+    assert_eq!(orchestrator.active_snapshots().len(), 0);
+}
+
+#[test]
+fn stage7_bounded_tts_cache_hashes_text_and_evicts_under_limits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let f1 = dir.path().join("a.wav");
+    let f2 = dir.path().join("b.wav");
+    let f3 = dir.path().join("c.wav");
+    fs::write(&f1, [1u8; 600]).expect("write f1");
+    fs::write(&f2, [2u8; 600]).expect("write f2");
+    fs::write(&f3, [3u8; 600]).expect("write f3");
+
+    let mut cache = BoundedTtsCache::new(2, 1200);
+
+    let req = |text: &str| SynthesisRequest {
+        text: text.to_owned(),
+        provider_id: "piper".to_owned(),
+        model_id: "pt-BR-razo-medium".to_owned(),
+        voice: "pt-BR-razo-medium".to_owned(),
+        language: "pt-BR".to_owned(),
+        speaker_id: None,
+        speed: 1.0,
+        volume: 80,
+    };
+
+    let k1 = TtsCacheKey::from_request(&req("Como posso ajudar?"));
+    // Raw text must never appear in the cache key hash
+    assert!(!k1.text_sha256.contains("Como"));
+    assert_eq!(k1.text_sha256.len(), 64);
+
+    let k2 = TtsCacheKey::from_request(&req("Pausando a música."));
+    let k3 = TtsCacheKey::from_request(&req("Retomando."));
+
+    cache.insert(
+        k1.clone(),
+        CachedTtsEntry {
+            wav_path: f1,
+            format: AudioFormat::CANONICAL_VOICE_16K_MONO,
+            size_bytes: 600,
+        },
+    );
+    cache.insert(
+        k2.clone(),
+        CachedTtsEntry {
+            wav_path: f2,
+            format: AudioFormat::CANONICAL_VOICE_16K_MONO,
+            size_bytes: 600,
+        },
+    );
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.total_bytes(), 1200);
+    assert!(cache.get(&k1).is_some());
+
+    // Inserting k3 (600 bytes) exceeds both max_entries (2) and max_total_bytes (1200), evicting oldest (k1)
+    cache.insert(
+        k3.clone(),
+        CachedTtsEntry {
+            wav_path: f3,
+            format: AudioFormat::CANONICAL_VOICE_16K_MONO,
+            size_bytes: 600,
+        },
+    );
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.total_bytes(), 1200);
+    assert!(cache.get(&k1).is_none());
+    assert!(cache.get(&k2).is_some());
+    assert!(cache.get(&k3).is_some());
+}

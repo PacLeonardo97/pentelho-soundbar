@@ -158,3 +158,6 @@ mod observability;
 
 #[path = "voice_triggers/tts_baseline.rs"]
 mod tts_baseline;
+
+#[path = "voice_triggers/engine_core.rs"]
+mod engine_core;

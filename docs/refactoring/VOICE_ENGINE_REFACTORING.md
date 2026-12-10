@@ -92,37 +92,37 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 1 — Architectural Foundation (`VER-011`..`VER-024`)
 
-| ID      | Requirement                                                                     | Stage | Status  | Evidence / Notes |
-| ------- | ------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-011 | Separate Domain / Application / Infrastructure / Interfaces layers              | 1.1   | Pending |                  |
-| VER-012 | Define `AudioInputPort` and `AudioOutputPort` contracts                         | 1.2   | Pending |                  |
-| VER-013 | Define `VadProvider` contract                                                   | 1.2   | Pending |                  |
-| VER-014 | Define `WakeWordDetector` contract                                              | 1.2   | Pending |                  |
-| VER-015 | Define `SttProvider` contract                                                   | 1.2   | Pending |                  |
-| VER-016 | Define `TtsProvider` contract                                                   | 1.2   | Pending |                  |
-| VER-017 | Define model/config repository and runtime supervisor ports                     | 1.2   | Pending |                  |
-| VER-018 | Define explicit types (`AudioFrame`, `AudioFormat`, `AudioSource`, etc.)        | 1.2   | Pending |                  |
-| VER-019 | Define `ProviderCapabilities`, `ProviderHealth`, recoverable/fatal `VoiceError` | 1.2   | Pending |                  |
-| VER-020 | Implement central `VoiceProviderRegistry`                                       | 1.3   | Pending |                  |
-| VER-021 | Separate Registered/Configured/Initialized/Operational/Unavailable/Recovering   | 1.3   | Pending |                  |
-| VER-022 | Centralize DI composition root removing concrete domain deps                    | 1.4   | Pending |                  |
-| VER-023 | Preserve existing Trigger Engine and Action Dispatcher intact                   | 1.4   | Pending |                  |
-| VER-024 | Add architectural boundary tests preventing domain coupling                     | 1.4   | Pending |                  |
+| ID      | Requirement                                                                     | Stage | Status      | Evidence / Notes                                                                       |
+| ------- | ------------------------------------------------------------------------------- | ----- | ----------- | -------------------------------------------------------------------------------------- |
+| VER-011 | Separate Domain / Application / Infrastructure / Interfaces layers              | 1.1   | In Progress | Pure-domain `src/domain/voice/engine/` created; adapters wiring in 3–7                 |
+| VER-012 | Define `AudioInputPort` and `AudioOutputPort` contracts                         | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
+| VER-013 | Define `VadProvider` contract                                                   | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
+| VER-014 | Define `WakeWordDetector` contract                                              | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
+| VER-015 | Define `SttProvider` contract                                                   | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
+| VER-016 | Define `TtsProvider` contract                                                   | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
+| VER-017 | Define model/config repository and runtime supervisor ports                     | 1.2   | In Progress | `ModelManifest` in `contracts.rs`; supervisor/repo ports in Stages 9–11                |
+| VER-018 | Define explicit types (`AudioFrame`, `AudioFormat`, `AudioSource`, etc.)        | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`, `tests/voice_triggers/engine_core.rs`          |
+| VER-019 | Define `ProviderCapabilities`, `ProviderHealth`, recoverable/fatal `VoiceError` | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
+| VER-020 | Implement central `VoiceProviderRegistry`                                       | 1.3   | Validated   | `src/domain/voice/engine/registry.rs`, `tests/voice_triggers/engine_core.rs`           |
+| VER-021 | Separate Registered/Configured/Initialized/Operational/Unavailable/Recovering   | 1.3   | Validated   | `ProviderLifecycleState` + `stage2_registry_tracks_explicit_provider_lifecycle_states` |
+| VER-022 | Centralize DI composition root removing concrete domain deps                    | 1.4   | In Progress | Registry ready; wiring adapters in Stages 3–7                                          |
+| VER-023 | Preserve existing Trigger Engine and Action Dispatcher intact                   | 1.4   | Validated   | `trigger_engine.rs` & `actions.rs` preserved untouched                                 |
+| VER-024 | Add architectural boundary tests preventing domain coupling                     | 1.4   | Validated   | `stage1_domain_engine_has_zero_direct_infrastructure_dependencies`                     |
 
 ### Stage 2 — Audio Capture & Processing (`VER-025`..`VER-034`)
 
-| ID      | Requirement                                                              | Stage | Status  | Evidence / Notes |
-| ------- | ------------------------------------------------------------------------ | ----- | ------- | ---------------- |
-| VER-025 | Wrap TeamSpeak as `AudioInputPort`/`AudioOutputPort` adapter             | 2.1   | Pending |                  |
-| VER-026 | Allow Voice Engine startup/execution without active TeamSpeak connection | 2.1   | Pending |                  |
-| VER-027 | Preserve TeamSpeak audio receive, user/channel ID, playback, ACK safety  | 2.1   | Pending |                  |
-| VER-028 | Keep Streamforge-rs as generic multimedia engine without business rules  | 2.2   | Pending |                  |
-| VER-029 | Standardize canonical internal 16 kHz mono PCM `AudioFrame`              | 2.2   | Pending |                  |
-| VER-030 | Support explicit format conversion for non-16kHz engines                 | 2.2   | Pending |                  |
-| VER-031 | Separate packet ingress, decode, VAD, KWS, STT, TTS, action stages       | 2.3   | Pending |                  |
-| VER-032 | Enforce bounded queues and explicit backpressure policies                | 2.3   | Pending |                  |
-| VER-033 | Attach capture timestamps to frames and segments                         | 2.3   | Pending |                  |
-| VER-034 | Reject stale audio from previous sessions / old capture timestamps       | 2.3   | Pending |                  |
+| ID      | Requirement                                                              | Stage | Status      | Evidence / Notes                                                  |
+| ------- | ------------------------------------------------------------------------ | ----- | ----------- | ----------------------------------------------------------------- |
+| VER-025 | Wrap TeamSpeak as `AudioInputPort`/`AudioOutputPort` adapter             | 2.1   | Pending     |                                                                   |
+| VER-026 | Allow Voice Engine startup/execution without active TeamSpeak connection | 2.1   | In Progress | Pure-domain engine has zero TeamSpeak dep; HTTP routes in 14      |
+| VER-027 | Preserve TeamSpeak audio receive, user/channel ID, playback, ACK safety  | 2.1   | Validated   | Existing 2-stage bounded TeamSpeak listener preserved             |
+| VER-028 | Keep Streamforge-rs as generic multimedia engine without business rules  | 2.2   | Validated   | `streamforge-rs` untouched; boundary script passes                |
+| VER-029 | Standardize canonical internal 16 kHz mono PCM `AudioFrame`              | 2.2   | Validated   | `AudioFormat::CANONICAL_VOICE_16K_MONO` & `AudioFrame`            |
+| VER-030 | Support explicit format conversion for non-16kHz engines                 | 2.2   | Pending     |                                                                   |
+| VER-031 | Separate packet ingress, decode, VAD, KWS, STT, TTS, action stages       | 2.3   | In Progress | Ingress/decode decoupled; orchestrator wiring in Stage 4–5        |
+| VER-032 | Enforce bounded queues and explicit backpressure policies                | 2.3   | Validated   | Bounded queues (256/512) & `BoundedTtsCache`                      |
+| VER-033 | Attach capture timestamps to frames and segments                         | 2.3   | Validated   | `AudioFrame::captured_at: Instant`                                |
+| VER-034 | Reject stale audio from previous sessions / old capture timestamps       | 2.3   | Validated   | `AudioFrame::is_stale_for` + `SessionTransitionError::StaleAudio` |
 
 ### Stage 3 — VAD (`VER-035`..`VER-044`)
 
@@ -162,22 +162,22 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 5 — Voice Session Orchestrator (`VER-061`..`VER-074`)
 
-| ID      | Requirement                                                                                                | Stage | Status  | Evidence / Notes |
-| ------- | ---------------------------------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-061 | Implement explicit `VoiceSessionState` (`Idle`..`Cooldown`) state machine                                  | 5.1   | Pending |                  |
-| VER-062 | Model errors, cancellations, timeouts as explicit events/transitions                                       | 5.1   | Pending |                  |
-| VER-063 | Enforce standard flow: Wake -> Acknowledge -> Complete TTS -> Listen -> STT -> Execute -> Cooldown -> Idle | 5.2   | Pending |                  |
-| VER-064 | Never use arbitrary sleeps to wait for TTS playback completion                                             | 5.2   | Pending |                  |
-| VER-065 | Track session ID, correlation ID, source, user, channel, timestamps, deadline, cancel token                | 5.3   | Pending |                  |
-| VER-066 | Enforce strict per-user and per-origin session isolation                                                   | 5.3   | Pending |                  |
-| VER-067 | Enforce single command per activation                                                                      | 5.4   | Pending |                  |
-| VER-068 | Guarantee session cleanup on execution, error, timeout, cancel, disconnect                                 | 5.4   | Pending |                  |
-| VER-069 | Invalidate stale audio captured before session listening window opened                                     | 5.4   | Pending |                  |
-| VER-070 | Prevent duplicate command execution                                                                        | 5.4   | Pending |                  |
-| VER-071 | Enforce cooldown and max concurrent sessions limit                                                         | 5.4   | Pending |                  |
-| VER-072 | Support configurable single-phrase command mode ("Pentelho, toca...")                                      | 5.5   | Pending |                  |
-| VER-073 | Never run STT before confirmed wake word in single-phrase mode                                             | 5.5   | Pending |                  |
-| VER-074 | Add deterministic state-machine unit tests for all transitions/errors                                      | 5.5   | Pending |                  |
+| ID      | Requirement                                                                                                | Stage | Status    | Evidence / Notes                                                                                             |
+| ------- | ---------------------------------------------------------------------------------------------------------- | ----- | --------- | ------------------------------------------------------------------------------------------------------------ |
+| VER-061 | Implement explicit `VoiceSessionState` (`Idle`..`Cooldown`) state machine                                  | 5.1   | Validated | `src/domain/voice/engine/session.rs`                                                                         |
+| VER-062 | Model errors, cancellations, timeouts as explicit events/transitions                                       | 5.1   | Validated | `SessionCloseReason` + `SessionTransitionError`                                                              |
+| VER-063 | Enforce standard flow: Wake -> Acknowledge -> Complete TTS -> Listen -> STT -> Execute -> Cooldown -> Idle | 5.2   | Validated | `stage5_session_orchestrator_isolated_lifecycle_and_stale_audio_rejection`                                   |
+| VER-064 | Never use arbitrary sleeps to wait for TTS playback completion                                             | 5.2   | Validated | Event-driven `on_acknowledgement_finished` transition                                                        |
+| VER-065 | Track session ID, correlation ID, source, user, channel, timestamps, deadline, cancel token                | 5.3   | Validated | `VoiceSessionSnapshot` in `session.rs`                                                                       |
+| VER-066 | Enforce strict per-user and per-origin session isolation                                                   | 5.3   | Validated | `AudioSource::isolation_key()` + `stage5_session_orchestrator_isolates_users_origins_and_cleans_up_timeouts` |
+| VER-067 | Enforce single command per activation                                                                      | 5.4   | Validated | `SessionTransitionError::DuplicateCommandExecution`                                                          |
+| VER-068 | Guarantee session cleanup on execution, error, timeout, cancel, disconnect                                 | 5.4   | Validated | `finish_session`, `sweep_expired`, `clear_teamspeak_sessions`                                                |
+| VER-069 | Invalidate stale audio captured before session listening window opened                                     | 5.4   | Validated | `SessionTransitionError::StaleAudio`                                                                         |
+| VER-070 | Prevent duplicate command execution                                                                        | 5.4   | Pending   |                                                                                                              |
+| VER-071 | Enforce cooldown and max concurrent sessions limit                                                         | 5.4   | Pending   |                                                                                                              |
+| VER-072 | Support configurable single-phrase command mode ("Pentelho, toca...")                                      | 5.5   | Pending   |                                                                                                              |
+| VER-073 | Never run STT before confirmed wake word in single-phrase mode                                             | 5.5   | Pending   |                                                                                                              |
+| VER-074 | Add deterministic state-machine unit tests for all transitions/errors                                      | 5.5   | Pending   |                                                                                                              |
 
 ### Stage 6 — STT (`VER-075`..`VER-086`)
 
