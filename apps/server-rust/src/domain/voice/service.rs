@@ -10,13 +10,17 @@ use utoipa::ToSchema;
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
 use crate::domain::voice::engine::{
-    ActivationPolicy, AudioFormat, AudioFrame, AudioSource, ProviderCapabilities, ProviderCategory,
-    ProviderHealth, ProviderLifecycleState, SessionCloseReason, SessionTransitionError,
-    SynthesisRequest, SynthesisResult, TranscriptionRequest, TtsProvider, VoiceError,
-    VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot, VoiceSessionState,
-    WakeWordDetector,
+    ActivationPolicy, AudioFormat, AudioFrame, AudioSource, ManagedModelRecord,
+    ModelLifecycleStatus, ModelManager, ModelManifest, ModelStorageSummary, ProviderCapabilities,
+    ProviderCategory, ProviderHealth, ProviderLifecycleState, SessionCloseReason,
+    SessionTransitionError, SynthesisRequest, SynthesisResult, TranscriptionRequest, TtsProvider,
+    VoiceError, VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot,
+    VoiceSessionState, WakeWordDetector,
 };
 use crate::domain::voice::kws_native::NativeAcousticKwsDetector;
+use crate::domain::voice::models::{
+    list_voice_models_with_runtime, models_root_dir, piper_models_dir, whisper_models_dir,
+};
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
     TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
@@ -175,6 +179,7 @@ pub struct VoiceTriggerService {
     tts: Arc<dyn LocalTtsSynthesizer>,
     decoder: Arc<dyn VoiceAudioDecoder>,
     registry: VoiceProviderRegistry,
+    model_manager: Arc<Mutex<ModelManager>>,
     runtime: Arc<Mutex<VoiceRuntime>>,
 }
 
@@ -288,6 +293,7 @@ impl VoiceTriggerService {
             tts,
             decoder,
             registry,
+            model_manager: Arc::new(Mutex::new(ModelManager::new())),
             runtime: Arc::new(Mutex::new(VoiceRuntime {
                 vad_by_speaker: HashMap::new(),
                 wake_word: WakeWordState::new(),
@@ -295,6 +301,138 @@ impl VoiceTriggerService {
                 orchestrator: VoiceSessionOrchestrator::default(),
             })),
         }
+    }
+
+    /// Applies updated `VoiceSettings` immediately to live runtime components (session concurrency
+    /// limits, command listening window, etc.).
+    pub fn apply_settings_live(&self, settings: &VoiceSettings) {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rt.orchestrator
+            .set_command_window(Duration::from_secs(u64::from(
+                settings.wake_word_timeout_seconds.max(1),
+            )));
+    }
+
+    /// Synchronizes the pure-domain `ModelManager` with live disk models and active SQLite settings.
+    pub fn sync_model_manager(&self, data_root: &Path) -> AppResult<ModelStorageSummary> {
+        let settings = self.repo.get_settings()?;
+        let live_models = list_voice_models_with_runtime(data_root, &settings, &self.whisper);
+        let mut mgr = self
+            .model_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *mgr = ModelManager::new();
+        for item in live_models {
+            let category = match item.kind.as_str() {
+                "tts" => ProviderCategory::Tts,
+                "kws" => ProviderCategory::Kws,
+                "vad" => ProviderCategory::Vad,
+                _ => ProviderCategory::Stt,
+            };
+            let disk_bytes = if item.installed {
+                match item.provider.as_str() {
+                    "whisper" => std::fs::metadata(whisper_models_dir(data_root).join(&item.id))
+                        .map_or(0, |m| m.len()),
+                    "piper" => std::fs::metadata(
+                        piper_models_dir(data_root).join(format!("{}.onnx", item.id)),
+                    )
+                    .map_or(0, |m| m.len()),
+                    "vosk" => dir_size_bytes(&models_root_dir(data_root).join(&item.id)),
+                    "native_kws" | "rustpotter" | "kws_onnx" => {
+                        std::fs::metadata(models_root_dir(data_root).join("kws").join(&item.id))
+                            .map_or(0, |m| m.len())
+                    }
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            let status = if item.active {
+                ModelLifecycleStatus::Active
+            } else if item.installed {
+                ModelLifecycleStatus::Installed
+            } else {
+                ModelLifecycleStatus::NotInstalled
+            };
+            let manifest = ModelManifest {
+                schema_version: 1,
+                id: item.id,
+                name: item.name,
+                description: item.description,
+                category,
+                provider: item.provider,
+                architecture: "offline".to_owned(),
+                version: "1.0".to_owned(),
+                format: "local".to_owned(),
+                languages: vec![item.language],
+                sample_rate_hz: Some(if category == ProviderCategory::Tts {
+                    22_050
+                } else {
+                    16_000
+                }),
+                quantization: None,
+                required_files: Vec::new(),
+                optional_files: Vec::new(),
+                sha256: None,
+                disk_bytes,
+                estimated_ram_mb: None,
+                license: "open".to_owned(),
+                commercial_restrictions: None,
+                supported_arches: vec!["aarch64".to_owned(), "x86_64".to_owned()],
+            };
+            mgr.register_manifest(manifest, status, None);
+        }
+        Ok(mgr.storage_summary())
+    }
+
+    /// Safely switches the active model for `category` through `ModelManager` with real validation
+    /// (including Whisper GGML preload) and automatic rollback on failure.
+    pub fn switch_active_model(
+        &self,
+        data_root: &Path,
+        category: ProviderCategory,
+        model_id: &str,
+    ) -> AppResult<ManagedModelRecord> {
+        let _ = self.sync_model_manager(data_root)?;
+        let mut settings = self.repo.get_settings()?;
+
+        let mut mgr = self
+            .model_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = mgr
+            .switch_active_model(category, model_id, |manifest| {
+                if manifest.provider == "whisper" {
+                    self.whisper
+                        .preload_model(&manifest.id)
+                        .map_err(|err| err.to_string())?;
+                }
+                Ok(())
+            })
+            .map_err(|err| AppError::service_unavailable(err.message))?;
+
+        match category {
+            ProviderCategory::Stt => {
+                settings.stt_provider.clone_from(&record.manifest.provider);
+                settings.stt_model.clone_from(&record.manifest.id);
+            }
+            ProviderCategory::Tts => {
+                settings.tts_provider.clone_from(&record.manifest.provider);
+                settings.tts_model.clone_from(&record.manifest.id);
+                settings.tts_voice.clone_from(&record.manifest.id);
+            }
+            ProviderCategory::Kws => {
+                settings.wake_word_model.clone_from(&record.manifest.id);
+            }
+            ProviderCategory::Vad => {
+                settings.vad_provider.clone_from(&record.manifest.provider);
+            }
+        }
+        self.repo.save_settings(&settings)?;
+        Ok(record)
     }
 
     /// Reloads custom `.wav` wake-word templates from `data/models/kws/` into `native_kws`.
@@ -1319,6 +1457,22 @@ where
         );
     }
     execute().await
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            total = total.saturating_add(std::fs::metadata(&p).map_or(0, |m| m.len()));
+        } else if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        }
+    }
+    total
 }
 
 mod listener;

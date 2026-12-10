@@ -12,8 +12,9 @@ use base64::Engine as _;
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
 use crate::domain::voice::engine::{
-    ActivationPolicy, MAX_VOICE_AUDIO_UPLOAD_BYTES, ProviderHealth, TtsProvider,
-    VoiceSessionSnapshot, parse_wav_to_canonical_16k_mono,
+    ActivationPolicy, MAX_VOICE_AUDIO_UPLOAD_BYTES, ManagedModelRecord, ModelStorageSummary,
+    ProviderCategory, ProviderHealth, TtsProvider, VoiceSessionSnapshot,
+    parse_wav_to_canonical_16k_mono,
 };
 use crate::domain::voice::models::{
     InstallExternalVoiceModelRequest, MAX_KWS_MODEL_BYTES, VoiceModelDownloadProgress,
@@ -66,6 +67,13 @@ pub struct CancelVoiceModelRequest {
 pub struct ImportKwsModelRequest {
     pub filename: String,
     pub data_base64: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchVoiceModelRequest {
+    pub category: ProviderCategory,
+    pub model_id: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -248,6 +256,14 @@ pub fn routes() -> Router<AppState> {
             "/api/voice-triggers/models/import-kws",
             post(import_kws_model),
         )
+        .route(
+            "/api/voice-triggers/engine/models/summary",
+            get(get_model_storage_summary),
+        )
+        .route(
+            "/api/voice-triggers/engine/models/switch",
+            post(switch_active_voice_model),
+        )
         .route("/api/voice-triggers/models/cancel", post(cancel_model))
         .route(
             "/api/voice-triggers/models/{provider}/{id}",
@@ -294,6 +310,7 @@ pub async fn patch_voice_settings(
     validate_voice_settings(&mut settings)?;
     let previous = state.voice.repo().get_settings().ok();
     let saved = state.voice.repo().save_settings(&settings)?;
+    state.voice.apply_settings_live(&saved);
     if let Some(prev) = previous
         && (prev.stt_provider != saved.stt_provider || prev.stt_model != saved.stt_model)
     {
@@ -906,6 +923,54 @@ pub async fn import_kws_model(
         json!({ "provider": info.provider, "id": info.id }),
     );
     Ok(Json(info))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/models/summary",
+    responses((status = 200, body = ModelStorageSummary))
+)]
+pub async fn get_model_storage_summary(
+    State(state): State<AppState>,
+) -> AppResult<Json<ModelStorageSummary>> {
+    let summary = state
+        .voice
+        .sync_model_manager(&state.env.storage.data_root)?;
+    Ok(Json(summary))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/models/switch",
+    request_body = SwitchVoiceModelRequest,
+    responses(
+        (status = 200, body = ManagedModelRecord),
+        (status = 503, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn switch_active_voice_model(
+    State(state): State<AppState>,
+    Json(body): Json<SwitchVoiceModelRequest>,
+) -> AppResult<Json<ManagedModelRecord>> {
+    let voice = state.voice.clone();
+    let data_root = state.env.storage.data_root.clone();
+    let category = body.category;
+    let model_id = body.model_id.clone();
+    let record = tokio::task::spawn_blocking(move || {
+        voice.switch_active_model(&data_root, category, &model_id)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha ao trocar modelo de voz: {err}")))??;
+
+    state.broadcast(
+        "voice_triggers.models.updated",
+        json!({ "provider": record.manifest.provider, "id": record.manifest.id }),
+    );
+    state.broadcast(
+        "voice_engine.providers.updated",
+        json!({ "category": category, "modelId": record.manifest.id }),
+    );
+    Ok(Json(record))
 }
 
 #[utoipa::path(

@@ -604,3 +604,62 @@ async fn stage14_provider_config_activation_redacts_api_key_and_updates_health()
             .any(|p| p["providerId"] == "elevenlabs" && p["state"] == "configured")
     );
 }
+
+#[tokio::test]
+async fn stage9_live_model_manager_summary_and_safe_switch_rollback() {
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // Seed a local Piper model file so storage summary reports real bytes > 0.
+    let piper_dir = state.env.storage.data_root.join("models").join("piper");
+    std::fs::create_dir_all(&piper_dir).expect("mkdir piper");
+    std::fs::write(piper_dir.join("pt_BR-faber-medium.onnx"), vec![1u8; 4096]).expect("write onnx");
+
+    // 1. GET /engine/models/summary returns live ModelManager disk accounting.
+    let (status, _, summary) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/models/summary",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(summary["totalBytes"].as_u64().unwrap_or(0) >= 4096);
+    assert!(summary["installedCount"].as_u64().unwrap_or(0) >= 1);
+
+    // 2. Switching to a corrupt/missing Whisper model fails validation and rolls back settings.
+    let before = state.voice.repo().get_settings().expect("before");
+    let (status, _, _err) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/models/switch",
+        Some(&cookie),
+        Some(json!({
+            "category": "stt",
+            "modelId": "ggml-tiny.bin"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let after = state.voice.repo().get_settings().expect("after");
+    assert_eq!(after.stt_model, before.stt_model);
+
+    // 3. Switching TTS to installed Piper model succeeds and persists.
+    let (status, _, switched) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/models/switch",
+        Some(&cookie),
+        Some(json!({
+            "category": "tts",
+            "modelId": "pt_BR-faber-medium"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(switched["status"], "active");
+    let final_settings = state.voice.repo().get_settings().expect("final");
+    assert_eq!(final_settings.tts_model, "pt_BR-faber-medium");
+}
