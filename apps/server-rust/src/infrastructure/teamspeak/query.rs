@@ -88,7 +88,7 @@ async fn fetch_raw_snapshot(cfg: &QueryConfig) -> AppResult<QuerySnapshot> {
     let channels = raw_command(&mut reader, &mut write_half, "channellist").await?;
     let _ = write_half.write_all(b"quit\n").await;
 
-    Ok(build_snapshot(&clients, &channels))
+    validate_snapshot(build_snapshot(&clients, &channels))
 }
 
 async fn raw_command(
@@ -208,36 +208,121 @@ async fn fetch_ssh_snapshot(cfg: &QueryConfig) -> AppResult<QuerySnapshot> {
         AppError::service_unavailable(format!("Falha ao abrir shell SSH ServerQuery: {err}"))
     })?;
 
-    let script = format!(
-        "use sid={}\nclientlist -uid\nchannellist\nquit\n",
-        cfg.server_id
-    );
-    channel.data(script.as_bytes()).await.map_err(|err| {
-        AppError::service_unavailable(format!("Falha ao enviar comandos SSH: {err}"))
+    // Drain initial TeamSpeak ServerQuery banner before issuing commands.
+    let mut read_buf = String::new();
+    let _ = ssh_drain_banner(&mut channel, &mut read_buf).await;
+
+    let use_cmd = format!("use sid={}", cfg.server_id);
+    let _ = ssh_command(&mut channel, &mut read_buf, &use_cmd).await?;
+    let client_rows = ssh_command(&mut channel, &mut read_buf, "clientlist -uid").await?;
+    let channel_rows = ssh_command(&mut channel, &mut read_buf, "channellist").await?;
+    let _ = channel.data(b"quit\n".as_slice()).await;
+
+    validate_snapshot(build_snapshot(&client_rows, &channel_rows))
+}
+
+async fn ssh_drain_banner(
+    channel: &mut russh::Channel<client::Msg>,
+    buf: &mut String,
+) -> AppResult<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining.min(Duration::from_millis(200)), channel.wait()).await
+        {
+            Ok(Some(russh::ChannelMsg::Data { data })) => {
+                buf.push_str(&String::from_utf8_lossy(&data));
+                if buf.contains("Welcome to the TeamSpeak")
+                    && (buf.contains("use the \"help\" command") || buf.matches('\n').count() >= 2)
+                {
+                    buf.clear();
+                    return Ok(());
+                }
+            }
+            Ok(Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) | None) => {
+                return Err(AppError::service_unavailable(
+                    "Conexão SSH ServerQuery encerrada durante o banner",
+                ));
+            }
+            Ok(Some(_)) => {}
+            Err(_) => {
+                // Banner already received or silent server; proceed to commands.
+                buf.clear();
+                return Ok(());
+            }
+        }
+    }
+    buf.clear();
+    Ok(())
+}
+
+async fn ssh_command(
+    channel: &mut russh::Channel<client::Msg>,
+    buf: &mut String,
+    cmd: &str,
+) -> AppResult<Vec<HashMap<String, String>>> {
+    let payload = format!("{cmd}\n");
+    channel.data(payload.as_bytes()).await.map_err(|err| {
+        AppError::service_unavailable(format!("Falha ao enviar comando SSH '{cmd}': {err}"))
     })?;
 
-    let mut output = String::new();
-    while let Ok(Some(msg)) = tokio::time::timeout(QUERY_TIMEOUT, channel.wait()).await {
-        match msg {
-            russh::ChannelMsg::Data { data } => {
-                output.push_str(&String::from_utf8_lossy(&data));
+    let mut rows = Vec::new();
+    let deadline = tokio::time::Instant::now() + QUERY_TIMEOUT;
+    loop {
+        while let Some(nl_idx) = buf.find('\n') {
+            let line = buf[..nl_idx].trim().to_owned();
+            buf.drain(..=nl_idx);
+            if line.is_empty() {
+                continue;
             }
-            russh::ChannelMsg::Eof | russh::ChannelMsg::Close => break,
-            _ => {}
+            if let Some(rest) = line.strip_prefix("error ") {
+                if !rest.starts_with("id=0 ") && rest != "id=0" {
+                    return Err(AppError::service_unavailable(format!(
+                        "ServerQuery SSH erro em {cmd}: {line}"
+                    )));
+                }
+                return Ok(rows);
+            }
+            rows.extend(parse_query_rows(&line));
+        }
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(AppError::service_unavailable(format!(
+                "Timeout aguardando resposta SSH ServerQuery para '{cmd}'"
+            )));
+        }
+
+        match tokio::time::timeout(remaining, channel.wait()).await {
+            Ok(Some(russh::ChannelMsg::Data { data })) => {
+                buf.push_str(&String::from_utf8_lossy(&data));
+            }
+            Ok(Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) | None) => {
+                return Err(AppError::service_unavailable(format!(
+                    "Conexão SSH ServerQuery encerrada antes da resposta de '{cmd}'"
+                )));
+            }
+            Ok(Some(_)) => {}
+            Err(_) => {
+                return Err(AppError::service_unavailable(format!(
+                    "Timeout aguardando resposta SSH ServerQuery para '{cmd}'"
+                )));
+            }
         }
     }
+}
 
-    let mut client_rows = Vec::new();
-    let mut channel_rows = Vec::new();
-    for line in output.lines().map(str::trim) {
-        if line.contains("clid=") && line.contains("client_unique_identifier=") {
-            client_rows.extend(parse_query_rows(line));
-        } else if line.contains("cid=") && line.contains("channel_name=") {
-            channel_rows.extend(parse_query_rows(line));
-        }
+/// Validates that a `ServerQuery` snapshot is complete before feeding it to Auto-Channel.
+/// A `TeamSpeak` virtual server always has at least one channel; an empty channel list
+/// indicates a truncated or failed `ServerQuery` response and must never be mistaken for an
+/// empty server.
+pub fn validate_snapshot(snapshot: QuerySnapshot) -> AppResult<QuerySnapshot> {
+    if snapshot.channels.is_empty() {
+        return Err(AppError::service_unavailable(
+            "Resposta incompleta do ServerQuery (lista de canais vazia)",
+        ));
     }
-
-    Ok(build_snapshot(&client_rows, &channel_rows))
+    Ok(snapshot)
 }
 
 pub fn build_snapshot<S: std::hash::BuildHasher>(
@@ -290,5 +375,23 @@ mod tests {
         assert_eq!(snap.users[0].uid, "u1");
         assert_eq!(snap.channels.len(), 1);
         assert_eq!(snap.channels[0].name, "General");
+    }
+
+    #[test]
+    fn validate_snapshot_rejects_empty_channel_list_from_truncated_query() {
+        let empty = QuerySnapshot::default();
+        assert!(
+            validate_snapshot(empty).is_err(),
+            "empty channel list must be rejected as incomplete ServerQuery response"
+        );
+
+        let valid = QuerySnapshot {
+            channels: vec![QueryChannel {
+                id: "1".to_owned(),
+                name: "Lobby".to_owned(),
+            }],
+            users: Vec::new(),
+        };
+        assert!(validate_snapshot(valid).is_ok());
     }
 }

@@ -86,10 +86,31 @@ pub async fn bot_connect(State(state): State<AppState>) -> AppResult<Json<BotSta
         .unwrap_or_else(|| state.env.ts_host.clone());
     let port = conn.port.unwrap_or(state.env.ts_port);
 
-    let status = state
+    let status = match state
         .teamspeak
-        .connect(&state.env, &host, port, &app_cfg.bot_name, &app_cfg.channel)
-        .await?;
+        .connect(
+            &state.env,
+            &host,
+            port,
+            &app_cfg.bot_name,
+            app_cfg.channel.trim(),
+        )
+        .await
+    {
+        Ok(status) => status,
+        Err(err) if !app_cfg.channel.trim().is_empty() => {
+            tracing::warn!(
+                configured_channel = %app_cfg.channel,
+                error = %err,
+                "bot_connect failed with configured default channel; retrying with server default channel"
+            );
+            state
+                .teamspeak
+                .connect(&state.env, &host, port, &app_cfg.bot_name, "")
+                .await?
+        }
+        Err(err) => return Err(err),
+    };
     state.auto_channel.manual_connect();
     if let Ok(val) = serde_json::to_value(&status) {
         state.broadcast("bot.connected", val);
@@ -156,12 +177,13 @@ pub async fn bot_join(
 )]
 pub async fn bot_leave(State(state): State<AppState>) -> AppResult<Json<BotStatus>> {
     let default_channel = state.settings.application().channel;
-    let home = state
-        .teamspeak
-        .channels()
-        .into_iter()
-        .find(|ch| ch.name == default_channel)
-        .ok_or_else(|| AppError::conflict("Canal padrão indisponível"))?;
+    let ignored = state.settings.auto_channel().ignored_channels;
+    let home = crate::domain::auto_channel::resolve_home_channel(
+        &state.teamspeak.channels(),
+        &default_channel,
+        &ignored,
+    )
+    .ok_or_else(|| AppError::conflict("Nenhum canal disponível para retorno"))?;
     let status = state.teamspeak.join_channel(&home.id).await?;
     state.broadcast("bot.channel.changed", json!(status));
     broadcast_auto_channel_status(&state);

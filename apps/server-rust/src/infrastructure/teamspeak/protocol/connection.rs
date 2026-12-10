@@ -1103,27 +1103,62 @@ impl SessionState {
         let pub_b64 = self.crypt.identity.public_key_base64();
         let hwid =
             base64::engine::general_purpose::STANDARD.encode(Sha1::digest(pub_b64.as_bytes()));
-        let server_pw = hash_ts_password(&self.opts.server_password);
-        let channel_pw = hash_ts_password(&self.opts.default_channel_password);
-
-        let cmd = format!(
-            "clientinit client_nickname={} client_version={} client_platform={} \
-             client_input_hardware=1 client_output_hardware=1 client_default_channel={} \
-             client_default_channel_password={} client_server_password={} client_meta_data= \
-             client_version_sign={} client_key_offset={} client_nickname_phonetic= \
-             client_default_token= hwid={}",
-            escape_ts(&self.opts.nickname),
-            escape_ts(CLIENT_VERSION),
-            escape_ts(CLIENT_PLATFORM),
-            escape_ts(&self.opts.default_channel),
-            escape_ts(&channel_pw),
-            escape_ts(&server_pw),
-            escape_ts(CLIENT_VERSION_SIGN),
+        let cmd = build_client_init_command(
+            &self.opts.nickname,
+            &self.opts.default_channel,
+            &self.opts.default_channel_password,
+            &self.opts.server_password,
             self.crypt.identity.offset,
-            escape_ts(&hwid),
+            &hwid,
         );
         self.send_command(PT_COMMAND, cmd.as_bytes(), false).await
     }
+}
+
+/// Builds the `clientinit` command string.
+///
+/// Omits `client_default_channel` and `client_default_channel_password` when no default channel
+/// is configured so the `TeamSpeak` server places the bot in the server's default channel without
+/// attempting a channel lookup that could reject an empty value.
+pub fn build_client_init_command(
+    nickname: &str,
+    default_channel: &str,
+    default_channel_password: &str,
+    server_password: &str,
+    key_offset: u64,
+    hwid: &str,
+) -> String {
+    use std::fmt::Write as _;
+
+    let server_pw = hash_ts_password(server_password);
+    let trimmed_channel = default_channel.trim();
+    let mut cmd = format!(
+        "clientinit client_nickname={} client_version={} client_platform={} \
+         client_input_hardware=1 client_output_hardware=1",
+        escape_ts(nickname),
+        escape_ts(CLIENT_VERSION),
+        escape_ts(CLIENT_PLATFORM),
+    );
+    if !trimmed_channel.is_empty() {
+        let channel_pw = hash_ts_password(default_channel_password);
+        let _ = write!(
+            cmd,
+            " client_default_channel={} client_default_channel_password={}",
+            escape_ts(trimmed_channel),
+            escape_ts(&channel_pw),
+        );
+    }
+    let _ = write!(
+        cmd,
+        " client_server_password={} client_meta_data= \
+         client_version_sign={} client_key_offset={} client_nickname_phonetic= \
+         client_default_token= hwid={}",
+        escape_ts(&server_pw),
+        escape_ts(CLIENT_VERSION_SIGN),
+        key_offset,
+        escape_ts(hwid),
+    );
+    cmd
 }
 
 fn build_init1_start() -> Vec<u8> {
@@ -1192,5 +1227,26 @@ mod tests {
 
         // Truncated packet (< 5 bytes) is ignored.
         assert!(parse_s2c_voice_packet(&[0x01, 0x02, 0x00, 0x07]).is_none());
+    }
+
+    #[test]
+    fn client_init_omits_default_channel_when_unconfigured() {
+        let without_channel = build_client_init_command("Pentelho", "", "", "", 10, "hwid123");
+        assert!(
+            !without_channel.contains("client_default_channel="),
+            "clientinit must omit client_default_channel when unconfigured: {without_channel}"
+        );
+        assert!(
+            !without_channel.contains("client_default_channel_password="),
+            "clientinit must omit client_default_channel_password when unconfigured: {without_channel}"
+        );
+
+        let whitespace_only = build_client_init_command("Pentelho", "   ", "pw", "", 10, "hwid123");
+        assert!(!whitespace_only.contains("client_default_channel="));
+
+        let with_channel =
+            build_client_init_command("Pentelho", "Sala Principal", "", "", 10, "hwid123");
+        assert!(with_channel.contains("client_default_channel=Sala\\sPrincipal"));
+        assert!(with_channel.contains("client_default_channel_password="));
     }
 }

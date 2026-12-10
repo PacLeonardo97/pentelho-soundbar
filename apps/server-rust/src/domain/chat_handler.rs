@@ -237,13 +237,14 @@ async fn handle_chat_message(
         }
         "leave" => {
             let default_ch = app_cfg.channel;
-            let home = state
-                .teamspeak
-                .channels()
-                .into_iter()
-                .find(|c| c.name == default_ch);
+            let ignored = state.settings.auto_channel().ignored_channels;
+            let home = crate::domain::auto_channel::resolve_home_channel(
+                &state.teamspeak.channels(),
+                &default_ch,
+                &ignored,
+            );
             let Some(ch) = home else {
-                return Some("Canal padrão indisponível.".to_owned());
+                return Some("Nenhum canal disponível para retorno.".to_owned());
             };
             match state.teamspeak.join_channel(&ch.id).await {
                 Ok(status) => {
