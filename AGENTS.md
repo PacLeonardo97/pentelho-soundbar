@@ -780,3 +780,13 @@ Existing gaps are migration debt, not authorization to add parallel implementati
   environment propagation. `make` starts both services; `npm run dev` starts the web app.
 - Keep OS media libraries and application dependencies in their existing ownership.
   Do not update dependencies as a side effect of toolchain maintenance.
+
+## Documentation policy
+
+- Do not create Markdown files without explicit user authorization.
+- Keep user-facing instructions in existing README files and permanent engineering rules in AGENTS.md or existing skills.
+- Use ai-memory for temporary plans, handoffs and progress when available; report unavailable access rather than inventing records.
+- Track unresolved work in GitHub Issues or the existing authorized active tracker; do not discard unresolved requirements.
+- Prefer automated tests, CI and generated OpenAPI over duplicated reports. Preserve required license notices and security documentation.
+- Update existing documentation and remove obsolete references; do not recreate retired historical reports.
+- Preserve REFACTOR_TTS_VOICE.md and docs/refactoring/VOICE_ENGINE_REFACTORING.md until the active voice refactor is accepted.

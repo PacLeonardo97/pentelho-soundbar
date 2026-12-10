@@ -84,7 +84,7 @@ Application protocol, queue, SQLite, controls, hardware and secure discovery sta
 in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
 opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
 and existing frontend lint findings still block release; real TeamSpeak and Docker
-execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+execution are not claimed. See [the complete local validation report (historical)](https://github.com/PacLeonardo97/pentelho-soundbar/blob/39578f2b153c00f36e2c43b0cdd67025f8889fa5/apps/server-rust/docs/STREAMFORGE_LOCAL.md)
 for compatibility, measured resource use, exact commands and manual checks.
 
 ## 2026-12-05 local stage8 validation
@@ -96,7 +96,7 @@ managed_torrent_reader_serves_exact_ranges_and_joins_cleanup assertion once;
 the rerun passed. This intermittent cleanup observation remains unexplained,
 not fixed by a retry. The library gained a dedicated permanent cleanup regression.
 Format/check/Clippy/release build passed. See exact commands and security failures
-in [the validation record](STREAMFORGE_STAGE8_LOCAL.md).
+in [the validation record (historical)](https://github.com/PacLeonardo97/pentelho-soundbar/blob/39578f2b153c00f36e2c43b0cdd67025f8889fa5/apps/server-rust/docs/STREAMFORGE_STAGE8_LOCAL.md).
 
 ## Local security validation — 2026-12-08
 
