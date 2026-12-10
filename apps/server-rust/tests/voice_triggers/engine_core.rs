@@ -1,14 +1,18 @@
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use soundbot_server::domain::voice::engine::{
     ActivationPolicy, AudioFormat, AudioFrame, AudioSource, BoundedTtsCache, CachedTtsEntry,
     ProviderCapabilities, ProviderCategory, ProviderLifecycleState, SessionCloseReason,
     SessionTransitionError, SynthesisRequest, TtsCacheKey, VoiceProviderRegistry,
-    VoiceSessionOrchestrator, VoiceSessionState,
+    VoiceSessionOrchestrator, VoiceSessionState, WakeWordDetector,
 };
+use soundbot_server::domain::voice::wake_word::{VoskWakeWordDetector, evaluate_wake_word_text};
 use uuid::Uuid;
+
+use super::MockVoskRecognizer;
 
 #[test]
 fn stage1_domain_engine_has_zero_direct_infrastructure_dependencies() {
@@ -340,4 +344,72 @@ fn stage7_bounded_tts_cache_hashes_text_and_evicts_under_limits() {
     assert!(cache.get(&k1).is_none());
     assert!(cache.get(&k2).is_some());
     assert!(cache.get(&k3).is_some());
+}
+
+#[test]
+fn stage4_kws_rejects_unknown_confidence_and_casual_sentences_and_false_positives() {
+    // 1. Unknown/missing confidence (0.0) MUST NEVER be accepted even when text matches
+    let zero_conf_rec = Arc::new(MockVoskRecognizer::new("pentelho", 0.0));
+    let detector = VoskWakeWordDetector::new(zero_conf_rec);
+    let res = detector
+        .detect(&[0i16; 320], "Pentelho", 0.70, ActivationPolicy::Isolated)
+        .expect("detect");
+    assert!(!res.detected, "unknown/zero confidence must be rejected");
+    assert!(res.score.is_none());
+
+    // 2. Isolated policy (default): accepts exact "Pentelho", rejects single-phrase & casual speech
+    assert_eq!(
+        evaluate_wake_word_text("Pentelho", "Pentelho", ActivationPolicy::Isolated),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "Pentelho toca musica Queen",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (false, None)
+    );
+
+    // 3. SinglePhrase policy: accepts leading prefix, rejects middle/end of casual sentences
+    assert_eq!(
+        evaluate_wake_word_text(
+            "Pentelho toca musica Queen",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (true, Some("toca musica queen".to_owned()))
+    );
+    for casual_or_similar in [
+        "eu falei pentelho ontem no trabalho",
+        "olha aquele pentelho",
+        "papinho",
+        "pente",
+        "telhado",
+        "olha aqui papinho o frio foi decline a frente",
+    ] {
+        assert_eq!(
+            evaluate_wake_word_text(casual_or_similar, "Pentelho", ActivationPolicy::Isolated),
+            (false, None),
+            "isolated mode must reject `{casual_or_similar}`"
+        );
+        assert_eq!(
+            evaluate_wake_word_text(
+                casual_or_similar,
+                "Pentelho",
+                ActivationPolicy::SinglePhrase
+            ),
+            (false, None),
+            "single-phrase mode must reject `{casual_or_similar}`"
+        );
+    }
+
+    // 4. Verify vosk.rs no longer contains artificial 100% confidence fallback
+    let vosk_src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/domain/voice/vosk.rs"))
+            .expect("read vosk.rs");
+    assert!(
+        !vosk_src.contains("conf = 1.0 if text else 0.0"),
+        "artificial 100% confidence fallback must remain permanently removed"
+    );
 }

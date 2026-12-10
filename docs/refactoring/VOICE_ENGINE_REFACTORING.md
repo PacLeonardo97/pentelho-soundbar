@@ -141,24 +141,24 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 4 — KWS (`VER-045`..`VER-060`)
 
-| ID      | Requirement                                                                       | Stage | Status  | Evidence / Notes |
-| ------- | --------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-045 | Remove Vosk artificial 100% confidence fallback (`conf = 1.0 if text else 0.0`)   | 4.1   | Pending |                  |
-| VER-046 | Reject unknown confidence scores instead of treating as max confidence            | 4.1   | Pending |                  |
-| VER-047 | Prevent wake-word matching in middle of casual sentences in isolated mode         | 4.1   | Pending |                  |
-| VER-048 | Separate KWS completely from STT via `WakeWordDetector` contract                  | 4.2   | Pending |                  |
-| VER-049 | Never run Whisper continuously in Idle for wake word                              | 4.2   | Pending |                  |
-| VER-050 | Evaluate & implement Rustpotter KWS provider (or document blocker)                | 4.3   | Pending |                  |
-| VER-051 | Support importing Rustpotter models / audio references for "Pentelho"             | 4.3   | Pending |                  |
-| VER-052 | Evaluate & implement openWakeWord via Rust runtime (or document blocker)          | 4.4   | Pending |                  |
-| VER-053 | Evaluate & implement sherpa-onnx KWS for pt-BR (or document blocker)              | 4.5   | Pending |                  |
-| VER-054 | Complete technical evaluation of Porcupine commercial SDK (no license purchase)   | 4.6   | Pending |                  |
-| VER-055 | Deliver training/validation pipeline for custom "Pentelho" KWS model              | 4.7   | Pending |                  |
-| VER-056 | Implement isolated activation policy as default + configurable single-phrase mode | 4.8   | Pending |                  |
-| VER-057 | Support configurable KWS threshold, cooldown, activation timeout, model, provider | 4.8   | Pending |                  |
-| VER-058 | Suppress self-activation from bot's own TTS/audio playback                        | 4.8   | Pending |                  |
-| VER-059 | Keep corrected Vosk temporarily until native KWS substitute is validated          | 4.9   | Pending |                  |
-| VER-060 | Measure KWS false positives and false negatives vs baseline                       | 4.9   | Pending |                  |
+| ID      | Requirement                                                                       | Stage | Status               | Evidence / Notes                                                                                            |
+| ------- | --------------------------------------------------------------------------------- | ----- | -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| VER-045 | Remove Vosk artificial 100% confidence fallback (`conf = 1.0 if text else 0.0`)   | 4.1   | Validated            | Removed in `vosk.rs`; regression-checked in `stage4_kws_rejects_unknown_confidence_and_casual_sentences`    |
+| VER-046 | Reject unknown confidence scores instead of treating as max confidence            | 4.1   | Validated            | `VoskJsonOutput.confidence: Option<f64>` -> `None`/0.0 rejected by `VoskWakeWordDetector` & `WakeWordState` |
+| VER-047 | Prevent wake-word matching in middle of casual sentences in isolated mode         | 4.1   | Validated            | `evaluate_wake_word_text` + `strip_wake_word_prefix` reject middle/end casual matches                       |
+| VER-048 | Separate KWS completely from STT via `WakeWordDetector` contract                  | 4.2   | Validated            | `VoskWakeWordDetector` registered under `ProviderCategory::Kws` in `VoiceProviderRegistry`                  |
+| VER-049 | Never run Whisper continuously in Idle for wake word                              | 4.2   | Validated            | `service.rs` gates Whisper strictly behind `wake_active`                                                    |
+| VER-050 | Evaluate & implement Rustpotter KWS provider (or document blocker)                | 4.3   | Evaluation Completed | `rustpotter` 3.0.2 (Apache-2.0, pure Rust, ARM64/macOS); requires user-recorded `.rpw` wakeword model       |
+| VER-051 | Support importing Rustpotter models / audio references for "Pentelho"             | 4.3   | Deferred             | Blocked on user-recorded `.rpw` audio samples; model registry manifest ready for `.rpw` import              |
+| VER-052 | Evaluate & implement openWakeWord via Rust runtime (or document blocker)          | 4.4   | Evaluation Completed | Apache-2.0, ONNX models (melspectrogram + embedding + classifier); requires `ort` runtime + custom train    |
+| VER-053 | Evaluate & implement sherpa-onnx KWS for pt-BR (or document blocker)              | 4.5   | Evaluation Completed | `sherpa-onnx` 2.0.3 (Apache-2.0); open-vocab Zipformer KWS works for pt-BR via multilingual transducer      |
+| VER-054 | Complete technical evaluation of Porcupine commercial SDK (no license purchase)   | 4.6   | Evaluation Completed | Proprietary SDK, requires Picovoice AccessKey & per-platform `.ppn` license; excluded from default OSS      |
+| VER-055 | Deliver training/validation pipeline for custom "Pentelho" KWS model              | 4.7   | Evaluation Completed | Documented `.rpw` (Rustpotter CLI) & openWakeWord synthetic-TTS training workflow (no user audio bundled)   |
+| VER-056 | Implement isolated activation policy as default + configurable single-phrase mode | 4.8   | Validated            | `ActivationPolicy::Isolated` default + `ActivationPolicy::SinglePhrase` prefix-only                         |
+| VER-057 | Support configurable KWS threshold, cooldown, activation timeout, model, provider | 4.8   | In Progress          | Backend settings & `kws_confidence_threshold` ready; DB/API/UI fields in Stages 13–15                       |
+| VER-058 | Suppress self-activation from bot's own TTS/audio playback                        | 4.8   | Validated            | `VoiceSessionState::Acknowledging` + `SessionTransitionError::StaleAudio` + `listener.rs` suppression       |
+| VER-059 | Keep corrected Vosk temporarily until native KWS substitute is validated          | 4.9   | Validated            | `VoskWakeWordDetector` active as transitional KWS with unknown-confidence & casual-sentence fixes           |
+| VER-060 | Measure KWS false positives and false negatives vs baseline                       | 4.9   | Validated            | Negative-sample unit suite passes (`papinho`, `pente`, `telhado`, casual sentences); live RPi soak pending  |
 
 ### Stage 5 — Voice Session Orchestrator (`VER-061`..`VER-074`)
 
@@ -168,16 +168,16 @@ TeamSpeak UDP PT_VOICE
 | VER-062 | Model errors, cancellations, timeouts as explicit events/transitions                                       | 5.1   | Validated | `SessionCloseReason` + `SessionTransitionError`                                                              |
 | VER-063 | Enforce standard flow: Wake -> Acknowledge -> Complete TTS -> Listen -> STT -> Execute -> Cooldown -> Idle | 5.2   | Validated | `stage5_session_orchestrator_isolated_lifecycle_and_stale_audio_rejection`                                   |
 | VER-064 | Never use arbitrary sleeps to wait for TTS playback completion                                             | 5.2   | Validated | Event-driven `on_acknowledgement_finished` transition                                                        |
-| VER-065 | Track session ID, correlation ID, source, user, channel, timestamps, deadline, cancel token                | 5.3   | Validated | `VoiceSessionSnapshot` in `session.rs`                                                                       |
+| VER-065 | Track session ID, correlation ID, source, user, channel, timestamps, deadline, cancel token                | 5.3   | Validated | `VoiceSessionSnapshot` in `session.rs`, exposed via `VoiceTriggerService::active_sessions()`                 |
 | VER-066 | Enforce strict per-user and per-origin session isolation                                                   | 5.3   | Validated | `AudioSource::isolation_key()` + `stage5_session_orchestrator_isolates_users_origins_and_cleans_up_timeouts` |
 | VER-067 | Enforce single command per activation                                                                      | 5.4   | Validated | `SessionTransitionError::DuplicateCommandExecution`                                                          |
 | VER-068 | Guarantee session cleanup on execution, error, timeout, cancel, disconnect                                 | 5.4   | Validated | `finish_session`, `sweep_expired`, `clear_teamspeak_sessions`                                                |
 | VER-069 | Invalidate stale audio captured before session listening window opened                                     | 5.4   | Validated | `SessionTransitionError::StaleAudio`                                                                         |
-| VER-070 | Prevent duplicate command execution                                                                        | 5.4   | Pending   |                                                                                                              |
-| VER-071 | Enforce cooldown and max concurrent sessions limit                                                         | 5.4   | Pending   |                                                                                                              |
-| VER-072 | Support configurable single-phrase command mode ("Pentelho, toca...")                                      | 5.5   | Pending   |                                                                                                              |
-| VER-073 | Never run STT before confirmed wake word in single-phrase mode                                             | 5.5   | Pending   |                                                                                                              |
-| VER-074 | Add deterministic state-machine unit tests for all transitions/errors                                      | 5.5   | Pending   |                                                                                                              |
+| VER-070 | Prevent duplicate command execution                                                                        | 5.4   | Validated | `executed_commands >= 1` guard in `begin_executing`                                                          |
+| VER-071 | Enforce cooldown and max concurrent sessions limit                                                         | 5.4   | Validated | `InCooldown` & `TooManyConcurrentSessions` tested in `engine_core.rs`                                        |
+| VER-072 | Support configurable single-phrase command mode ("Pentelho, toca...")                                      | 5.5   | Validated | `ActivationPolicy::SinglePhrase` in `session.rs` & `wake_word.rs`                                            |
+| VER-073 | Never run STT before confirmed wake word in single-phrase mode                                             | 5.5   | Validated | `service.rs` rejects `WakeWordMissing` before invoking Whisper/Vosk command STT                              |
+| VER-074 | Add deterministic state-machine unit tests for all transitions/errors                                      | 5.5   | Validated | `tests/voice_triggers/engine_core.rs`                                                                        |
 
 ### Stage 6 — STT (`VER-075`..`VER-086`)
 

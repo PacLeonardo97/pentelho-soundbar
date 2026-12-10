@@ -40,16 +40,17 @@ res = json.loads(rec.FinalResult())
 text = (res.get("text") or "").strip()
 words = res.get("result") or []
 if words:
-    conf = sum(float(w.get("conf", 0.0)) for w in words) / len(words)
+    confs = [float(w["conf"]) for w in words if "conf" in w]
+    conf = (sum(confs) / len(confs)) if confs else None
 else:
-    conf = 1.0 if text else 0.0
+    conf = None
 print(json.dumps({"text": text, "confidence": conf}))
 "#;
 
 #[derive(Debug, Deserialize)]
 struct VoskJsonOutput {
     text: String,
-    confidence: f64,
+    confidence: Option<f64>,
 }
 
 /// Offline Vosk recognizer configured for `vosk-model-small-pt-0.3`.
@@ -168,9 +169,13 @@ impl VoskRecognizer {
             .map_err(|err| AppError::internal(format!("Resposta JSON inválida do Vosk: {err}")))?;
         let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
 
+        // Unknown confidence (`None`) MUST NEVER be inflated to 1.0 — treat as 0.0 so
+        // callers reject detections that lack real acoustic word confidence scores.
+        let confidence = parsed.confidence.map_or(0.0, |c| c.clamp(0.0, 1.0));
+
         Ok(RecognitionHypothesis {
             text: parsed.text,
-            confidence: parsed.confidence.clamp(0.0, 1.0),
+            confidence,
             latency_ms,
         })
     }

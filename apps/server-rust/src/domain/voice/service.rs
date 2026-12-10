@@ -9,6 +9,10 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
+use crate::domain::voice::engine::{
+    ProviderCapabilities, ProviderCategory, ProviderHealth, ProviderLifecycleState,
+    VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot,
+};
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
     TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
@@ -22,7 +26,7 @@ use crate::domain::voice::trigger_engine::{
 use crate::domain::voice::tts::LocalTtsService;
 use crate::domain::voice::vad::EarshotVadSegmenter;
 use crate::domain::voice::vosk::{VoskRecognizer, build_restricted_grammar};
-use crate::domain::voice::wake_word::WakeWordState;
+use crate::domain::voice::wake_word::{VoskWakeWordDetector, WakeWordState};
 use crate::domain::voice::whisper::{
     DEFAULT_WHISPER_TIMEOUT_MS, WhisperRecognizer, WhisperTranscribeOptions,
 };
@@ -78,9 +82,10 @@ struct VoiceRuntime {
     vad_by_speaker: HashMap<u16, EarshotVadSegmenter>,
     wake_word: WakeWordState,
     engine: TriggerEngine,
+    orchestrator: VoiceSessionOrchestrator,
 }
 
-/// Central orchestrator for offline Voice Triggers (WebRTC VAD + Wake Word Vosk +
+/// Central orchestrator for offline Voice Triggers (Earshot VAD + Wake Word KWS +
 /// Command STT Vosk/Whisper + Trigger Engine + Local TTS + SQLite persistence).
 #[derive(Clone)]
 pub struct VoiceTriggerService {
@@ -89,6 +94,7 @@ pub struct VoiceTriggerService {
     whisper: Arc<WhisperRecognizer>,
     tts: Arc<dyn LocalTtsSynthesizer>,
     decoder: Arc<dyn VoiceAudioDecoder>,
+    registry: VoiceProviderRegistry,
     runtime: Arc<Mutex<VoiceRuntime>>,
 }
 
@@ -128,18 +134,169 @@ impl VoiceTriggerService {
         tts: Arc<dyn LocalTtsSynthesizer>,
         decoder: Arc<dyn VoiceAudioDecoder>,
     ) -> Self {
+        let registry = VoiceProviderRegistry::new();
+        registry.register_metadata(
+            ProviderCategory::Vad,
+            "earshot",
+            "Earshot 2.x Neural VAD",
+            ProviderCapabilities {
+                offline: true,
+                streaming: true,
+                supports_custom_models: false,
+                commercial_opt_in: false,
+                languages: vec!["multilingual".to_owned()],
+                sample_rates_hz: vec![16_000],
+            },
+        );
+        registry.set_state(
+            ProviderCategory::Vad,
+            "earshot",
+            ProviderLifecycleState::Operational,
+            Some("Pure-Rust 8-bit quantized RNN VAD".to_owned()),
+            None,
+        );
+        registry.register_kws(Arc::new(VoskWakeWordDetector::new(recognizer.clone())));
+        registry.register_metadata(
+            ProviderCategory::Stt,
+            "whisper",
+            "Whisper.cpp Offline STT",
+            ProviderCapabilities {
+                offline: true,
+                streaming: false,
+                supports_custom_models: true,
+                commercial_opt_in: false,
+                languages: vec!["auto".to_owned(), "pt".to_owned(), "en".to_owned()],
+                sample_rates_hz: vec![16_000],
+            },
+        );
+        registry.register_metadata(
+            ProviderCategory::Stt,
+            "vosk",
+            "Vosk Offline STT",
+            ProviderCapabilities {
+                offline: true,
+                streaming: false,
+                supports_custom_models: true,
+                commercial_opt_in: false,
+                languages: vec!["pt-BR".to_owned()],
+                sample_rates_hz: vec![16_000],
+            },
+        );
+        registry.register_metadata(
+            ProviderCategory::Tts,
+            "piper",
+            "Piper Neural TTS (Offline)",
+            ProviderCapabilities {
+                offline: true,
+                streaming: false,
+                supports_custom_models: true,
+                commercial_opt_in: false,
+                languages: vec!["pt-BR".to_owned(), "en".to_owned()],
+                sample_rates_hz: vec![22_050],
+            },
+        );
+        registry.register_metadata(
+            ProviderCategory::Tts,
+            "espeak_ng",
+            "eSpeak NG (Offline Fallback)",
+            ProviderCapabilities {
+                offline: true,
+                streaming: false,
+                supports_custom_models: false,
+                commercial_opt_in: false,
+                languages: vec!["pt-BR".to_owned(), "en".to_owned()],
+                sample_rates_hz: vec![22_050],
+            },
+        );
+
         Self {
             repo: VoiceTriggersRepository::new(db),
             recognizer,
             whisper,
             tts,
             decoder,
+            registry,
             runtime: Arc::new(Mutex::new(VoiceRuntime {
                 vad_by_speaker: HashMap::new(),
                 wake_word: WakeWordState::new(),
                 engine: TriggerEngine::new(),
+                orchestrator: VoiceSessionOrchestrator::default(),
             })),
         }
+    }
+
+    #[must_use]
+    pub const fn provider_registry(&self) -> &VoiceProviderRegistry {
+        &self.registry
+    }
+
+    /// Probes all registered voice providers and returns their honest lifecycle health snapshots.
+    #[must_use]
+    pub fn refresh_provider_health(&self) -> Vec<ProviderHealth> {
+        let settings = self.repo.get_settings().unwrap_or_default();
+        let whisper_probe = self.whisper.probe(&settings.stt_model);
+        self.registry.set_state(
+            ProviderCategory::Stt,
+            "whisper",
+            if whisper_probe.available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            Some(format!("model={}", settings.stt_model)),
+            whisper_probe.error,
+        );
+
+        let vosk_probe = self.recognizer.probe();
+        self.registry.set_state(
+            ProviderCategory::Stt,
+            "vosk",
+            if vosk_probe.available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            None,
+            vosk_probe.error.clone(),
+        );
+        self.registry.set_state(
+            ProviderCategory::Kws,
+            "vosk_kws",
+            if vosk_probe.available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            Some("Restricted grammar [wake_word, [unk]]".to_owned()),
+            vosk_probe.error,
+        );
+
+        for tts_probe in self.tts.probe_providers() {
+            self.registry.set_state(
+                ProviderCategory::Tts,
+                &tts_probe.id,
+                if tts_probe.available {
+                    ProviderLifecycleState::Operational
+                } else {
+                    ProviderLifecycleState::Unavailable
+                },
+                None,
+                tts_probe.error,
+            );
+        }
+
+        self.registry.health_snapshot()
+    }
+
+    /// Returns active Voice Session Orchestrator snapshots (sweeping expired sessions first).
+    #[must_use]
+    pub fn active_sessions(&self) -> Vec<VoiceSessionSnapshot> {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rt.orchestrator.sweep_expired(std::time::Instant::now());
+        rt.orchestrator.active_snapshots()
     }
 
     #[must_use]
