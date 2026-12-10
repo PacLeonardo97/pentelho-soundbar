@@ -5,11 +5,38 @@ use std::time::{Duration, Instant};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::domain::voice::ports::{RecognitionHypothesis, VoiceProvider};
+use crate::infrastructure::observability::flush_stdio;
 use crate::shared::error::{AppError, AppResult};
 
 pub const DEFAULT_WHISPER_MODEL: &str = "ggml-base-q5_1.bin";
 pub const DEFAULT_WHISPER_THREADS: u8 = 2;
 pub const DEFAULT_WHISPER_TIMEOUT_MS: u64 = 12_000;
+
+/// Explicit lifecycle state of the offline Whisper engine so health/status never conflates
+/// "file exists on disk" with "native engine initialized and operational".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhisperEngineState {
+    Unavailable,
+    Installed,
+    Validated,
+    Loaded,
+    Operational,
+    Failed(String),
+}
+
+impl WhisperEngineState {
+    #[must_use]
+    pub fn as_label(&self) -> &'static str {
+        match self {
+            Self::Unavailable => "indisponível",
+            Self::Installed => "instalado",
+            Self::Validated => "validado",
+            Self::Loaded => "carregado",
+            Self::Operational => "operacional",
+            Self::Failed(_) => "falha",
+        }
+    }
+}
 
 /// Options controlling a single offline Whisper command transcription.
 #[derive(Debug, Clone)]
@@ -52,6 +79,7 @@ pub struct WhisperRecognizer {
     models_dir: PathBuf,
     loaded: Arc<Mutex<Option<LoadedWhisper>>>,
     inference_lock: Arc<Mutex<()>>,
+    engine_state: Arc<Mutex<WhisperEngineState>>,
 }
 
 impl WhisperRecognizer {
@@ -70,7 +98,24 @@ impl WhisperRecognizer {
             models_dir,
             loaded: Arc::new(Mutex::new(None)),
             inference_lock: Arc::new(Mutex::new(())),
+            engine_state: Arc::new(Mutex::new(WhisperEngineState::Unavailable)),
         }
+    }
+
+    #[must_use]
+    pub fn engine_state(&self) -> WhisperEngineState {
+        self.engine_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_engine_state(&self, next: WhisperEngineState) {
+        let mut guard = self
+            .engine_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = next;
     }
 
     #[must_use]
@@ -113,10 +158,20 @@ impl WhisperRecognizer {
             .loaded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = None;
+        if let Some(prev) = guard.take() {
+            tracing::info!(
+                target: "soundbot::voice::whisper",
+                model = %prev.model_id,
+                path = %prev.model_path.display(),
+                "unloaded Whisper GGML model from persistent memory"
+            );
+        }
+        self.set_engine_state(WhisperEngineState::Unavailable);
     }
 
-    /// Probes availability of the offline Whisper engine for `model_id`.
+    /// Probes availability and lifecycle state of the offline Whisper engine for `model_id`.
+    /// Distinguishes installed/validated files from loaded/operational native contexts and
+    /// surfaces previous initialization failures honestly.
     #[must_use]
     pub fn probe(&self, model_id: &str) -> VoiceProvider {
         let target = if model_id.trim().is_empty() {
@@ -125,30 +180,193 @@ impl WhisperRecognizer {
             model_id.trim()
         };
         let path = self.resolve_model_path(target);
-        let exists = path.is_file() && is_valid_ggml_file(&path);
+        let file_exists = path.is_file();
+        let valid_header = file_exists && is_valid_ggml_file(&path);
         let resident = self.is_model_loaded(target);
+        let current_state = self.engine_state();
 
-        let (available, error) = if exists {
-            (true, None)
+        let effective_state = if !file_exists {
+            WhisperEngineState::Unavailable
+        } else if !valid_header {
+            WhisperEngineState::Failed(format!(
+                "Arquivo GGML inválido ou corrompido em {}",
+                path.display()
+            ))
+        } else if let WhisperEngineState::Failed(ref msg) = current_state {
+            WhisperEngineState::Failed(msg.clone())
+        } else if resident {
+            if matches!(current_state, WhisperEngineState::Operational) {
+                WhisperEngineState::Operational
+            } else {
+                WhisperEngineState::Loaded
+            }
         } else {
-            (
+            WhisperEngineState::Validated
+        };
+
+        let (available, error) = match &effective_state {
+            WhisperEngineState::Validated
+            | WhisperEngineState::Loaded
+            | WhisperEngineState::Operational => (true, None),
+            WhisperEngineState::Installed => (
+                false,
+                Some(format!(
+                    "Modelo Whisper '{target}' instalado mas ainda não validado."
+                )),
+            ),
+            WhisperEngineState::Unavailable => (
                 false,
                 Some(format!(
                     "Modelo Whisper '{target}' não instalado em {}. Instale-o em /voice-models.",
                     path.display()
                 )),
-            )
+            ),
+            WhisperEngineState::Failed(msg) => (false, Some(msg.clone())),
         };
 
-        let suffix = if resident { " · carregado" } else { "" };
         VoiceProvider {
             id: "whisper".to_owned(),
-            name: format!("Whisper Offline ({target}{suffix})"),
+            name: format!(
+                "Whisper Offline ({target} · {})",
+                effective_state.as_label()
+            ),
             kind: "stt".to_owned(),
             available,
             latency_ms: None,
             error,
         }
+    }
+
+    /// Validates and loads `model_id` into persistent memory (handling model switching cleanly).
+    pub fn preload_model(&self, model_id: &str) -> AppResult<()> {
+        let _infer_guard = self
+            .inference_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let model_path = self.resolve_model_path(model_id);
+        let mut loaded_guard = self
+            .loaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ensure_model_loaded(&mut loaded_guard, model_id, &model_path)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn ensure_model_loaded(
+        &self,
+        loaded_guard: &mut Option<LoadedWhisper>,
+        model_id: &str,
+        model_path: &Path,
+    ) -> AppResult<()> {
+        let needs_load = loaded_guard
+            .as_ref()
+            .is_none_or(|m| m.model_path != model_path);
+        if !needs_load {
+            return Ok(());
+        }
+
+        tracing::info!(
+            target: "soundbot::voice::whisper",
+            model = %model_id,
+            path = %model_path.display(),
+            "starting Whisper GGML model validation"
+        );
+        if !model_path.is_file() {
+            let msg = format!(
+                "Modelo Whisper '{model_id}' não encontrado em {}",
+                model_path.display()
+            );
+            self.set_engine_state(WhisperEngineState::Unavailable);
+            tracing::warn!(
+                target: "soundbot::voice::whisper",
+                model = %model_id,
+                path = %model_path.display(),
+                "Whisper model file missing"
+            );
+            return Err(AppError::service_unavailable(msg));
+        }
+
+        self.set_engine_state(WhisperEngineState::Installed);
+        let file_size_bytes = std::fs::metadata(model_path).map_or(0, |m| m.len());
+        if !is_valid_ggml_file(model_path) {
+            let msg = format!(
+                "Arquivo de modelo Whisper '{}' inválido ou corrompido ({} bytes)",
+                model_path.display(),
+                file_size_bytes
+            );
+            self.set_engine_state(WhisperEngineState::Failed(msg.clone()));
+            tracing::error!(
+                target: "soundbot::voice::whisper",
+                model = %model_id,
+                path = %model_path.display(),
+                file_size_bytes,
+                "Whisper GGML header/size validation failed"
+            );
+            return Err(AppError::service_unavailable(msg));
+        }
+        self.set_engine_state(WhisperEngineState::Validated);
+        tracing::info!(
+            target: "soundbot::voice::whisper",
+            model = %model_id,
+            path = %model_path.display(),
+            file_size_bytes,
+            "Whisper GGML model validated successfully"
+        );
+
+        if let Some(prev) = loaded_guard.take() {
+            tracing::info!(
+                target: "soundbot::voice::whisper",
+                previous_model = %prev.model_id,
+                next_model = %model_id,
+                "switching resident Whisper model; releasing previous context"
+            );
+        }
+
+        let load_started = Instant::now();
+        tracing::info!(
+            target: "soundbot::voice::whisper",
+            model = %model_id,
+            path = %model_path.display(),
+            file_size_bytes,
+            arch = std::env::consts::ARCH,
+            "initializing native WhisperContext (flushing logs before FFI call)"
+        );
+        flush_stdio();
+
+        let mut ctx_params = WhisperContextParameters::default();
+        ctx_params.use_gpu(false);
+        let path_str = model_path.to_str().ok_or_else(|| {
+            AppError::bad_request("Caminho do modelo Whisper contém UTF-8 inválido")
+        })?;
+        let ctx = WhisperContext::new_with_params(path_str, ctx_params).map_err(|err| {
+            let msg = format!("Falha ao carregar modelo Whisper '{model_id}': {err}");
+            self.set_engine_state(WhisperEngineState::Failed(msg.clone()));
+            tracing::error!(
+                target: "soundbot::voice::whisper",
+                model = %model_id,
+                path = %model_path.display(),
+                elapsed_ms = u64::try_from(load_started.elapsed().as_millis()).unwrap_or(0),
+                error = %err,
+                "native WhisperContext initialization failed"
+            );
+            AppError::service_unavailable(msg)
+        })?;
+
+        let load_ms = u64::try_from(load_started.elapsed().as_millis()).unwrap_or(0);
+        *loaded_guard = Some(LoadedWhisper {
+            model_id: model_id.to_owned(),
+            model_path: model_path.to_path_buf(),
+            ctx,
+        });
+        self.set_engine_state(WhisperEngineState::Loaded);
+        tracing::info!(
+            target: "soundbot::voice::whisper",
+            model = %model_id,
+            file_size_bytes,
+            load_ms,
+            "Whisper GGML model loaded into persistent memory"
+        );
+        Ok(())
     }
 
     /// Transcribes a 16 kHz mono signed 16-bit PCM utterance offline using `whisper-rs`.
@@ -173,62 +391,66 @@ impl WhisperRecognizer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let started = Instant::now();
         let model_path = self.resolve_model_path(&opts.model_id);
-        if !model_path.is_file() {
-            return Err(AppError::service_unavailable(format!(
-                "Modelo Whisper '{}' não encontrado em {}",
-                opts.model_id,
-                model_path.display()
-            )));
-        }
-        if !is_valid_ggml_file(&model_path) {
-            return Err(AppError::service_unavailable(format!(
-                "Arquivo de modelo Whisper '{}' inválido ou corrompido",
-                model_path.display()
-            )));
-        }
-
-        // Convert s16le 16 kHz mono PCM to normalized f32 [-1.0, 1.0].
         let samples_f32 = pcm_i16_to_f32(pcm_16k_mono);
+        let audio_duration_ms = (pcm_16k_mono.len() * 1000) / 16_000;
 
         let mut loaded_guard = self
             .loaded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let needs_load = loaded_guard
-            .as_ref()
-            .is_none_or(|m| m.model_path != model_path);
-        if needs_load {
-            tracing::info!(
-                model = %opts.model_id,
-                path = %model_path.display(),
-                "loading offline Whisper GGML model into persistent memory"
-            );
-            let mut ctx_params = WhisperContextParameters::default();
-            ctx_params.use_gpu(false);
-            let path_str = model_path.to_str().ok_or_else(|| {
-                AppError::bad_request("Caminho do modelo Whisper contém UTF-8 inválido")
-            })?;
-            let ctx = WhisperContext::new_with_params(path_str, ctx_params).map_err(|err| {
-                AppError::service_unavailable(format!(
-                    "Falha ao carregar modelo Whisper '{}': {err}",
-                    opts.model_id
-                ))
-            })?;
-            *loaded_guard = Some(LoadedWhisper {
-                model_id: opts.model_id.clone(),
-                model_path,
-                ctx,
-            });
-        }
+        self.ensure_model_loaded(&mut loaded_guard, &opts.model_id, &model_path)?;
 
         let loaded = loaded_guard
             .as_ref()
             .ok_or_else(|| AppError::internal("WhisperContext ausente após carregamento"))?;
-        let raw_text = run_whisper_full(&loaded.ctx, &samples_f32, opts)?;
+
+        let threads = opts.threads.clamp(1, 8);
+        tracing::info!(
+            target: "soundbot::voice::whisper",
+            model = %opts.model_id,
+            language = %opts.language,
+            threads,
+            audio_duration_ms,
+            sample_rate = 16_000,
+            timeout_ms = opts.timeout_ms,
+            "starting Whisper native inference"
+        );
+        flush_stdio();
+
+        let infer_started = Instant::now();
+        let raw_text = match run_whisper_full(&loaded.ctx, &samples_f32, opts) {
+            Ok(text) => {
+                self.set_engine_state(WhisperEngineState::Operational);
+                text
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "soundbot::voice::whisper",
+                    model = %opts.model_id,
+                    threads,
+                    audio_duration_ms,
+                    infer_ms = u64::try_from(infer_started.elapsed().as_millis()).unwrap_or(0),
+                    error = %err,
+                    "Whisper native inference failed or timed out"
+                );
+                return Err(err);
+            }
+        };
 
         let cleaned = sanitize_whisper_transcript(&raw_text);
+        let infer_ms = u64::try_from(infer_started.elapsed().as_millis()).unwrap_or(0);
         let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
         let confidence = if cleaned.is_empty() { 0.0 } else { 0.90 };
+        tracing::info!(
+            target: "soundbot::voice::whisper",
+            model = %opts.model_id,
+            threads,
+            audio_duration_ms,
+            infer_ms,
+            total_latency_ms = latency_ms,
+            has_text = !cleaned.is_empty(),
+            "Whisper native inference completed"
+        );
 
         Ok(RecognitionHypothesis {
             text: cleaned,
@@ -461,5 +683,23 @@ mod tests {
         let probe = rec.probe(DEFAULT_WHISPER_MODEL);
         assert!(!probe.available);
         assert!(probe.error.is_some());
+        assert_eq!(rec.engine_state(), WhisperEngineState::Unavailable);
+
+        // Corrupt GGML file transitions engine state to Failed and probe reports unavailable.
+        let corrupt = dir.path().join("ggml-corrupt.bin");
+        std::fs::write(&corrupt, vec![0u8; 4096]).expect("write corrupt");
+        let corrupt_opts = WhisperTranscribeOptions {
+            model_id: "ggml-corrupt.bin".to_owned(),
+            ..WhisperTranscribeOptions::default()
+        };
+        assert!(rec.transcribe_pcm(&loud, &corrupt_opts).is_err());
+        assert!(matches!(rec.engine_state(), WhisperEngineState::Failed(_)));
+        let failed_probe = rec.probe("ggml-corrupt.bin");
+        assert!(!failed_probe.available);
+        assert!(failed_probe.name.contains("falha"));
+
+        // Unload resets state cleanly.
+        rec.unload();
+        assert_eq!(rec.engine_state(), WhisperEngineState::Unavailable);
     }
 }

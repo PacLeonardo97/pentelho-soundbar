@@ -436,6 +436,54 @@ impl VoiceTriggerService {
         Ok(outcomes)
     }
 
+    /// Segments incoming 16 kHz mono PCM samples for `speaker_id` using Earshot 2.x neural VAD
+    /// without touching SQLite or running STT. Safe to invoke on the fast audio ingress loop.
+    pub fn segment_pcm_samples(&self, speaker_id: u16, samples: &[i16]) -> Vec<Vec<i16>> {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let vad = rt.vad_by_speaker.entry(speaker_id).or_default();
+        vad.push_pcm(samples)
+    }
+
+    /// Flushes any buffered speech segment for `speaker_id` from VAD without running STT.
+    pub fn flush_vad_utterance(&self, speaker_id: u16) -> Option<Vec<i16>> {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rt.vad_by_speaker
+            .get_mut(&speaker_id)
+            .and_then(WebRtcVadSegmenter::flush)
+    }
+
+    /// Evaluates a completed VAD-segmented 16 kHz mono PCM utterance through Wake Word,
+    /// Vosk/Whisper STT, and `TriggerEngine`. Must run on a blocking worker thread.
+    pub fn evaluate_segmented_utterance(
+        &self,
+        client_id: u16,
+        speaker_uid: Option<String>,
+        speaker_name: Option<String>,
+        speaker_roles: Vec<String>,
+        pcm: &[i16],
+    ) -> AppResult<Vec<LiveVoiceOutcome>> {
+        let settings = self.repo.get_settings()?;
+        if !settings.enabled {
+            return Ok(Vec::new());
+        }
+        let triggers = self.repo.list_triggers()?;
+        let frame = VoicePcmFrame {
+            speaker_id: client_id,
+            speaker_uid,
+            speaker_name,
+            speaker_roles,
+            sample_rate: VOICE_SAMPLE_RATE_HZ,
+            samples: Vec::new(),
+        };
+        self.process_utterance(&settings, &triggers, &frame, pcm)
+    }
+
     /// Flushes any buffered speech segment for `client_id` when `TeamSpeak` signals
     /// end-of-speech (empty `PT_VOICE` payload) and evaluates it through Wake Word + Vosk.
     pub fn flush_speaker_utterance(

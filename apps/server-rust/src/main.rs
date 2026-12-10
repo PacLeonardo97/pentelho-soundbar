@@ -27,6 +27,9 @@ async fn main() -> anyhow::Result<()> {
         .json()
         .init();
 
+    soundbot_server::infrastructure::observability::install_global_panic_hook();
+    soundbot_server::infrastructure::observability::install_native_voice_logging();
+
     let db = Database::open(&env.storage.database_file)?;
     let refresh = std::env::args().any(|arg| arg == "--refresh-capabilities");
     let capabilities =
@@ -38,6 +41,8 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     let port = env.server_port;
     let state = AppState::with_capabilities(env, db, std::sync::Arc::new(capabilities))?;
+
+    soundbot_server::infrastructure::observability::log_startup_diagnostics(&state);
 
     // Start live TeamSpeak event dispatcher (directory updates, disconnects, chat commands).
     spawn_teamspeak_event_dispatcher(state.clone());
@@ -168,7 +173,12 @@ async fn shutdown_signal() {
     let terminate = std::future::pending::<()>();
 
     tokio::select! {
-        () = ctrl_c => {},
-        () = terminate => {},
+        () = ctrl_c => {
+            tracing::info!(target: "soundbot::lifecycle", signal = "SIGINT", "shutdown signal received");
+        }
+        () = terminate => {
+            tracing::info!(target: "soundbot::lifecycle", signal = "SIGTERM", "shutdown signal received");
+        }
     }
+    soundbot_server::infrastructure::observability::flush_stdio();
 }
