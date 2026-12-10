@@ -68,6 +68,11 @@ impl SupervisedIpcWorker {
         self.running.is_some()
     }
 
+    #[must_use]
+    pub fn worker_pid(&self) -> Option<u32> {
+        self.running.as_ref().map(|r| r.child.id())
+    }
+
     /// Gracefully terminates any running worker process (e.g. on model switch or shutdown).
     pub fn stop(&mut self) {
         if let Some(mut running) = self.running.take() {
@@ -218,7 +223,12 @@ impl SupervisedIpcWorker {
 
     fn handle_worker_failure(&mut self, reason: &str) {
         let exit_code = self.running.take().and_then(|mut r| {
-            let code = r.child.try_wait().ok().flatten().and_then(|s| s.code());
+            let mut status = r.child.try_wait().ok().flatten();
+            if status.is_none() {
+                std::thread::sleep(Duration::from_millis(15));
+                status = r.child.try_wait().ok().flatten();
+            }
+            let code = status.and_then(exit_status_to_posix_code);
             r.terminate();
             code
         });
@@ -232,5 +242,20 @@ impl SupervisedIpcWorker {
             next_backoff_ms = backoff.map(|d| u64::try_from(d.as_millis()).unwrap_or(0)),
             "persistent voice IPC worker crashed or timed out"
         );
+    }
+}
+
+fn exit_status_to_posix_code(status: std::process::ExitStatus) -> Option<i32> {
+    if let Some(code) = status.code() {
+        return Some(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal().map(|sig| 128 + sig)
+    }
+    #[cfg(not(unix))]
+    {
+        None
     }
 }

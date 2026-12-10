@@ -1,14 +1,20 @@
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::domain::voice::engine::{
     ProviderCapabilities, ProviderCategory, ProviderHealth, ProviderLifecycleState, SttProvider,
-    TranscriptionRequest, TranscriptionResult, VoiceError,
+    TranscriptionRequest, TranscriptionResult, VoiceError, WorkerHealthSnapshot,
+    WorkerSupervisorPolicy,
 };
 use crate::domain::voice::ports::{RecognitionHypothesis, VoiceProvider};
+use crate::domain::voice::worker_ipc::SupervisedIpcWorker;
 use crate::infrastructure::observability::flush_stdio;
 use crate::shared::error::{AppError, AppResult};
 
@@ -72,8 +78,67 @@ struct LoadedWhisper {
     ctx: WhisperContext,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum WhisperWorkerRequest {
+    Ping,
+    Load {
+        model_id: String,
+        model_path: String,
+    },
+    Transcribe {
+        model_id: String,
+        model_path: String,
+        language: String,
+        threads: u8,
+        timeout_ms: u64,
+        initial_prompt: Option<String>,
+        pcm_b64: String,
+    },
+    Unload,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhisperWorkerResponse {
+    ok: bool,
+    loaded_model_id: Option<String>,
+    text: Option<String>,
+    confidence: Option<f64>,
+    latency_ms: Option<i64>,
+    error: Option<String>,
+}
+
+fn detect_whisper_worker_binary() -> Option<PathBuf> {
+    if let Ok(flag) = std::env::var("WHISPER_ISOLATION")
+        && matches!(
+            flag.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "in_process"
+        )
+    {
+        return None;
+    }
+    if let Ok(bin) = std::env::var("WHISPER_WORKER_BIN")
+        && !bin.trim().is_empty()
+    {
+        return Some(PathBuf::from(bin));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && exe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("soundbot-server"))
+    {
+        return Some(exe);
+    }
+    None
+}
+
 /// Persistent, offline CPU Whisper recognizer backed by `whisper-rs` (`whisper.cpp`).
 ///
+/// - When running under `soundbot-server` (or `WHISPER_WORKER_BIN`), executes all native FFI
+///   calls inside an isolated, persistent `SupervisedIpcWorker` subprocess (`--whisper-worker`)
+///   so native crashes (`SIGILL`/`SIGSEGV`/`SIGABRT`/OOM) never take down the backend.
 /// - Keeps the active GGML model loaded in memory across transcriptions (never reloads per utterance).
 /// - Serializes inference through a dedicated mutex so CPU usage on Raspberry Pi 5 remains bounded.
 /// - Always runs in transcription mode (`translate = false`) to preserve mixed Portuguese + English
@@ -82,6 +147,9 @@ struct LoadedWhisper {
 pub struct WhisperRecognizer {
     models_dir: PathBuf,
     loaded: Arc<Mutex<Option<LoadedWhisper>>>,
+    worker_bin: Option<PathBuf>,
+    worker: Arc<Mutex<SupervisedIpcWorker>>,
+    worker_loaded_model: Arc<Mutex<Option<String>>>,
     inference_lock: Arc<Mutex<()>>,
     engine_state: Arc<Mutex<WhisperEngineState>>,
 }
@@ -98,11 +166,96 @@ impl WhisperRecognizer {
 
     #[must_use]
     pub fn new(models_dir: PathBuf) -> Self {
+        Self::with_optional_worker(models_dir, detect_whisper_worker_binary())
+    }
+
+    #[must_use]
+    pub fn with_worker_binary(models_dir: PathBuf, worker_bin: PathBuf) -> Self {
+        Self::with_optional_worker(models_dir, Some(worker_bin))
+    }
+
+    fn with_optional_worker(models_dir: PathBuf, worker_bin: Option<PathBuf>) -> Self {
+        let worker = SupervisedIpcWorker::new(
+            "whisper-stt-worker",
+            WorkerSupervisorPolicy::default(),
+            Duration::from_millis(DEFAULT_WHISPER_TIMEOUT_MS + 5_000),
+        );
         Self {
             models_dir,
             loaded: Arc::new(Mutex::new(None)),
+            worker_bin,
+            worker: Arc::new(Mutex::new(worker)),
+            worker_loaded_model: Arc::new(Mutex::new(None)),
             inference_lock: Arc::new(Mutex::new(())),
             engine_state: Arc::new(Mutex::new(WhisperEngineState::Unavailable)),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_isolated(&self) -> bool {
+        self.worker_bin.is_some()
+    }
+
+    #[must_use]
+    pub fn worker_health(&self) -> WorkerHealthSnapshot {
+        self.worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .health()
+    }
+
+    #[must_use]
+    pub fn worker_pid(&self) -> Option<u32> {
+        self.worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .worker_pid()
+    }
+
+    /// Sends a lightweight `ping` healthcheck to the isolated Whisper worker subprocess,
+    /// spawning it if not yet running.
+    pub fn ping_worker(&self) -> AppResult<()> {
+        let resp = self.send_worker_request(&WhisperWorkerRequest::Ping, Duration::from_secs(5))?;
+        if resp.ok {
+            Ok(())
+        } else {
+            Err(AppError::service_unavailable(
+                resp.error
+                    .unwrap_or_else(|| "Whisper worker ping falhou".to_owned()),
+            ))
+        }
+    }
+
+    fn send_worker_request(
+        &self,
+        req: &WhisperWorkerRequest,
+        timeout: Duration,
+    ) -> AppResult<WhisperWorkerResponse> {
+        let bin = self
+            .worker_bin
+            .as_ref()
+            .ok_or_else(|| AppError::internal("Whisper worker binary não configurado"))?;
+        let mut worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        worker.ensure_started(|| {
+            let mut cmd = Command::new(bin);
+            cmd.arg("--whisper-worker");
+            cmd
+        })?;
+        match worker.request::<_, WhisperWorkerResponse>(req, Some(timeout)) {
+            Ok(resp) => Ok(resp),
+            Err(err) => {
+                // Worker crashed or timed out; clear tracked loaded model so next call reloads cleanly.
+                let mut loaded = self
+                    .worker_loaded_model
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *loaded = None;
+                self.set_engine_state(WhisperEngineState::Failed(err.to_string()));
+                Err(err)
+            }
         }
     }
 
@@ -139,6 +292,13 @@ impl WhisperRecognizer {
     /// Returns `true` if `model_id` is currently loaded and resident in memory.
     #[must_use]
     pub fn is_model_loaded(&self, model_id: &str) -> bool {
+        if self.worker_bin.is_some() {
+            let guard = self
+                .worker_loaded_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return guard.as_deref() == Some(model_id);
+        }
         let guard = self
             .loaded
             .lock()
@@ -149,6 +309,13 @@ impl WhisperRecognizer {
     /// Returns the ID of the currently resident model, if any.
     #[must_use]
     pub fn loaded_model_id(&self) -> Option<String> {
+        if self.worker_bin.is_some() {
+            return self
+                .worker_loaded_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+        }
         let guard = self
             .loaded
             .lock()
@@ -158,6 +325,24 @@ impl WhisperRecognizer {
 
     /// Unloads the resident model from memory (e.g., when switching providers).
     pub fn unload(&self) {
+        if self.worker_bin.is_some() {
+            let is_running = self
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_running();
+            if is_running {
+                let _ =
+                    self.send_worker_request(&WhisperWorkerRequest::Unload, Duration::from_secs(5));
+            }
+            let mut loaded = self
+                .worker_loaded_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *loaded = None;
+            self.set_engine_state(WhisperEngineState::Unavailable);
+            return;
+        }
         let mut guard = self
             .loaded
             .lock()
@@ -241,6 +426,30 @@ impl WhisperRecognizer {
         }
     }
 
+    fn validate_model_file(&self, model_id: &str, model_path: &Path) -> AppResult<u64> {
+        if !model_path.is_file() {
+            let msg = format!(
+                "Modelo Whisper '{model_id}' não encontrado em {}",
+                model_path.display()
+            );
+            self.set_engine_state(WhisperEngineState::Unavailable);
+            return Err(AppError::service_unavailable(msg));
+        }
+        self.set_engine_state(WhisperEngineState::Installed);
+        let file_size_bytes = std::fs::metadata(model_path).map_or(0, |m| m.len());
+        if !is_valid_ggml_file(model_path) {
+            let msg = format!(
+                "Arquivo de modelo Whisper '{}' inválido ou corrompido ({} bytes)",
+                model_path.display(),
+                file_size_bytes
+            );
+            self.set_engine_state(WhisperEngineState::Failed(msg.clone()));
+            return Err(AppError::service_unavailable(msg));
+        }
+        self.set_engine_state(WhisperEngineState::Validated);
+        Ok(file_size_bytes)
+    }
+
     /// Validates and loads `model_id` into persistent memory (handling model switching cleanly).
     pub fn preload_model(&self, model_id: &str) -> AppResult<()> {
         let _infer_guard = self
@@ -248,6 +457,30 @@ impl WhisperRecognizer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let model_path = self.resolve_model_path(model_id);
+        if self.worker_bin.is_some() {
+            self.validate_model_file(model_id, &model_path)?;
+            let resp = self.send_worker_request(
+                &WhisperWorkerRequest::Load {
+                    model_id: model_id.to_owned(),
+                    model_path: model_path.to_string_lossy().into_owned(),
+                },
+                Duration::from_secs(60),
+            )?;
+            if !resp.ok {
+                let msg = resp
+                    .error
+                    .unwrap_or_else(|| format!("Falha ao carregar modelo Whisper '{model_id}'"));
+                self.set_engine_state(WhisperEngineState::Failed(msg.clone()));
+                return Err(AppError::service_unavailable(msg));
+            }
+            let mut loaded = self
+                .worker_loaded_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *loaded = Some(model_id.to_owned());
+            self.set_engine_state(WhisperEngineState::Loaded);
+            return Ok(());
+        }
         let mut loaded_guard = self
             .loaded
             .lock()
@@ -376,6 +609,7 @@ impl WhisperRecognizer {
     /// Transcribes a 16 kHz mono signed 16-bit PCM utterance offline using `whisper-rs`.
     /// Must be invoked on a blocking worker thread (`tokio::task::spawn_blocking`), never
     /// directly on the async runtime or audio loop.
+    #[allow(clippy::too_many_lines)]
     pub fn transcribe_pcm(
         &self,
         pcm_16k_mono: &[i16],
@@ -395,6 +629,53 @@ impl WhisperRecognizer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let started = Instant::now();
         let model_path = self.resolve_model_path(&opts.model_id);
+
+        if self.worker_bin.is_some() {
+            self.validate_model_file(&opts.model_id, &model_path)?;
+            let mut pcm_bytes = Vec::with_capacity(pcm_16k_mono.len() * 2);
+            for sample in pcm_16k_mono {
+                pcm_bytes.extend_from_slice(&sample.to_le_bytes());
+            }
+            let pcm_b64 = base64::engine::general_purpose::STANDARD.encode(&pcm_bytes);
+            let timeout = Duration::from_millis(opts.timeout_ms.max(2_000) + 5_000);
+            let resp = self.send_worker_request(
+                &WhisperWorkerRequest::Transcribe {
+                    model_id: opts.model_id.clone(),
+                    model_path: model_path.to_string_lossy().into_owned(),
+                    language: opts.language.clone(),
+                    threads: opts.threads.clamp(1, 8),
+                    timeout_ms: opts.timeout_ms,
+                    initial_prompt: opts.initial_prompt.clone(),
+                    pcm_b64,
+                },
+                timeout,
+            )?;
+            if !resp.ok {
+                let msg = resp
+                    .error
+                    .unwrap_or_else(|| "Falha na inferência isolada do Whisper".to_owned());
+                return Err(AppError::service_unavailable(msg));
+            }
+            let mut loaded = self
+                .worker_loaded_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *loaded = Some(opts.model_id.clone());
+            self.set_engine_state(WhisperEngineState::Operational);
+            let text = resp.text.unwrap_or_default();
+            let confidence = resp
+                .confidence
+                .unwrap_or(if text.is_empty() { 0.0 } else { 0.90 });
+            let latency_ms = resp
+                .latency_ms
+                .unwrap_or_else(|| i64::try_from(started.elapsed().as_millis()).unwrap_or(0));
+            return Ok(RecognitionHypothesis {
+                text,
+                confidence,
+                latency_ms,
+            });
+        }
+
         let samples_f32 = pcm_i16_to_f32(pcm_16k_mono);
         let audio_duration_ms = (pcm_16k_mono.len() * 1000) / 16_000;
 
@@ -752,6 +1033,220 @@ pub fn sanitize_whisper_transcript(raw: &str) -> String {
 pub fn is_near_silence(pcm: &[i16]) -> bool {
     let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
     peak < 120
+}
+
+/// Entry point for the isolated persistent Whisper worker subprocess (`soundbot-server --whisper-worker`).
+///
+/// Communicates via line-delimited JSON (NDJSON) on stdin/stdout, keeping `WhisperContext` resident
+/// in worker memory across requests so native FFI failures (`SIGILL`, `SIGSEGV`, `SIGABRT`, OOM)
+/// are strictly contained to this child process and never crash the main backend.
+pub fn run_whisper_worker_stdio() -> anyhow::Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut loaded: Option<LoadedWhisper> = None;
+
+    for line_res in stdin.lock().lines() {
+        let Ok(line) = line_res else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<WhisperWorkerRequest>(trimmed) {
+            Ok(req) => handle_whisper_worker_request(&mut loaded, req),
+            Err(err) => WhisperWorkerResponse {
+                ok: false,
+                loaded_model_id: loaded.as_ref().map(|m| m.model_id.clone()),
+                text: None,
+                confidence: None,
+                latency_ms: None,
+                error: Some(format!("JSON inválido no worker Whisper: {err}")),
+            },
+        };
+        if let Ok(json) = serde_json::to_string(&resp)
+            && (writeln!(out, "{json}").is_err() || out.flush().is_err())
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn handle_whisper_worker_request(
+    loaded: &mut Option<LoadedWhisper>,
+    req: WhisperWorkerRequest,
+) -> WhisperWorkerResponse {
+    match req {
+        WhisperWorkerRequest::Ping => WhisperWorkerResponse {
+            ok: true,
+            loaded_model_id: loaded.as_ref().map(|m| m.model_id.clone()),
+            text: None,
+            confidence: None,
+            latency_ms: Some(0),
+            error: None,
+        },
+        WhisperWorkerRequest::Unload => {
+            *loaded = None;
+            WhisperWorkerResponse {
+                ok: true,
+                loaded_model_id: None,
+                text: None,
+                confidence: None,
+                latency_ms: Some(0),
+                error: None,
+            }
+        }
+        WhisperWorkerRequest::Load {
+            model_id,
+            model_path,
+        } => {
+            let started = Instant::now();
+            match ensure_worker_model_loaded(loaded, &model_id, Path::new(&model_path)) {
+                Ok(()) => WhisperWorkerResponse {
+                    ok: true,
+                    loaded_model_id: Some(model_id),
+                    text: None,
+                    confidence: None,
+                    latency_ms: Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(0)),
+                    error: None,
+                },
+                Err(err) => WhisperWorkerResponse {
+                    ok: false,
+                    loaded_model_id: loaded.as_ref().map(|m| m.model_id.clone()),
+                    text: None,
+                    confidence: None,
+                    latency_ms: Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(0)),
+                    error: Some(err.to_string()),
+                },
+            }
+        }
+        WhisperWorkerRequest::Transcribe {
+            model_id,
+            model_path,
+            language,
+            threads,
+            timeout_ms,
+            initial_prompt,
+            pcm_b64,
+        } => {
+            let started = Instant::now();
+            let raw_bytes = match base64::engine::general_purpose::STANDARD.decode(&pcm_b64) {
+                Ok(b) => b,
+                Err(err) => {
+                    return WhisperWorkerResponse {
+                        ok: false,
+                        loaded_model_id: loaded.as_ref().map(|m| m.model_id.clone()),
+                        text: None,
+                        confidence: None,
+                        latency_ms: Some(0),
+                        error: Some(format!("PCM base64 inválido: {err}")),
+                    };
+                }
+            };
+            let pcm: Vec<i16> = raw_bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c))
+                .collect();
+            if pcm.is_empty() || is_near_silence(&pcm) {
+                return WhisperWorkerResponse {
+                    ok: true,
+                    loaded_model_id: loaded.as_ref().map(|m| m.model_id.clone()),
+                    text: Some(String::new()),
+                    confidence: Some(0.0),
+                    latency_ms: Some(0),
+                    error: None,
+                };
+            }
+            if let Err(err) = ensure_worker_model_loaded(loaded, &model_id, Path::new(&model_path))
+            {
+                return WhisperWorkerResponse {
+                    ok: false,
+                    loaded_model_id: loaded.as_ref().map(|m| m.model_id.clone()),
+                    text: None,
+                    confidence: None,
+                    latency_ms: Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(0)),
+                    error: Some(err.to_string()),
+                };
+            }
+            let Some(ref active) = *loaded else {
+                return WhisperWorkerResponse {
+                    ok: false,
+                    loaded_model_id: None,
+                    text: None,
+                    confidence: None,
+                    latency_ms: Some(0),
+                    error: Some("WhisperContext ausente no worker".to_owned()),
+                };
+            };
+            let samples_f32 = pcm_i16_to_f32(&pcm);
+            let opts = WhisperTranscribeOptions {
+                model_id: model_id.clone(),
+                language,
+                threads: threads.clamp(1, 8),
+                timeout_ms,
+                initial_prompt,
+            };
+            match run_whisper_full(&active.ctx, &samples_f32, &opts) {
+                Ok(raw_text) => {
+                    let cleaned = sanitize_whisper_transcript(&raw_text);
+                    let confidence = if cleaned.is_empty() { 0.0 } else { 0.90 };
+                    WhisperWorkerResponse {
+                        ok: true,
+                        loaded_model_id: Some(model_id),
+                        text: Some(cleaned),
+                        confidence: Some(confidence),
+                        latency_ms: Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(0)),
+                        error: None,
+                    }
+                }
+                Err(err) => WhisperWorkerResponse {
+                    ok: false,
+                    loaded_model_id: Some(model_id),
+                    text: None,
+                    confidence: None,
+                    latency_ms: Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(0)),
+                    error: Some(err.to_string()),
+                },
+            }
+        }
+    }
+}
+
+fn ensure_worker_model_loaded(
+    loaded: &mut Option<LoadedWhisper>,
+    model_id: &str,
+    model_path: &Path,
+) -> AppResult<()> {
+    if loaded.as_ref().is_some_and(|m| m.model_path == model_path) {
+        return Ok(());
+    }
+    if !model_path.is_file() || !is_valid_ggml_file(model_path) {
+        return Err(AppError::service_unavailable(format!(
+            "Modelo Whisper '{model_id}' ausente ou inválido em {}",
+            model_path.display()
+        )));
+    }
+    let mut ctx_params = WhisperContextParameters::default();
+    ctx_params.use_gpu(false);
+    let path_str = model_path
+        .to_str()
+        .ok_or_else(|| AppError::bad_request("Caminho do modelo Whisper contém UTF-8 inválido"))?;
+    let ctx = WhisperContext::new_with_params(path_str, ctx_params).map_err(|err| {
+        AppError::service_unavailable(format!(
+            "Falha ao carregar modelo Whisper '{model_id}': {err}"
+        ))
+    })?;
+    *loaded = Some(LoadedWhisper {
+        model_id: model_id.to_owned(),
+        model_path: model_path.to_path_buf(),
+        ctx,
+    });
+    Ok(())
 }
 
 #[cfg(test)]

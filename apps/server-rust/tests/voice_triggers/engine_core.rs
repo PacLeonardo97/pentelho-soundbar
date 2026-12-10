@@ -762,3 +762,57 @@ fn stage4_kws_model_import_validates_extension_blocks_traversal_and_writes_atomi
     assert!(dir.path().join("models/kws/pentelho.rpw").is_file());
     assert!(!dir.path().join("models/kws/pentelho.rpw.part").exists());
 }
+
+#[test]
+fn stage11_isolated_whisper_worker_survives_sigkill_and_recovers() {
+    use soundbot_server::domain::voice::engine::WorkerLifecycleState;
+    use soundbot_server::domain::voice::whisper::{WhisperRecognizer, WhisperTranscribeOptions};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_soundbot-server"));
+    let rec = WhisperRecognizer::with_worker_binary(dir.path().to_path_buf(), server_bin);
+    assert!(rec.is_isolated());
+
+    // 1. Spawn isolated `soundbot-server --whisper-worker` and verify ping succeeds.
+    rec.ping_worker().expect("initial worker ping");
+    let pid1 = rec.worker_pid().expect("worker pid must exist");
+    // Second ping reuses the SAME persistent worker PID (resident across calls).
+    rec.ping_worker().expect("second worker ping");
+    assert_eq!(rec.worker_pid(), Some(pid1));
+
+    // 2. Simulate fatal native crash / OOM (`SIGKILL`) on the child worker process.
+    let kill_status = std::process::Command::new("kill")
+        .args(["-9", &pid1.to_string()])
+        .status()
+        .expect("kill -9 worker");
+    assert!(kill_status.success());
+    std::thread::sleep(Duration::from_millis(40));
+
+    // 3. Next request detects dead worker without crashing the main process, records SIGKILL (137).
+    let err = rec
+        .ping_worker()
+        .expect_err("ping after SIGKILL must return recoverable error");
+    assert!(
+        err.to_string().contains("Worker IPC"),
+        "unexpected error: {err}"
+    );
+    let health = rec.worker_health();
+    assert_eq!(health.state, WorkerLifecycleState::Restarting);
+    assert_eq!(health.consecutive_crashes, 1);
+    assert_eq!(
+        health.last_signal_name.as_deref(),
+        Some("SIGKILL (killed / possible OOM)")
+    );
+
+    // 4. Subsequent request automatically spawns a brand-new healthy worker PID!
+    rec.ping_worker().expect("worker must auto-recover");
+    let pid2 = rec.worker_pid().expect("new worker pid");
+    assert_ne!(pid1, pid2);
+
+    // 5. Silence guard still returns cleanly without crashing the worker.
+    let silent = vec![0i16; 16_000];
+    let hyp = rec
+        .transcribe_pcm(&silent, &WhisperTranscribeOptions::default())
+        .expect("silence ok");
+    assert_eq!(hyp.text, "");
+}
