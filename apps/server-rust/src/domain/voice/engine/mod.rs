@@ -7,8 +7,10 @@
 
 pub mod cache;
 pub mod contracts;
+pub mod model_manager;
 pub mod registry;
 pub mod session;
+pub mod supervisor;
 
 pub use cache::{BoundedTtsCache, CachedTtsEntry, TtsCacheKey};
 pub use contracts::{
@@ -17,8 +19,15 @@ pub use contracts::{
     ProviderLifecycleState, SttProvider, SynthesisRequest, SynthesisResult, TranscriptionRequest,
     TranscriptionResult, TtsProvider, VadProvider, VoiceError, VoiceErrorKind, WakeWordDetector,
 };
+pub use model_manager::{
+    ManagedModelRecord, ModelLifecycleStatus, ModelManager, ModelStorageSummary,
+};
 pub use registry::VoiceProviderRegistry;
 pub use session::{
     SessionCloseReason, SessionTransitionError, VoiceSessionOrchestrator, VoiceSessionSnapshot,
     VoiceSessionState,
+};
+pub use supervisor::{
+    WorkerHealthSnapshot, WorkerLifecycleState, WorkerSupervisor, WorkerSupervisorPolicy,
+    classify_exit_signal,
 };

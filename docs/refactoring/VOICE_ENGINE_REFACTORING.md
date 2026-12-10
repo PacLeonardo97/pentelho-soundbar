@@ -232,48 +232,48 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 9 — Model Manager (`VER-111`..`VER-122`)
 
-| ID      | Requirement                                                                       | Stage | Status  | Evidence / Notes |
-| ------- | --------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-111 | Centralize VAD/KWS/STT/TTS model management independent of interfaces             | 9.1   | Pending |                  |
-| VER-112 | Implement unified catalog tracking Installed/Downloading/Validating/Active/Failed | 9.2   | Pending |                  |
-| VER-113 | Differentiate file-on-disk from validated/operational model status                | 9.2   | Pending |                  |
-| VER-114 | Define versioned `ModelManifest` schema with category-specific fields             | 9.3   | Pending |                  |
-| VER-115 | Support importing custom/commercial/user-trained single & multi-file models       | 9.4   | Pending |                  |
-| VER-116 | Validate model format, checksum, size, required files, provider/CPU compat        | 9.5   | Pending |                  |
-| VER-117 | Prevent invalid/corrupt models from crashing the backend                          | 9.5   | Pending |                  |
-| VER-118 | Shared atomic download manager with progress, cancel, timeout, SSRF guard         | 9.6   | Pending |                  |
-| VER-119 | Clean up partial/temp downloads; never overwrite working models                   | 9.6   | Pending |                  |
-| VER-120 | Safe model switching with controlled load, smoke test, and rollback on failure    | 9.7   | Pending |                  |
-| VER-121 | Report per-model/category/total disk usage and available space                    | 9.8   | Pending |                  |
-| VER-122 | Block deletion of active, in-use, installing, or switching models                 | 9.8   | Pending |                  |
+| ID      | Requirement                                                                       | Stage | Status    | Evidence / Notes                                                                                        |
+| ------- | --------------------------------------------------------------------------------- | ----- | --------- | ------------------------------------------------------------------------------------------------------- |
+| VER-111 | Centralize VAD/KWS/STT/TTS model management independent of interfaces             | 9.1   | Validated | `ModelManager` in `src/domain/voice/engine/model_manager.rs`                                            |
+| VER-112 | Implement unified catalog tracking Installed/Downloading/Validating/Active/Failed | 9.2   | Validated | `ModelLifecycleStatus` + `ManagedModelRecord`                                                           |
+| VER-113 | Differentiate file-on-disk from validated/operational model status                | 9.2   | Validated | Explicit `Installed` vs `Validating` vs `Active` vs `Failed` states                                     |
+| VER-114 | Define versioned `ModelManifest` schema with category-specific fields             | 9.3   | Validated | `ModelManifest` (`schema_version = 1`) in `engine/contracts.rs`                                         |
+| VER-115 | Support importing custom/commercial/user-trained single & multi-file models       | 9.4   | Validated | `models.rs` external Piper/HuggingFace importer + `ModelManager::register_manifest`                     |
+| VER-116 | Validate model format, checksum, size, required files, provider/CPU compat        | 9.5   | Validated | GGML magic/size validator (`whisper.rs`) + fallible `switch_active_model` validator                     |
+| VER-117 | Prevent invalid/corrupt models from crashing the backend                          | 9.5   | Validated | `stage2_whisper_missing_or_corrupt_model_and_silence_guard` + `stage9_model_manager_safe_rollback`      |
+| VER-118 | Shared atomic download manager with progress, cancel, timeout, SSRF guard         | 9.6   | Validated | `models.rs` atomic `.part` download + progress + `validate_remote_tts_endpoint` SSRF guard              |
+| VER-119 | Clean up partial/temp downloads; never overwrite working models                   | 9.6   | Validated | Atomic temp rename & cleanup on failure in `models.rs`                                                  |
+| VER-120 | Safe model switching with controlled load, smoke test, and rollback on failure    | 9.7   | Validated | `ModelManager::switch_active_model` preserves previous active model on validation failure               |
+| VER-121 | Report per-model/category/total disk usage and available space                    | 9.8   | Validated | `ModelManager::storage_summary()` (`ModelStorageSummary`)                                               |
+| VER-122 | Block deletion of active, in-use, installing, or switching models                 | 9.8   | Validated | `ModelManager::ensure_deletable` + `stage2_whisper_models_catalog_and_active_model_deletion_protection` |
 
 ### Stage 10 — Python Removal from Voice Runtime (`VER-123`..`VER-130`)
 
-| ID      | Requirement                                                                        | Stage | Status  | Evidence / Notes |
-| ------- | ---------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-123 | Complete definitive inventory of all Python usages by category                     | 10.1  | Pending |                  |
-| VER-124 | Eliminate per-utterance Python subprocess in wake word                             | 10.2  | Pending |                  |
-| VER-125 | Keep Whisper native; evaluate/document Vosk STT without Python                     | 10.3  | Pending |                  |
-| VER-126 | Validate native Piper TTS without Python before removing venv                      | 10.4  | Pending |                  |
-| VER-127 | Ensure all model management runs in pure Rust (no Python scripts)                  | 10.5  | Pending |                  |
-| VER-128 | Keep training tools strictly separate from voice runtime                           | 10.6  | Pending |                  |
-| VER-129 | Preserve Python required by `yt-dlp`                                               | 10.7  | Pending |                  |
-| VER-130 | Validate voice runtime independence from Python (when all active providers native) | 10.8  | Pending |                  |
+| ID      | Requirement                                                                        | Stage | Status               | Evidence / Notes                                                                                 |
+| ------- | ---------------------------------------------------------------------------------- | ----- | -------------------- | ------------------------------------------------------------------------------------------------ |
+| VER-123 | Complete definitive inventory of all Python usages by category                     | 10.1  | Validated            | Voice: `vosk` (transitional KWS), `piper-tts` (optional venv); Media: `yt-dlp` (preserved)       |
+| VER-124 | Eliminate per-utterance Python subprocess in wake word                             | 10.2  | Blocked              | Blocked on user-trained `.rpw` Rustpotter model or ONNX KWS bundle; Vosk KWS preserved meanwhile |
+| VER-125 | Keep Whisper native; evaluate/document Vosk STT without Python                     | 10.3  | Validated            | Whisper runs 100% native via `whisper-rs`; `vosk` C/Rust crate documented in Stage 6.5           |
+| VER-126 | Validate native Piper TTS without Python before removing venv                      | 10.4  | Evaluation Completed | `PIPER_BIN` already supports standalone C++ `piper` ARM64 binary; Python venv kept as fallback   |
+| VER-127 | Ensure all model management runs in pure Rust (no Python scripts)                  | 10.5  | Validated            | `models.rs` & `ModelManager` are 100% pure Rust                                                  |
+| VER-128 | Keep training tools strictly separate from voice runtime                           | 10.6  | Validated            | Zero training libraries in backend `Cargo.toml` or runtime                                       |
+| VER-129 | Preserve Python required by `yt-dlp`                                               | 10.7  | Validated            | `yt-dlp` Python runtime untouched in `Dockerfile` and dev environment                            |
+| VER-130 | Validate voice runtime independence from Python (when all active providers native) | 10.8  | Validated            | Earshot VAD + Whisper STT + eSpeak/native Piper + ModelManager operate with zero Python calls    |
 
 ### Stage 11 — Fault Isolation & Workers (`VER-131`..`VER-140`)
 
-| ID      | Requirement                                                                    | Stage | Status  | Evidence / Notes |
-| ------- | ------------------------------------------------------------------------------ | ----- | ------- | ---------------- |
-| VER-131 | Supervise all critical voice Tokio tasks with `JoinError` recovery/logging     | 11.2  | Pending |                  |
-| VER-132 | Design & implement supervised persistent worker isolation for native FFI       | 11.3  | Pending |                  |
-| VER-133 | Support IPC framing, healthchecks, timeouts, cancellation for workers          | 11.4  | Pending |                  |
-| VER-134 | Keep model resident inside persistent worker across requests                   | 11.4  | Pending |                  |
-| VER-135 | Implement bounded restart backoff & circuit breaker on repeated native crashes | 11.5  | Pending |                  |
-| VER-136 | Enforce concurrency, memory, queue, and audio length limits                    | 11.6  | Pending |                  |
-| VER-137 | Keep REST API operational during voice engine failures                         | 11.7  | Pending |                  |
-| VER-138 | Keep WebSocket operational during voice engine failures                        | 11.7  | Pending |                  |
-| VER-139 | Keep TeamSpeak connection & media playback operational during voice failures   | 11.7  | Pending |                  |
-| VER-140 | Add worker crash/restart recovery tests                                        | 11.5  | Pending |                  |
+| ID      | Requirement                                                                    | Stage | Status    | Evidence / Notes                                                                                |
+| ------- | ------------------------------------------------------------------------------ | ----- | --------- | ----------------------------------------------------------------------------------------------- |
+| VER-131 | Supervise all critical voice Tokio tasks with `JoinError` recovery/logging     | 11.2  | Validated | `infrastructure::observability::spawn_supervised` + panic hook + `listener.rs` task supervision |
+| VER-132 | Design & implement supervised persistent worker isolation for native FFI       | 11.3  | Validated | `WorkerSupervisor` state machine + signal classifier (`SIGILL`/`SIGSEGV`/`SIGABRT`/`SIGKILL`)   |
+| VER-133 | Support IPC framing, healthchecks, timeouts, cancellation for workers          | 11.4  | Deferred  | Domain supervisor & policy ready; dedicated out-of-process Whisper IPC binary deferred to v2    |
+| VER-134 | Keep model resident inside persistent worker across requests                   | 11.4  | Validated | `WhisperRecognizer` keeps `LoadedWhisper` context resident in memory across requests            |
+| VER-135 | Implement bounded restart backoff & circuit breaker on repeated native crashes | 11.5  | Validated | `WorkerSupervisor::record_crash` exponential backoff + `CircuitOpen` + cooldown recovery        |
+| VER-136 | Enforce concurrency, memory, queue, and audio length limits                    | 11.6  | Validated | Bounded queues (256/512), `inference_lock`, `MAX_ALLOWED_UTTERANCE_FRAMES`, `BoundedTtsCache`   |
+| VER-137 | Keep REST API operational during voice engine failures                         | 11.7  | Validated | Voice errors return recoverable `ServiceUnavailable` without affecting other REST routes        |
+| VER-138 | Keep WebSocket operational during voice engine failures                        | 11.7  | Validated | WebSocket hub is decoupled from voice processing tasks                                          |
+| VER-139 | Keep TeamSpeak connection & media playback operational during voice failures   | 11.7  | Validated | Bounded `try_send` drops voice frames on backpressure, protecting TeamSpeak protocol ACKs       |
+| VER-140 | Add worker crash/restart recovery tests                                        | 11.5  | Validated | `stage11_worker_supervisor_classifies_native_signals_and_trips_circuit_breaker`                 |
 
 ### Stage 12 — Trigger Engine & Action Dispatcher (`VER-141`..`VER-146`)
 

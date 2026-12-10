@@ -483,3 +483,149 @@ fn stage8_commercial_tts_disabled_by_default_redacts_secrets_and_blocks_ssrf() {
     }
     assert!(validate_remote_tts_endpoint("https://api.elevenlabs.io/v1/text-to-speech").is_ok());
 }
+
+#[test]
+fn stage9_model_manager_safe_rollback_active_delete_guard_and_storage_summary() {
+    use soundbot_server::domain::voice::engine::{
+        ModelLifecycleStatus, ModelManager, ModelManifest,
+    };
+
+    let mut mgr = ModelManager::new();
+    let mk_manifest = |id: &str, bytes: u64| ModelManifest {
+        schema_version: 1,
+        id: id.to_owned(),
+        name: id.to_owned(),
+        description: "Whisper GGML".to_owned(),
+        category: ProviderCategory::Stt,
+        provider: "whisper".to_owned(),
+        architecture: "whisper-ggml".to_owned(),
+        version: "1.0".to_owned(),
+        format: "ggml".to_owned(),
+        languages: vec!["pt".to_owned(), "en".to_owned()],
+        sample_rate_hz: Some(16_000),
+        quantization: Some("q5_1".to_owned()),
+        required_files: vec![id.to_owned()],
+        optional_files: vec![],
+        sha256: None,
+        disk_bytes: bytes,
+        estimated_ram_mb: Some(256),
+        license: "MIT".to_owned(),
+        commercial_restrictions: None,
+        supported_arches: vec!["aarch64".to_owned(), "x86_64".to_owned()],
+    };
+
+    mgr.register_manifest(
+        mk_manifest("ggml-base-q5_1.bin", 60_000_000),
+        ModelLifecycleStatus::Active,
+        None,
+    );
+    mgr.register_manifest(
+        mk_manifest("ggml-corrupt.bin", 1024),
+        ModelLifecycleStatus::Installed,
+        None,
+    );
+    mgr.register_manifest(
+        mk_manifest("ggml-tiny.bin", 75_000_000),
+        ModelLifecycleStatus::Installed,
+        None,
+    );
+
+    // Active model deletion is blocked
+    assert!(
+        mgr.ensure_deletable(ProviderCategory::Stt, "ggml-base-q5_1.bin")
+            .is_err()
+    );
+    assert!(
+        mgr.ensure_deletable(ProviderCategory::Stt, "ggml-tiny.bin")
+            .is_ok()
+    );
+
+    // Switching to corrupt model fails validation and safely rolls back to ggml-base-q5_1.bin
+    let err = mgr
+        .switch_active_model(ProviderCategory::Stt, "ggml-corrupt.bin", |_| {
+            Err("GGML magic inválido".to_owned())
+        })
+        .expect_err("corrupt model must fail");
+    assert!(err.message.contains("GGML"));
+    assert_eq!(
+        mgr.active_model_id(ProviderCategory::Stt),
+        Some("ggml-base-q5_1.bin")
+    );
+
+    // Switching to valid model succeeds and demotes previous active to Installed
+    let activated = mgr
+        .switch_active_model(ProviderCategory::Stt, "ggml-tiny.bin", |_| Ok(()))
+        .expect("valid switch");
+    assert_eq!(activated.status, ModelLifecycleStatus::Active);
+    assert_eq!(
+        mgr.active_model_id(ProviderCategory::Stt),
+        Some("ggml-tiny.bin")
+    );
+
+    let summary = mgr.storage_summary();
+    assert_eq!(summary.installed_count, 2); // base + tiny (corrupt is Failed)
+    assert_eq!(summary.active_count, 1);
+    assert_eq!(summary.total_bytes, 135_000_000);
+}
+
+#[test]
+fn stage11_worker_supervisor_classifies_native_signals_and_trips_circuit_breaker() {
+    use soundbot_server::domain::voice::engine::{
+        WorkerLifecycleState, WorkerSupervisor, WorkerSupervisorPolicy, classify_exit_signal,
+    };
+
+    assert_eq!(
+        classify_exit_signal(132),
+        Some("SIGILL (illegal CPU instruction)")
+    );
+    assert_eq!(
+        classify_exit_signal(137),
+        Some("SIGKILL (killed / possible OOM)")
+    );
+    assert_eq!(
+        classify_exit_signal(139),
+        Some("SIGSEGV (segmentation fault)")
+    );
+
+    let policy = WorkerSupervisorPolicy {
+        max_restarts_in_window: 3,
+        restart_window: Duration::from_secs(60),
+        backoff_base: Duration::from_millis(500),
+        backoff_max: Duration::from_secs(4),
+        circuit_cooldown: Duration::from_secs(10),
+    };
+    let mut sup = WorkerSupervisor::new("whisper-worker", policy);
+    let t0 = Instant::now();
+    sup.mark_ready();
+    assert!(sup.can_accept_work(t0));
+
+    // 1st crash -> 500ms backoff
+    let d1 = sup.record_crash(
+        Some(132),
+        "illegal instruction",
+        t0 + Duration::from_secs(1),
+    );
+    assert_eq!(d1, Some(Duration::from_millis(500)));
+    assert_eq!(sup.snapshot().state, WorkerLifecycleState::Restarting);
+    assert_eq!(
+        sup.snapshot().last_signal_name.as_deref(),
+        Some("SIGILL (illegal CPU instruction)")
+    );
+
+    // 2nd crash -> 1000ms backoff
+    let d2 = sup.record_crash(Some(139), "segfault", t0 + Duration::from_secs(2));
+    assert_eq!(d2, Some(Duration::from_secs(1)));
+
+    // 3rd crash within window -> circuit opens
+    let d3 = sup.record_crash(Some(137), "oom kill", t0 + Duration::from_secs(3));
+    assert_eq!(d3, None);
+    assert_eq!(sup.snapshot().state, WorkerLifecycleState::CircuitOpen);
+    assert!(!sup.can_accept_work(t0 + Duration::from_secs(5)));
+
+    // After cooldown expires -> circuit closes and allows controlled recovery
+    assert!(sup.can_accept_work(t0 + Duration::from_secs(14)));
+    assert_eq!(sup.snapshot().state, WorkerLifecycleState::Starting);
+    sup.mark_ready();
+    assert_eq!(sup.snapshot().state, WorkerLifecycleState::Ready);
+    assert_eq!(sup.snapshot().consecutive_crashes, 0);
+}
