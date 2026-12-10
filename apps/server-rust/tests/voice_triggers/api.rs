@@ -389,3 +389,87 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
         "non-wake-word ignored utterances must never leak spokenText"
     );
 }
+
+#[tokio::test]
+async fn stage13_and_14_voice_engine_migration_and_endpoints_work_without_teamspeak() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. Settings include new Stage 13 modular Voice Engine columns with safe defaults
+    let (status, _, settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings["vadProvider"], "earshot");
+    assert_eq!(settings["activationPolicy"], "isolated");
+    assert_eq!(settings["ttsFallbackEnabled"], true);
+    assert_eq!(settings["maxConcurrentSessions"], 4);
+
+    // 2. Patching modular engine settings persists cleanly without breaking existing fields
+    let mut updated = settings.clone();
+    updated["activationPolicy"] = json!("single_phrase");
+    updated["ttsFallbackEnabled"] = json!(false);
+    updated["maxConcurrentSessions"] = json!(8);
+    let (status, _, saved) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(updated),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["activationPolicy"], "single_phrase");
+    assert_eq!(saved["ttsFallbackEnabled"], false);
+    assert_eq!(saved["maxConcurrentSessions"], 8);
+
+    // 3. Engine providers endpoint works independently of TeamSpeak connection
+    let (status, _, providers) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/providers",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = providers.as_array().expect("providers array");
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "earshot" && p["category"] == "vad")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "vosk_kws" && p["category"] == "kws")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "whisper" && p["category"] == "stt")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "piper" && p["category"] == "tts")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "elevenlabs" && p["state"] == "unavailable")
+    );
+
+    // 4. Engine sessions endpoint returns active sessions list
+    let (status, _, sessions) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/sessions",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(sessions.is_array());
+}

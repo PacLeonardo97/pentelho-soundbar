@@ -84,6 +84,10 @@ export const voiceSettingsSchema = z.object({
   ttsSpeed: z.number().min(0.25).max(4),
   ttsVolume: z.number().int().min(0).max(100),
   unrecognizedResponseTts: z.string().max(500),
+  vadProvider: z.string().min(1).optional(),
+  activationPolicy: z.enum(["isolated", "single_phrase"]).optional(),
+  ttsFallbackEnabled: z.boolean().optional(),
+  maxConcurrentSessions: z.number().int().min(1).max(32).optional(),
 });
 
 export const voiceSimulatorSchema = z.object({

@@ -105,6 +105,26 @@ pub struct VoiceSettings {
     pub tts_volume: u8,
     #[serde(default = "default_unrecognized_response_tts")]
     pub unrecognized_response_tts: String,
+    #[serde(default = "default_vad_provider")]
+    pub vad_provider: String,
+    #[serde(default = "default_activation_policy")]
+    pub activation_policy: String,
+    #[serde(default = "default_true")]
+    pub tts_fallback_enabled: bool,
+    #[serde(default = "default_max_concurrent_sessions")]
+    pub max_concurrent_sessions: u8,
+}
+
+fn default_vad_provider() -> String {
+    "earshot".to_owned()
+}
+
+fn default_activation_policy() -> String {
+    "isolated".to_owned()
+}
+
+const fn default_max_concurrent_sessions() -> u8 {
+    4
 }
 
 fn default_wake_word_provider() -> String {
@@ -144,6 +164,10 @@ impl Default for VoiceSettings {
             tts_speed: 1.0,
             tts_volume: 80,
             unrecognized_response_tts: default_unrecognized_response_tts(),
+            vad_provider: default_vad_provider(),
+            activation_policy: default_activation_policy(),
+            tts_fallback_enabled: true,
+            max_concurrent_sessions: default_max_concurrent_sessions(),
         }
     }
 }
@@ -290,7 +314,8 @@ impl VoiceTriggersRepository {
                     "SELECT enabled, language, recognition_mode, wake_word, \
                      wake_word_sensitivity, wake_word_timeout_seconds, stt_provider, stt_model, \
                      tts_enabled, tts_provider, tts_model, tts_voice, tts_speed, tts_volume, \
-                     unrecognized_response_tts, wake_word_provider, wake_word_model, whisper_threads \
+                     unrecognized_response_tts, wake_word_provider, wake_word_model, whisper_threads, \
+                     vad_provider, activation_policy, tts_fallback_enabled, max_concurrent_sessions \
                      FROM voice_settings WHERE id = 1",
                     [],
                     |r| {
@@ -317,6 +342,11 @@ impl VoiceTriggersRepository {
                             wake_word_model: r.get(16)?,
                             whisper_threads: u8::try_from(r.get::<_, i64>(17)?.clamp(1, 8))
                                 .unwrap_or(2),
+                            vad_provider: r.get(18)?,
+                            activation_policy: r.get(19)?,
+                            tts_fallback_enabled: r.get::<_, i64>(20)? != 0,
+                            max_concurrent_sessions: u8::try_from(r.get::<_, i64>(21)?.clamp(1, 32))
+                                .unwrap_or(4),
                         })
                     },
                 )
@@ -333,8 +363,9 @@ impl VoiceTriggersRepository {
                     id, enabled, language, recognition_mode, wake_word, wake_word_sensitivity, \
                     wake_word_timeout_seconds, stt_provider, stt_model, tts_enabled, tts_provider, \
                     tts_model, tts_voice, tts_speed, tts_volume, unrecognized_response_tts, \
-                    wake_word_provider, wake_word_model, whisper_threads, updated_at \
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19) \
+                    wake_word_provider, wake_word_model, whisper_threads, vad_provider, \
+                    activation_policy, tts_fallback_enabled, max_concurrent_sessions, updated_at \
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23) \
                  ON CONFLICT(id) DO UPDATE SET \
                     enabled = excluded.enabled, \
                     language = excluded.language, \
@@ -354,6 +385,10 @@ impl VoiceTriggersRepository {
                     wake_word_provider = excluded.wake_word_provider, \
                     wake_word_model = excluded.wake_word_model, \
                     whisper_threads = excluded.whisper_threads, \
+                    vad_provider = excluded.vad_provider, \
+                    activation_policy = excluded.activation_policy, \
+                    tts_fallback_enabled = excluded.tts_fallback_enabled, \
+                    max_concurrent_sessions = excluded.max_concurrent_sessions, \
                     updated_at = excluded.updated_at",
                 params![
                     i64::from(settings.enabled),
@@ -374,6 +409,10 @@ impl VoiceTriggersRepository {
                     settings.wake_word_provider,
                     settings.wake_word_model,
                     i64::from(settings.whisper_threads.clamp(1, 8)),
+                    settings.vad_provider,
+                    settings.activation_policy,
+                    i64::from(settings.tts_fallback_enabled),
+                    i64::from(settings.max_concurrent_sessions.clamp(1, 32)),
                     now,
                 ],
             )?;

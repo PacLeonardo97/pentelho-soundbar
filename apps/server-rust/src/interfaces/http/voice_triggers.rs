@@ -7,8 +7,11 @@ use serde::Deserialize;
 use serde_json::json;
 use utoipa::ToSchema;
 
+use base64::Engine as _;
+
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
+use crate::domain::voice::engine::{ProviderHealth, TtsProvider, VoiceSessionSnapshot};
 use crate::domain::voice::models::{
     InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
     cancel_model_download, list_voice_models_with_runtime, remove_installed_model_checked,
@@ -20,6 +23,7 @@ use crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak;
 use crate::domain::voice::templates::{
     ActionTemplateSpec, all_action_template_specs, example_context_for_action, render_safe_template,
 };
+use crate::domain::voice::tts_commercial::{CommercialTtsAdapter, CommercialTtsKind};
 use crate::infrastructure::repositories::voice_triggers::{
     VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
 };
@@ -70,6 +74,29 @@ pub struct PreviewTtsTemplateResponse {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneTtsRequest {
+    pub text: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub voice: Option<String>,
+    #[serde(default)]
+    pub speed: Option<f64>,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneTtsResponse {
+    pub provider: String,
+    pub latency_ms: i64,
+    pub audio_base64: String,
+    pub mime_type: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum UpdateVoiceTriggerBody {
     Full(Box<VoiceTriggerInput>),
@@ -84,6 +111,18 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/voice-triggers/status", get(get_voice_status))
         .route("/api/voice-triggers/providers", get(get_voice_providers))
+        .route(
+            "/api/voice-triggers/engine/providers",
+            get(get_voice_engine_providers),
+        )
+        .route(
+            "/api/voice-triggers/engine/sessions",
+            get(get_voice_engine_sessions),
+        )
+        .route(
+            "/api/voice-triggers/engine/tts/synthesize",
+            post(synthesize_standalone_tts),
+        )
         .route("/api/voice-triggers/templates", get(list_action_templates))
         .route(
             "/api/voice-triggers/tts/preview",
@@ -176,6 +215,96 @@ pub async fn get_voice_status(
 )]
 pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<VoiceProvider>> {
     Json(state.voice.providers())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/providers",
+    responses((status = 200, body = Vec<ProviderHealth>))
+)]
+pub async fn get_voice_engine_providers(
+    State(state): State<AppState>,
+) -> Json<Vec<ProviderHealth>> {
+    let mut list = state.voice.refresh_provider_health();
+    for kind in [
+        CommercialTtsKind::ElevenLabs,
+        CommercialTtsKind::AzureSpeech,
+        CommercialTtsKind::AmazonPolly,
+        CommercialTtsKind::CustomRemote,
+    ] {
+        list.push(CommercialTtsAdapter::disabled(kind).health());
+    }
+    Json(list)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/sessions",
+    responses((status = 200, body = Vec<VoiceSessionSnapshot>))
+)]
+pub async fn get_voice_engine_sessions(
+    State(state): State<AppState>,
+) -> Json<Vec<VoiceSessionSnapshot>> {
+    Json(state.voice.active_sessions())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/tts/synthesize",
+    request_body = StandaloneTtsRequest,
+    responses(
+        (status = 200, body = StandaloneTtsResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn synthesize_standalone_tts(
+    State(state): State<AppState>,
+    Json(body): Json<StandaloneTtsRequest>,
+) -> AppResult<Json<StandaloneTtsResponse>> {
+    let text = body.text.trim();
+    if text.is_empty() || text.len() > 500 {
+        return Err(AppError::bad_request(
+            "Texto TTS deve ter entre 1 e 500 caracteres",
+        ));
+    }
+    let mut settings = state.voice.repo().get_settings()?;
+    settings.tts_enabled = true;
+    if let Some(p) = body.provider.filter(|s| !s.trim().is_empty()) {
+        settings.tts_provider = p;
+    }
+    if let Some(m) = body.model.filter(|s| !s.trim().is_empty()) {
+        settings.tts_model = m;
+    }
+    if let Some(v) = body.voice.filter(|s| !s.trim().is_empty()) {
+        settings.tts_voice = v;
+    }
+    if let Some(s) = body.speed {
+        settings.tts_speed = s.clamp(0.25, 4.0);
+    }
+
+    let provider_used = settings.tts_provider.clone();
+    let req = crate::domain::voice::ports::TtsSynthesisRequest {
+        text: text.to_owned(),
+        provider: settings.tts_provider,
+        model: settings.tts_model,
+        voice: settings.tts_voice,
+        speed: settings.tts_speed,
+        volume: settings.tts_volume,
+    };
+    let voice_svc = state.voice.clone();
+    let res = tokio::task::spawn_blocking(move || voice_svc.synthesize_tts(&req))
+        .await
+        .map_err(|err| AppError::internal(format!("Falha no worker TTS: {err}")))??;
+
+    let bytes = std::fs::read(&res.wav_path)
+        .map_err(|err| AppError::internal(format!("Falha ao ler WAV sintetizado: {err}")))?;
+    let audio_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(Json(StandaloneTtsResponse {
+        provider: provider_used,
+        latency_ms: res.latency_ms,
+        audio_base64,
+        mime_type: "audio/wav".to_owned(),
+    }))
 }
 
 #[utoipa::path(

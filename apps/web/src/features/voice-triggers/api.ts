@@ -3,6 +3,9 @@ import type {
   ActionTemplateSpec,
   InstallExternalVoiceModelInput,
   PreviewTtsTemplateResponse,
+  StandaloneTtsResponse,
+  VoiceEngineProviderHealth,
+  VoiceEngineSessionSnapshot,
   VoiceHistoryPage,
   VoiceModelDownloadProgress,
   VoiceModelInfo,
@@ -23,6 +26,21 @@ export const voiceTriggerApi = {
     api<VoiceRecognitionStatus>("/voice-triggers/status", "GET", undefined, { signal }),
   providers: (signal?: AbortSignal) =>
     api<VoiceProvider[]>("/voice-triggers/providers", "GET", undefined, { signal }),
+  engineProviders: (signal?: AbortSignal) =>
+    api<VoiceEngineProviderHealth[]>("/voice-triggers/engine/providers", "GET", undefined, {
+      signal,
+    }),
+  engineSessions: (signal?: AbortSignal) =>
+    api<VoiceEngineSessionSnapshot[]>("/voice-triggers/engine/sessions", "GET", undefined, {
+      signal,
+    }),
+  synthesizeStandaloneTts: (payload: {
+    text: string;
+    provider?: string;
+    model?: string;
+    voice?: string;
+    speed?: number;
+  }) => api<StandaloneTtsResponse>("/voice-triggers/engine/tts/synthesize", "POST", payload),
   templates: (signal?: AbortSignal) =>
     api<ActionTemplateSpec[]>("/voice-triggers/templates", "GET", undefined, { signal }),
   previewTts: (payload: { action: string; template: string; speak: boolean }) =>

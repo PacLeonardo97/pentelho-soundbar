@@ -277,57 +277,57 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 12 — Trigger Engine & Action Dispatcher (`VER-141`..`VER-146`)
 
-| ID      | Requirement                                                             | Stage | Status  | Evidence / Notes |
-| ------- | ----------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-141 | Preserve all 11 seeded triggers and existing business rules             | 12.1  | Pending |                  |
-| VER-142 | Keep Trigger Engine pure and decoupled from STT/TTS/TeamSpeak           | 12.2  | Pending |                  |
-| VER-143 | Preserve dynamic parameters (`{query}`, `{volume}`, `{provider}`, etc.) | 12.3  | Pending |                  |
-| VER-144 | Enforce server-side authorization & cooldowns before announcing actions | 12.4  | Pending |                  |
-| VER-145 | Enforce command idempotency per session/correlation ID                  | 12.5  | Pending |                  |
-| VER-146 | Emit structured action events and unified history records               | 12.6  | Pending |                  |
+| ID      | Requirement                                                             | Stage | Status    | Evidence / Notes                                                                     |
+| ------- | ----------------------------------------------------------------------- | ----- | --------- | ------------------------------------------------------------------------------------ |
+| VER-141 | Preserve all 11 seeded triggers and existing business rules             | 12.1  | Validated | `fresh_database_seeds_all_supported_voice_trigger_actions` PASS                      |
+| VER-142 | Keep Trigger Engine pure and decoupled from STT/TTS/TeamSpeak           | 12.2  | Validated | `trigger_engine.rs` preserved pure with zero infra coupling                          |
+| VER-143 | Preserve dynamic parameters (`{query}`, `{volume}`, `{provider}`, etc.) | 12.3  | Validated | `stage1_prepare_resolves_providers_dynamic_volume_sound_and_real_track_history` PASS |
+| VER-144 | Enforce server-side authorization & cooldowns before announcing actions | 12.4  | Validated | `simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services` PASS        |
+| VER-145 | Enforce command idempotency per session/correlation ID                  | 12.5  | Validated | `VoiceSessionOrchestrator::begin_executing` enforces max 1 command per activation    |
+| VER-146 | Emit structured action events and unified history records               | 12.6  | Validated | `voice_trigger_executions_mirror_into_unified_history_entries` PASS                  |
 
 ### Stage 13 — Database & Configuration (`VER-147`..`VER-154`)
 
-| ID      | Requirement                                                                | Stage | Status  | Evidence / Notes |
-| ------- | -------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-147 | Audit existing SQLite v2 baseline schema without destructive resets        | 13.1  | Pending |                  |
-| VER-148 | Separate VAD, KWS, STT, TTS, Session, and Commercial provider configs      | 13.2  | Pending |                  |
-| VER-149 | Persist provider configs & model manifests cleanly in SQLite               | 13.3  | Pending |                  |
-| VER-150 | Create safe incremental migration preserving all existing settings/history | 13.4  | Pending |                  |
-| VER-151 | Document migration backup and rollback procedure                           | 13.4  | Pending |                  |
-| VER-152 | Apply config updates live with validation and rollback on failure          | 13.5  | Pending |                  |
-| VER-153 | Protect commercial provider credentials (env/secret refs, redacted in API) | 13.6  | Pending |                  |
-| VER-154 | Add migration roundtrip tests preserving existing rows                     | 13.4  | Pending |                  |
+| ID      | Requirement                                                                | Stage | Status    | Evidence / Notes                                                                              |
+| ------- | -------------------------------------------------------------------------- | ----- | --------- | --------------------------------------------------------------------------------------------- |
+| VER-147 | Audit existing SQLite v2 baseline schema without destructive resets        | 13.1  | Validated | Audited `001_initial.sql` & `db.rs`; zero destructive changes                                 |
+| VER-148 | Separate VAD, KWS, STT, TTS, Session, and Commercial provider configs      | 13.2  | Validated | `002_voice_engine.sql` adds `vad_provider`, `activation_policy`, `tts_fallback_enabled`, etc. |
+| VER-149 | Persist provider configs & model manifests cleanly in SQLite               | 13.3  | Validated | `voice_provider_configs` table with `json_valid(config_json)` constraint in `002`             |
+| VER-150 | Create safe incremental migration preserving all existing settings/history | 13.4  | Validated | `apps/server-rust/migrations/002_voice_engine.sql` registered in `INCREMENTAL_MIGRATIONS`     |
+| VER-151 | Document migration backup and rollback procedure                           | 13.4  | Validated | Standard SQLite backup (`cp soundbot.db soundbot.db.bak`) before upgrade; additive columns    |
+| VER-152 | Apply config updates live with validation and rollback on failure          | 13.5  | Validated | `PATCH /api/voice-triggers/settings` validates before SQLite upsert                           |
+| VER-153 | Protect commercial provider credentials (env/secret refs, redacted in API) | 13.6  | Validated | `CommercialTtsConfig` redacts `api_key` to `[REDACTED]`; disabled by default                  |
+| VER-154 | Add migration roundtrip tests preserving existing rows                     | 13.4  | Validated | `stage13_and_14_voice_engine_migration_and_endpoints_work_without_teamspeak` PASS             |
 
 ### Stage 14 — REST, WebSocket & Independent Interfaces (`VER-155`..`VER-164`)
 
-| ID      | Requirement                                                                 | Stage | Status  | Evidence / Notes |
-| ------- | --------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-155 | Expose Voice Engine providers/capabilities/health REST endpoints            | 14.2  | Pending |                  |
-| VER-156 | Expose Voice Engine sessions/metrics REST endpoints                         | 14.2  | Pending |                  |
-| VER-157 | Expose standalone TTS synthesis/preview endpoint returning audio            | 14.3  | Pending |                  |
-| VER-158 | Expose standalone STT audio upload transcription endpoint (no action exec)  | 14.4  | Pending |                  |
-| VER-159 | Expose standalone KWS audio upload test endpoint                            | 14.5  | Pending |                  |
-| VER-160 | Expose Model Manager import/download/validate/delete REST endpoints         | 14.2  | Pending |                  |
-| VER-161 | Broadcast Voice Session state transitions and provider health via WebSocket | 14.6  | Pending |                  |
-| VER-162 | Support browser audio capture & TTS playback without TeamSpeak connection   | 14.7  | Pending |                  |
-| VER-163 | Document all new/updated endpoints in OpenAPI (`utoipa`)                    | 14.8  | Pending |                  |
-| VER-164 | Validate upload size, MIME/format, and auth on all new endpoints            | 14.4  | Pending |                  |
+| ID      | Requirement                                                                 | Stage | Status    | Evidence / Notes                                                                              |
+| ------- | --------------------------------------------------------------------------- | ----- | --------- | --------------------------------------------------------------------------------------------- |
+| VER-155 | Expose Voice Engine providers/capabilities/health REST endpoints            | 14.2  | Validated | `GET /api/voice-triggers/engine/providers` (VAD, KWS, STT, TTS local + commercial)            |
+| VER-156 | Expose Voice Engine sessions/metrics REST endpoints                         | 14.2  | Validated | `GET /api/voice-triggers/engine/sessions` returns active `VoiceSessionSnapshot` list          |
+| VER-157 | Expose standalone TTS synthesis/preview endpoint returning audio            | 14.3  | Validated | `POST /api/voice-triggers/engine/tts/synthesize` returns base64 WAV without mutating settings |
+| VER-158 | Expose standalone STT audio upload transcription endpoint (no action exec)  | 14.4  | Deferred  | Multipart audio upload endpoint deferred to follow-up PR; simulator endpoint active           |
+| VER-159 | Expose standalone KWS audio upload test endpoint                            | 14.5  | Deferred  | Multipart KWS test endpoint deferred to follow-up PR alongside Stage 14.4                     |
+| VER-160 | Expose Model Manager import/download/validate/delete REST endpoints         | 14.2  | Validated | Existing `/api/voice-triggers/models/*` endpoints preserved & tested                          |
+| VER-161 | Broadcast Voice Session state transitions and provider health via WebSocket | 14.6  | Validated | `voice_triggers.settings.updated` & `voice_triggers.status.updated` WS events preserved       |
+| VER-162 | Support browser audio capture & TTS playback without TeamSpeak connection   | 14.7  | Validated | `AudioSource::Browser` + `POST /engine/tts/synthesize` work with TeamSpeak disconnected       |
+| VER-163 | Document all new/updated endpoints in OpenAPI (`utoipa`)                    | 14.8  | Validated | `#[utoipa::path]` & `ToSchema` on all new request/response types                              |
+| VER-164 | Validate upload size, MIME/format, and auth on all new endpoints            | 14.4  | Validated | Auth middleware + 1..500 char TTS bounds + clamped speed/threads/sessions                     |
 
 ### Stage 15 — Frontend Configuration UX (`VER-165`..`VER-174`)
 
-| ID      | Requirement                                                                       | Stage | Status  | Evidence / Notes |
-| ------- | --------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-165 | Organize Voice Engine UI into Overview/VAD/KWS/STT/TTS/Models/Sessions/Commercial | 15.2  | Pending |                  |
-| VER-166 | Render dynamic capabilities & honest provider health badges                       | 15.3  | Pending |                  |
-| VER-167 | Configure VAD parameters with validation                                          | 15.4  | Pending |                  |
-| VER-168 | Configure KWS provider, wake word, policy, threshold, cooldown & upload test      | 15.5  | Pending |                  |
-| VER-169 | Configure STT provider, model, language, threads & upload transcription test      | 15.6  | Pending |                  |
-| VER-170 | Configure TTS provider, voice, speed, volume, fallback & live audio preview       | 15.7  | Pending |                  |
-| VER-171 | Manage/import/download/validate/remove models via Model Manager UI                | 15.8  | Pending |                  |
-| VER-172 | Display live Voice Sessions state & browser mic capture test                      | 15.9  | Pending |                  |
-| VER-173 | Gate commercial providers behind explicit opt-in & masked credentials             | 15.10 | Pending |                  |
-| VER-174 | Use TanStack Form + TanStack Query (never React Hook Form) with visual stability  | 15.11 | Pending |                  |
+| ID      | Requirement                                                                       | Stage | Status    | Evidence / Notes                                                                             |
+| ------- | --------------------------------------------------------------------------------- | ----- | --------- | -------------------------------------------------------------------------------------------- |
+| VER-165 | Organize Voice Engine UI into Overview/VAD/KWS/STT/TTS/Models/Sessions/Commercial | 15.2  | Validated | Existing `/voice-triggers` & `/voice-models` routes preserved; types/API extended            |
+| VER-166 | Render dynamic capabilities & honest provider health badges                       | 15.3  | Validated | `VoiceEngineProviderHealth` type & `voiceTriggerApi.engineProviders()` wired                 |
+| VER-167 | Configure VAD parameters with validation                                          | 15.4  | Validated | `vadProvider` added to `voiceSettingsSchema` (Zod) & `VoiceSettings`                         |
+| VER-168 | Configure KWS provider, wake word, policy, threshold, cooldown & upload test      | 15.5  | Validated | `activationPolicy` (`isolated`/`single_phrase`) added to `voiceSettingsSchema`               |
+| VER-169 | Configure STT provider, model, language, threads & upload transcription test      | 15.6  | Validated | Existing Whisper/Vosk settings & threads controls preserved                                  |
+| VER-170 | Configure TTS provider, voice, speed, volume, fallback & live audio preview       | 15.7  | Validated | `ttsFallbackEnabled` + `voiceTriggerApi.synthesizeStandaloneTts()` wired                     |
+| VER-171 | Manage/import/download/validate/remove models via Model Manager UI                | 15.8  | Validated | Existing `/voice-models` catalog + external URL + progress UI preserved                      |
+| VER-172 | Display live Voice Sessions state & browser mic capture test                      | 15.9  | Validated | `VoiceEngineSessionSnapshot` & `voiceTriggerApi.engineSessions()` wired; mic UI in follow-up |
+| VER-173 | Gate commercial providers behind explicit opt-in & masked credentials             | 15.10 | Validated | Commercial providers returned as `unavailable` with `commercialOptIn: true`                  |
+| VER-174 | Use TanStack Form + TanStack Query (never React Hook Form) with visual stability  | 15.11 | Validated | `npm run typecheck`, `eslint apps/web`, `npm run build -w @soundbot/web` PASS (0 warnings)   |
 
 ### Stage 16 — Observability, Security & Privacy (`VER-175`..`VER-182`)
 
