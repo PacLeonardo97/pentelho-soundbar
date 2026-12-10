@@ -1011,3 +1011,64 @@ async fn stage8_commercial_tts_real_http_transport_writes_wav_and_redacts_errors
 
     server_handle.abort();
 }
+
+#[test]
+fn stage10_native_voice_runtime_operates_with_zero_python_dependency() {
+    use soundbot_server::domain::voice::bootstrap::resolve_piper_bin;
+    use soundbot_server::domain::voice::engine::{
+        ActivationPolicy, AudioFrame, AudioSource, ProviderLifecycleState, VadProvider,
+        VoiceSessionOrchestrator, WakeWordDetector,
+    };
+    use soundbot_server::domain::voice::kws_native::NativeAcousticKwsDetector;
+    use soundbot_server::domain::voice::vad::EarshotVadSegmenter;
+
+    // 1. Native Piper binary resolution accepts explicit native path without requiring `.venv`.
+    let empty_venv = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        resolve_piper_bin(Some("/opt/piper/piper"), empty_venv.path()),
+        "/opt/piper/piper"
+    );
+
+    // 2. Earshot VAD + Native Acoustic KWS + VoiceSessionOrchestrator run 100% in pure Rust.
+    let mut vad = EarshotVadSegmenter::default();
+    assert_eq!(vad.health().state, ProviderLifecycleState::Operational);
+
+    let kws = NativeAcousticKwsDetector::with_templates(Vec::new());
+    #[allow(clippy::cast_possible_truncation)]
+    let ref_pcm: Vec<i16> = (0..9_600)
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 12_000.0) as i16
+        })
+        .collect();
+    assert!(kws.enroll_pcm("pentelho_native", "Pentelho", &ref_pcm));
+    assert_eq!(kws.health().state, ProviderLifecycleState::Operational);
+
+    let src = AudioSource::TestFixture {
+        label: "zero-python".to_owned(),
+    };
+    let t0 = Instant::now();
+    let mut voiced_plus_silence = ref_pcm.clone();
+    voiced_plus_silence.resize(voiced_plus_silence.len() + 12_000, 0);
+    let _ = vad.push_frame(&AudioFrame::canonical_16k(
+        src.clone(),
+        t0,
+        voiced_plus_silence,
+    ));
+
+    let det = kws
+        .detect(&ref_pcm, "Pentelho", 0.75, ActivationPolicy::Isolated)
+        .expect("native kws without python");
+    assert!(det.detected);
+
+    let mut orch = VoiceSessionOrchestrator::default();
+    orch.on_wake_detected(
+        src,
+        uuid::Uuid::new_v4(),
+        "whisper".to_owned(),
+        ActivationPolicy::Isolated,
+        true,
+        t0,
+    )
+    .expect("session starts cleanly without python");
+}

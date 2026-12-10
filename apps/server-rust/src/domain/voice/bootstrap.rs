@@ -96,15 +96,17 @@ pub fn resolve_piper_bin(explicit: Option<&str>, venv_dir: &Path) -> String {
     "piper".to_owned()
 }
 
-/// Spawns non-blocking `.venv` setup on startup in development mode (`NODE_ENV=development`).
-/// Never runs in `test` or `production`, and can be opted out via `VOICE_AUTO_SETUP=0`.
+/// Spawns optional legacy `.venv` setup on startup ONLY when explicitly requested via
+/// `VOICE_LEGACY_PYTHON_BOOTSTRAP=1` in development mode (`NODE_ENV=development`).
+/// The modern native voice stack (Earshot/Energy VAD + Native KWS + Whisper + native C++ Piper)
+/// has ZERO Python runtime dependencies (`python3` is kept exclusively for `yt-dlp`).
 pub fn spawn_dev_voice_bootstrap(node_env: &NodeEnv, base_dir: &Path) {
     if *node_env != NodeEnv::Development {
         return;
     }
-    if std::env::var("VOICE_AUTO_SETUP")
-        .is_ok_and(|v| v.trim() == "0" || v.eq_ignore_ascii_case("false"))
-    {
+    let legacy_opt_in = std::env::var("VOICE_LEGACY_PYTHON_BOOTSTRAP")
+        .is_ok_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
+    if !legacy_opt_in {
         return;
     }
 
