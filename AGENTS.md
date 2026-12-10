@@ -780,3 +780,13 @@ Existing gaps are migration debt, not authorization to add parallel implementati
   environment propagation. `make` starts both services; `npm run dev` starts the web app.
 - Keep OS media libraries and application dependencies in their existing ownership.
   Do not update dependencies as a side effect of toolchain maintenance.
+
+## Voice Engine Architecture
+
+- The Voice Engine follows a modular, trait-driven architecture under `apps/server-rust/src/domain/voice/engine/` with zero direct infrastructure imports in the pure domain layer (enforced by `stage1_domain_engine_has_zero_direct_infrastructure_dependencies`).
+- All live KWS, STT, and TTS providers must be resolved through `VoiceProviderRegistry` rather than instantiating concrete engines in handlers or listeners.
+- Active voice interactions must be driven by `VoiceSessionOrchestrator` (`Idle -> Acknowledging -> ListeningCommand -> Transcribing -> Executing -> Cooldown -> Idle`), rejecting stale audio captured before the listening window opens.
+- Risky native FFI engines (`whisper-rs` / `whisper.cpp`) run inside an isolated persistent subprocess (`soundbot-server --whisper-worker`) supervised by `SupervisedIpcWorker` with POSIX signal classification, backoff, and circuit breaking so native faults never terminate the backend.
+- The native voice runtime (Earshot/Energy VAD, pure-Rust `native_kws` MFCC+DTW, isolated Whisper, standalone C++ Piper, eSpeak NG) must remain free of Python dependencies. `python3` in Docker is preserved exclusively for `yt-dlp`.
+- Commercial/remote TTS providers are strictly opt-in, disabled by default, enforce HTTPS + SSRF validation, redact API keys in logs/responses/process args, and fall back to local offline TTS on failure.
+- Model storage accounting and safe model switching with automatic rollback are managed through `ModelManager` (`GET /api/voice-triggers/engine/models/summary`, `POST /api/voice-triggers/engine/models/switch`).

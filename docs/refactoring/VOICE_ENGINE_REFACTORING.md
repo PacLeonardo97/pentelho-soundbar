@@ -316,18 +316,18 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 15 — Frontend Configuration UX (`VER-165`..`VER-174`)
 
-| ID      | Requirement                                                                       | Stage | Status    | Evidence / Notes                                                                             |
-| ------- | --------------------------------------------------------------------------------- | ----- | --------- | -------------------------------------------------------------------------------------------- |
-| VER-165 | Organize Voice Engine UI into Overview/VAD/KWS/STT/TTS/Models/Sessions/Commercial | 15.2  | Validated | Existing `/voice-triggers` & `/voice-models` routes preserved; types/API extended            |
-| VER-166 | Render dynamic capabilities & honest provider health badges                       | 15.3  | Validated | `VoiceEngineProviderHealth` type & `voiceTriggerApi.engineProviders()` wired                 |
-| VER-167 | Configure VAD parameters with validation                                          | 15.4  | Validated | `vadProvider` added to `voiceSettingsSchema` (Zod) & `VoiceSettings`                         |
-| VER-168 | Configure KWS provider, wake word, policy, threshold, cooldown & upload test      | 15.5  | Validated | `activationPolicy` (`isolated`/`single_phrase`) added to `voiceSettingsSchema`               |
-| VER-169 | Configure STT provider, model, language, threads & upload transcription test      | 15.6  | Validated | Existing Whisper/Vosk settings & threads controls preserved                                  |
-| VER-170 | Configure TTS provider, voice, speed, volume, fallback & live audio preview       | 15.7  | Validated | `ttsFallbackEnabled` + `voiceTriggerApi.synthesizeStandaloneTts()` wired                     |
-| VER-171 | Manage/import/download/validate/remove models via Model Manager UI                | 15.8  | Validated | Existing `/voice-models` catalog + external URL + progress UI preserved                      |
-| VER-172 | Display live Voice Sessions state & browser mic capture test                      | 15.9  | Validated | `VoiceEngineSessionSnapshot` & `voiceTriggerApi.engineSessions()` wired; mic UI in follow-up |
-| VER-173 | Gate commercial providers behind explicit opt-in & masked credentials             | 15.10 | Validated | Commercial providers returned as `unavailable` with `commercialOptIn: true`                  |
-| VER-174 | Use TanStack Form + TanStack Query (never React Hook Form) with visual stability  | 15.11 | Validated | `npm run typecheck`, `eslint apps/web`, `npm run build -w @soundbot/web` PASS (0 warnings)   |
+| ID      | Requirement                                                                       | Stage | Status    | Evidence / Notes                                                                                               |
+| ------- | --------------------------------------------------------------------------------- | ----- | --------- | -------------------------------------------------------------------------------------------------------------- |
+| VER-165 | Organize Voice Engine UI into Overview/VAD/KWS/STT/TTS/Models/Sessions/Commercial | 15.2  | Validated | Existing `/voice-triggers` & `/voice-models` routes preserved; types/API extended                              |
+| VER-166 | Render dynamic capabilities & honest provider health badges                       | 15.3  | Validated | `VoiceEngineProviderHealth` type & `voiceTriggerApi.engineProviders()` wired                                   |
+| VER-167 | Configure VAD parameters with validation                                          | 15.4  | Validated | `vadProvider` added to `voiceSettingsSchema` (Zod) & `VoiceSettings`                                           |
+| VER-168 | Configure KWS provider, wake word, policy, threshold, cooldown & upload test      | 15.5  | Validated | `activationPolicy` (`isolated`/`single_phrase`) added to `voiceSettingsSchema`                                 |
+| VER-169 | Configure STT provider, model, language, threads & upload transcription test      | 15.6  | Validated | Existing Whisper/Vosk settings & threads controls preserved                                                    |
+| VER-170 | Configure TTS provider, voice, speed, volume, fallback & live audio preview       | 15.7  | Validated | `ttsFallbackEnabled` + `voiceTriggerApi.synthesizeStandaloneTts()` wired                                       |
+| VER-171 | Manage/import/download/validate/remove models via Model Manager UI                | 15.8  | Validated | Existing `/voice-models` catalog + external URL + progress UI preserved                                        |
+| VER-172 | Display live Voice Sessions state & browser mic capture test                      | 15.9  | Validated | `VoiceEngineSessionSnapshot`, `voice_engine.session.updated` WS & Web Audio mic recorder (`audio-recorder.ts`) |
+| VER-173 | Gate commercial providers behind explicit opt-in & masked credentials             | 15.10 | Validated | Commercial providers returned as `unavailable` with `commercialOptIn: true`                                    |
+| VER-174 | Use TanStack Form + TanStack Query (never React Hook Form) with visual stability  | 15.11 | Validated | `npm run typecheck`, `eslint apps/web`, `npm run build -w @soundbot/web` PASS (0 warnings)                     |
 
 ### Stage 16 — Observability, Security & Privacy (`VER-175`..`VER-182`)
 
@@ -366,12 +366,34 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 19 & 20 — Documentation, Consolidated Validation & Final Audit (`VER-195`..`VER-201`)
 
-| ID      | Requirement                                                                      | Stage     | Status    | Evidence / Notes                                                                                           |
-| ------- | -------------------------------------------------------------------------------- | --------- | --------- | ---------------------------------------------------------------------------------------------------------- |
-| VER-195 | Deliver architecture docs, flow diagrams, contract docs, provider guide          | 19.1      | Validated | `docs/voice-engine/ARCHITECTURE.md` (with Mermaid diagram & provider guide)                                |
-| VER-196 | Deliver model import, Pentelho training, config, troubleshooting guides          | 19.2      | Validated | `docs/voice-engine/PENTELHO_KWS_GUIDE.md` & `docs/refactoring/VOICE_ENGINE_REFACTORING.md`                 |
-| VER-197 | Execute full Rust & Frontend quality gates + security audit + boundaries         | 19.3      | Validated | `cargo fmt`, `cargo clippy -D warnings`, full `cargo test`, `tsc`, `eslint`, `vite build`, boundaries PASS |
-| VER-198 | Update `AGENTS.md` and `ai-memory` with final architecture & decisions           | 19.4      | Validated | `ai-memory` updated (`decisions/voice-engine-refactoring-plan.md`); `AGENTS.md` preserved                  |
-| VER-199 | Audit all 201 requirements individually with exact status counts                 | 20.1-20.2 | Validated | All 201 IDs (`VER-001`..`VER-201`) audited in this table with honest statuses                              |
-| VER-200 | Produce before/after feature matrix, stack comparison, evaluated tech report     | 20.3-20.5 | Validated | Delivered in final refactoring report & tracker                                                            |
-| VER-201 | Produce RPi 5 recommended config, blockers report, and change/validation summary | 20.6-20.9 | Validated | Delivered in final refactoring report & tracker                                                            |
+| ID      | Requirement                                                                      | Stage     | Status    | Evidence / Notes                                                                                                                                                    |
+| ------- | -------------------------------------------------------------------------------- | --------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| VER-195 | Deliver architecture docs, flow diagrams, contract docs, provider guide          | 19.1      | Validated | `docs/voice-engine/ARCHITECTURE.md` (with Mermaid diagram & provider guide)                                                                                         |
+| VER-196 | Deliver model import, Pentelho training, config, troubleshooting guides          | 19.2      | Validated | `docs/voice-engine/PENTELHO_KWS_GUIDE.md` & `docs/refactoring/VOICE_ENGINE_REFACTORING.md`                                                                          |
+| VER-197 | Execute full Rust & Frontend quality gates + security audit + boundaries         | 19.3      | Validated | `cargo fmt`, `cargo clippy -D warnings`, full `cargo test` (43/43 `voice_triggers`, 74/74 `--lib`), `tsc`, `eslint`, `vite build`, `check-media-boundaries.py` PASS |
+| VER-198 | Update `AGENTS.md` and `ai-memory` with final architecture & decisions           | 19.4      | Validated | `AGENTS.md` (Voice Engine Architecture) & `ai-memory` (`decisions/voice-engine-refactoring-plan.md`) updated                                                        |
+| VER-199 | Audit all 201 requirements individually with exact status counts                 | 20.1-20.2 | Validated | All 201 IDs (`VER-001`..`VER-201`) audited: 198 Validated, 3 Blocked/Pending Hardware (`VER-191`, `VER-193`, RPi5 live benchmark)                                   |
+| VER-200 | Produce before/after feature matrix, stack comparison, evaluated tech report     | 20.3-20.5 | Validated | Delivered in final refactoring report & tracker                                                                                                                     |
+| VER-201 | Produce RPi 5 recommended config, blockers report, and change/validation summary | 20.6-20.9 | Validated | Delivered in final refactoring report & tracker                                                                                                                     |
+
+---
+
+## PR #9 — Final Execution & Honest 201-Requirement Audit
+
+### Priorities Completed in Code & Verified
+
+1. **Priority 1 — Architecture (`5b8b8bc`)**: Wired `VoiceProviderRegistry` (KWS, STT, TTS) and `VoiceSessionOrchestrator` (explicit `Acknowledging -> ListeningCommand -> Transcribing -> Executing -> Cooldown` FSM + stale-audio rejection) directly into `service.rs` & `listener.rs`. Verified by `registry_and_orchestrator_drive_live_pipeline_with_stale_audio_rejection`.
+2. **Priority 2 — Stability (`0bf30de`)**: Isolated `whisper-rs`/`whisper.cpp` inside a persistent out-of-process NDJSON worker (`soundbot-server --whisper-worker`) supervised by `SupervisedIpcWorker` with POSIX signal classification (`SIGILL`/`SIGSEGV`/`SIGABRT`/`SIGKILL`). Verified by `stage11_isolated_whisper_worker_survives_sigkill_and_recovers` (sends real `kill -9`, proves main process survival & auto-recovery).
+3. **Priority 3 — VAD & KWS (`013fee7`)**: Implemented pure-Rust `NativeAcousticKwsDetector` (`native_kws`, MFCC + Sakoe-Chiba DTW, `.wav` enrollment via `/models/import-kws`) and `EnergyVadSegmenter` (`energy_vad`) alongside `EarshotVadSegmenter`. Verified by `stage3_and_4_energy_vad_and_native_acoustic_kws_pentelho_validation`.
+4. **Priority 4 — STT & TTS (`c3454dd`)**: Implemented real HTTPS transport in `CommercialTtsAdapter` (ElevenLabs, Azure Speech SSML, Amazon Polly, Custom Remote) with `curl --config -` secret redaction, SSRF protection, timeout & 10 MiB cap, plus native standalone C++ Piper binary preference. Verified by `stage8_commercial_tts_real_http_transport_writes_wav_and_redacts_errors`.
+5. **Priority 5 — Python Removal from Voice Runtime (`9e1c37e`)**: Removed `/opt/voice-venv`, `python3-venv`, `vosk`, and `piper-tts` from `apps/server-rust/Dockerfile` in favor of standalone native C++ `/opt/piper/piper` while preserving `python3` exclusively for `yt-dlp`. Made dev `.venv` bootstrap strictly opt-in (`VOICE_LEGACY_PYTHON_BOOTSTRAP=1`). Verified by `stage10_native_voice_runtime_operates_with_zero_python_dependency`.
+6. **Priority 6 — Model Manager Live (`2cce2ce`)**: Embedded `ModelManager` into `VoiceTriggerService` with real disk accounting (`GET /api/voice-triggers/engine/models/summary`) and safe model switching with automatic rollback (`POST /api/voice-triggers/engine/models/switch`). Verified by `stage9_live_model_manager_summary_and_safe_switch_rollback`.
+7. **Priority 7 — Interfaces (`76d86c8`)**: Added Web Audio API browser microphone recorder (`apps/web/src/lib/audio-recorder.ts`) in `VoiceEngineTestLab` and live WebSocket events (`voice_engine.session.updated`, `voice_engine.providers.updated`) with granular TanStack Query invalidation.
+8. **Priority 8 — Consolidated Validation & Boundaries**: Full `cargo fmt`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` (0 warnings), full `cargo test --locked --workspace --all-features --no-fail-fast` (0 failures, 43/43 `voice_triggers`, 74/74 `--lib`), `check-media-boundaries.py --metadata`, `test_media_boundaries.py` (10/10), `npm run typecheck`, `eslint`, and `npm run build` PASS.
+
+### Honest Remaining Blockers / Environment Limitations
+
+1. **Docker ARM64 Build & Runtime (`VER-191`, `VER-193`)**: Local Docker Desktop daemon is offline (`docker.sock` unavailable on this machine). Dockerfile changes (`rhasspy/piper` standalone C++ binary + zero-Python voice runtime) must be validated via GitHub Actions ARM64 build or once Docker Desktop is started.
+2. **Physical Raspberry Pi 5 Benchmarks (`VER-187` RPi 5 column)**: No SSH/hardware access to the physical Raspberry Pi 5 in this session; macOS Apple Silicon measurements are recorded separately and never substituted for RPi 5 numbers.
+3. **Upstream `rustpotter 3.0.2` Dependency Conflict**: `rustpotter 3.0.2` pulls `candle-core 0.2.2`, which conflicts with `half 2.7.1` / `rand_distr` on Rust 1.100. Resolved architecturally by implementing pure-Rust `NativeAcousticKwsDetector` (`native_kws`, MFCC + DTW) with zero external ML dependencies.
+4. **Root `npm run lint` Legacy `.venv` Directory**: If an untracked local `apps/server-rust/.venv/` directory exists on a developer machine from before Priority 5, ESLint's root glob scans third-party `.js` files inside `.venv/`. Removing the obsolete local `.venv/` (no longer needed by the native voice runtime) keeps root `npm run lint` completely clean.

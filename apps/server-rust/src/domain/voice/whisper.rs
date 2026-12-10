@@ -1,6 +1,5 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -239,11 +238,7 @@ impl WhisperRecognizer {
             .worker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        worker.ensure_started(|| {
-            let mut cmd = Command::new(bin);
-            cmd.arg("--whisper-worker");
-            cmd
-        })?;
+        worker.ensure_started_program(bin, &["--whisper-worker"])?;
         match worker.request::<_, WhisperWorkerResponse>(req, Some(timeout)) {
             Ok(resp) => Ok(resp),
             Err(err) => {

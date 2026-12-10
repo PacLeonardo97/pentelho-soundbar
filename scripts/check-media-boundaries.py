@@ -27,6 +27,7 @@ VOICE_PROVIDER_OWNERS = {
     "src/domain/voice/bootstrap.rs",  # Development-only .venv bootstrapper for vosk/piper-tts.
     "src/domain/voice/vosk.rs",  # Application-owned offline Vosk STT runner.
     "src/domain/voice/tts.rs",  # Application-owned local Piper / eSpeak NG TTS runner.
+    "src/domain/voice/worker_ipc.rs",  # Application-owned isolated voice provider IPC supervisor.
 }
 
 

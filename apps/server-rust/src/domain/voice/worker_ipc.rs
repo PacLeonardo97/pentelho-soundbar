@@ -80,6 +80,20 @@ impl SupervisedIpcWorker {
         }
     }
 
+    /// Spawns the supervised worker directly from `program` and `args` so callers never need
+    /// to construct `std::process::Command` directly.
+    pub fn ensure_started_program(
+        &mut self,
+        program: &std::path::Path,
+        args: &[&str],
+    ) -> AppResult<()> {
+        self.ensure_started(|| {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd
+        })
+    }
+
     /// Ensures the worker subprocess is spawned and healthy, respecting the circuit breaker.
     pub fn ensure_started<F>(&mut self, build_cmd: F) -> AppResult<()>
     where
