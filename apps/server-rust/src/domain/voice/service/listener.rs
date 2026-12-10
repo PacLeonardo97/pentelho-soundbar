@@ -227,14 +227,16 @@ impl VoiceTriggerService {
                 let roles_for_task = utterance.speaker_roles;
                 let pcm = utterance.pcm;
 
+                let captured_at = utterance.enqueued_at;
                 let process_started = Instant::now();
                 let outcomes = match tokio::task::spawn_blocking(move || {
-                    voice_svc.evaluate_segmented_utterance(
+                    voice_svc.evaluate_segmented_utterance_at(
                         client_id,
                         uid_for_task,
                         name_for_task,
                         roles_for_task,
                         &pcm,
+                        captured_at,
                     )
                 })
                 .await
@@ -304,12 +306,13 @@ impl VoiceTriggerService {
                                     );
                                 }
                                 // Drain any stale utterances queued while the bot was speaking
-                                // "Como posso ajudar?", clear VAD buffers, and start the full
-                                // wake-word timeout window.
+                                // "Como posso ajudar?", clear VAD buffers, and transition the
+                                // VoiceSessionOrchestrator from Acknowledging -> ListeningCommand.
                                 while utterance_rx.try_recv().is_ok() {}
                                 state.voice.clear_vad_buffers();
-                                state.voice.renew_wake_word_window(
+                                state.voice.on_acknowledgement_finished(
                                     client_id,
+                                    speaker_uid.as_deref(),
                                     settings.wake_word_timeout_seconds,
                                 );
                             }

@@ -95,6 +95,7 @@ async fn unrecognized_command_after_wake_word_emits_configurable_fallback_and_mo
     );
     let mut cfg = svc.repo().get_settings().expect("settings");
     cfg.enabled = true;
+    cfg.activation_policy = "single_phrase".to_owned();
     svc.repo().save_settings(&cfg).expect("save");
 
     #[allow(clippy::cast_possible_truncation)]
