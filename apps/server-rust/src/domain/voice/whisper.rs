@@ -4,6 +4,10 @@ use std::time::{Duration, Instant};
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
+use crate::domain::voice::engine::{
+    ProviderCapabilities, ProviderCategory, ProviderHealth, ProviderLifecycleState, SttProvider,
+    TranscriptionRequest, TranscriptionResult, VoiceError,
+};
 use crate::domain::voice::ports::{RecognitionHypothesis, VoiceProvider};
 use crate::infrastructure::observability::flush_stdio;
 use crate::shared::error::{AppError, AppResult};
@@ -515,14 +519,144 @@ fn run_whisper_full(
 
     let mut raw_text = String::new();
     for segment in state.as_iter() {
+        // Filter segments with high no-speech probability (silence/noise hallucinations).
+        if segment.no_speech_probability() >= 0.75 {
+            continue;
+        }
         if let Ok(seg_str) = segment.to_str() {
+            let trimmed = seg_str.trim();
+            if trimmed.is_empty() || is_repetitive_hallucination(trimmed) {
+                continue;
+            }
             if !raw_text.is_empty() {
                 raw_text.push(' ');
             }
-            raw_text.push_str(seg_str.trim());
+            raw_text.push_str(trimmed);
         }
     }
+    if is_repetitive_hallucination(&raw_text) {
+        return Ok(String::new());
+    }
     Ok(raw_text)
+}
+
+/// Detects common Whisper silence/noise repetition loops (e.g., the same 2–5 word phrase
+/// repeated 3+ consecutive times) so hallucinated loops never reach the trigger engine.
+#[must_use]
+pub fn is_repetitive_hallucination(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() < 6 {
+        return false;
+    }
+    for n in 2..=5 {
+        if words.len() < n * 3 {
+            continue;
+        }
+        for start in 0..=words.len() - n * 3 {
+            let pat = &words[start..start + n];
+            if words[start + n..start + n * 2] == *pat
+                && words[start + n * 2..start + n * 3] == *pat
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Pure-domain [`SttProvider`] adapter backed by `whisper-rs` (`WhisperRecognizer`).
+pub struct WhisperSttProvider {
+    recognizer: Arc<WhisperRecognizer>,
+    default_model_id: String,
+}
+
+impl WhisperSttProvider {
+    #[must_use]
+    pub fn new(recognizer: Arc<WhisperRecognizer>, default_model_id: impl Into<String>) -> Self {
+        Self {
+            recognizer,
+            default_model_id: default_model_id.into(),
+        }
+    }
+}
+
+impl SttProvider for WhisperSttProvider {
+    fn id(&self) -> &'static str {
+        "whisper"
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            offline: true,
+            streaming: false,
+            supports_custom_models: true,
+            commercial_opt_in: false,
+            languages: vec!["auto".to_owned(), "pt".to_owned(), "en".to_owned()],
+            sample_rates_hz: vec![16_000],
+        }
+    }
+
+    fn health(&self) -> ProviderHealth {
+        let state = match self.recognizer.engine_state() {
+            WhisperEngineState::Operational => ProviderLifecycleState::Operational,
+            WhisperEngineState::Loaded | WhisperEngineState::Validated => {
+                ProviderLifecycleState::Initialized
+            }
+            WhisperEngineState::Installed => ProviderLifecycleState::Configured,
+            WhisperEngineState::Unavailable => ProviderLifecycleState::Unavailable,
+            WhisperEngineState::Failed(_) => ProviderLifecycleState::Failed,
+        };
+        let probe = self.recognizer.probe(&self.default_model_id);
+        ProviderHealth {
+            provider_id: "whisper".to_owned(),
+            display_name: "Whisper.cpp Offline STT".to_owned(),
+            category: ProviderCategory::Stt,
+            state: if probe.available && state == ProviderLifecycleState::Unavailable {
+                ProviderLifecycleState::Configured
+            } else {
+                state
+            },
+            capabilities: self.capabilities(),
+            latency_ms: probe.latency_ms,
+            detail: Some(format!("default_model={}", self.default_model_id)),
+            last_error: probe.error,
+        }
+    }
+
+    fn transcribe(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, VoiceError> {
+        let model_id = if req.model_id.trim().is_empty() {
+            self.default_model_id.clone()
+        } else {
+            req.model_id.clone()
+        };
+        let opts = WhisperTranscribeOptions {
+            model_id,
+            language: req.language.clone(),
+            threads: req.threads,
+            timeout_ms: req.timeout_ms,
+            initial_prompt: req.initial_prompt.clone(),
+        };
+        let hyp = self
+            .recognizer
+            .transcribe_pcm(&req.audio.samples_i16, &opts)
+            .map_err(|err| VoiceError::recoverable("whisper", err.to_string()))?;
+        Ok(TranscriptionResult {
+            provider_id: "whisper".to_owned(),
+            text: hyp.text,
+            // Whisper.cpp does not emit a universal calibrated confidence score; return None
+            // rather than fabricating an artificial universal confidence across engines.
+            confidence: None,
+            language_detected: normalize_whisper_language(&req.language),
+            latency_ms: hyp.latency_ms,
+        })
+    }
 }
 
 /// Converts 16 kHz signed 16-bit PCM samples to normalized `f32` in `[-1.0, 1.0]`.

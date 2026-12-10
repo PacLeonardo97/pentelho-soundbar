@@ -751,10 +751,11 @@ impl VoiceTriggerService {
                     language: settings.language.clone(),
                     threads: settings.whisper_threads,
                     timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
-                    initial_prompt: Some(format!(
-                        "{}, tocar música, pausar, pular, volume, vídeo",
-                        settings.wake_word
-                    )),
+                    // Hardened prompt: NEVER include the wake word here so Whisper does not
+                    // hallucinate the wake word during command transcription.
+                    initial_prompt: Some(
+                        "tocar música, pausar, retomar, pular, parar, volume, vídeo".to_owned(),
+                    ),
                 },
             )?
         } else {

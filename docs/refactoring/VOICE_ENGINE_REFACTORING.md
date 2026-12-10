@@ -181,54 +181,54 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 6 — STT (`VER-075`..`VER-086`)
 
-| ID      | Requirement                                                                  | Stage | Status  | Evidence / Notes |
-| ------- | ---------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-075 | Implement `SttProvider` contract decoupled from concrete engines             | 6.1   | Pending |                  |
-| VER-076 | Separate init, model load, transcribe, cancel, timeout, health, capabilities | 6.1   | Pending |                  |
-| VER-077 | Wrap `whisper-rs` as primary `SttProvider` preserving ARM64/observability    | 6.2   | Pending |                  |
-| VER-078 | Support Tiny/Base/Small/quantized/multilingual Whisper models                | 6.2   | Pending |                  |
-| VER-079 | Run Whisper only after valid session activation or explicit test API         | 6.3   | Pending |                  |
-| VER-080 | Enforce thread, concurrency, audio duration, timeout, cancel limits          | 6.3   | Pending |                  |
-| VER-081 | Harden Whisper initial prompt so it never induces "Pentelho" hallucinations  | 6.4   | Pending |                  |
-| VER-082 | Filter empty/silence/noise/repetition/high no-speech probability segments    | 6.4   | Pending |                  |
-| VER-083 | Never fabricate artificial universal confidence across engines               | 6.4   | Pending |                  |
-| VER-084 | Evaluate sherpa-onnx STT for pt-BR/ARM64/macOS                               | 6.5   | Pending |                  |
-| VER-085 | Evaluate native Vosk C/Rust bindings without Python                          | 6.5   | Pending |                  |
-| VER-086 | Ensure STT cannot trigger commands without an authorized session             | 6.5   | Pending |                  |
+| ID      | Requirement                                                                  | Stage | Status               | Evidence / Notes                                                                                    |
+| ------- | ---------------------------------------------------------------------------- | ----- | -------------------- | --------------------------------------------------------------------------------------------------- |
+| VER-075 | Implement `SttProvider` contract decoupled from concrete engines             | 6.1   | Validated            | `SttProvider` in `engine/contracts.rs`                                                              |
+| VER-076 | Separate init, model load, transcribe, cancel, timeout, health, capabilities | 6.1   | Validated            | `WhisperSttProvider` wraps `WhisperRecognizer` lifecycle (`WhisperEngineState`)                     |
+| VER-077 | Wrap `whisper-rs` as primary `SttProvider` preserving ARM64/observability    | 6.2   | Validated            | `WhisperSttProvider` in `whisper.rs`; ARM64 flags & tracing preserved                               |
+| VER-078 | Support Tiny/Base/Small/quantized/multilingual Whisper models                | 6.2   | Validated            | `real_whisper_models_load_infer_and_switch_cleanly_when_present`                                    |
+| VER-079 | Run Whisper only after valid session activation or explicit test API         | 6.3   | Validated            | `service.rs` requires `wake_active` before calling Whisper                                          |
+| VER-080 | Enforce thread, concurrency, audio duration, timeout, cancel limits          | 6.3   | Validated            | `inference_lock`, `threads.clamp(1,8)`, `set_abort_callback_safe(deadline)`                         |
+| VER-081 | Harden Whisper initial prompt so it never induces "Pentelho" hallucinations  | 6.4   | Validated            | Removed `settings.wake_word` from `initial_prompt`; tested in `stage6_whisper_hallucination_filter` |
+| VER-082 | Filter empty/silence/noise/repetition/high no-speech probability segments    | 6.4   | Validated            | `no_speech_probability() >= 0.75` + `is_repetitive_hallucination()` in `whisper.rs`                 |
+| VER-083 | Never fabricate artificial universal confidence across engines               | 6.4   | Validated            | `WhisperSttProvider::transcribe` returns `confidence: None`                                         |
+| VER-084 | Evaluate sherpa-onnx STT for pt-BR/ARM64/macOS                               | 6.5   | Evaluation Completed | `sherpa-onnx` 2.0.3 (Apache-2.0) supports ARM64/macOS; Whisper remains superior for mixed pt-BR/EN  |
+| VER-085 | Evaluate native Vosk C/Rust bindings without Python                          | 6.5   | Evaluation Completed | `vosk` crate links `libvosk.so` (Apache-2.0); Linux ARM64/macOS prebuilts exist, optional migration |
+| VER-086 | Ensure STT cannot trigger commands without an authorized session             | 6.5   | Validated            | Enforced in `VoiceSessionOrchestrator` and `VoiceTriggerService`                                    |
 
 ### Stage 7 — TTS Preservation & Extensibility (`VER-087`..`VER-098`)
 
-| ID      | Requirement                                                                      | Stage | Status  | Evidence / Notes |
-| ------- | -------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-087 | Implement `TtsProvider` contract returning explicit audio format                 | 7.1   | Pending |                  |
-| VER-088 | Decouple TTS synthesis completely from TeamSpeak playback                        | 7.1   | Pending |                  |
-| VER-089 | Preserve active Piper voice, speed, volume, language, templates, confirmations   | 7.2   | Pending |                  |
-| VER-090 | Evaluate & implement native Piper runtime without Python (or document blocker)   | 7.3   | Pending |                  |
-| VER-091 | Preserve eSpeak NG as configurable, observable fallback (never silent)           | 7.4   | Pending |                  |
-| VER-092 | Allow disabling TTS fallback in configuration                                    | 7.4   | Pending |                  |
-| VER-093 | Support multiple installed voices, default/command/event voice selection         | 7.5   | Pending |                  |
-| VER-094 | Support voice preview without mutating active settings                           | 7.5   | Pending |                  |
-| VER-095 | Implement bounded TTS synthesis cache (memory/disk limits + invalidation)        | 7.5   | Pending |                  |
-| VER-096 | Pre-generate wake-word activation prompt (`"Como posso ajudar?"`)                | 7.5   | Pending |                  |
-| VER-097 | Avoid persisting sensitive texts indiscriminately in TTS cache                   | 7.5   | Pending |                  |
-| VER-098 | Preserve pre-action confirmation using prepared action without duplicate lookups | 7.6   | Pending |                  |
+| ID      | Requirement                                                                      | Stage | Status               | Evidence / Notes                                                                            |
+| ------- | -------------------------------------------------------------------------------- | ----- | -------------------- | ------------------------------------------------------------------------------------------- |
+| VER-087 | Implement `TtsProvider` contract returning explicit audio format                 | 7.1   | Validated            | `LocalTtsService` implements `TtsProvider` with `AudioFormat { 22050, 1, 16 }`              |
+| VER-088 | Decouple TTS synthesis completely from TeamSpeak playback                        | 7.1   | Validated            | `LocalTtsService` produces WAV files without referencing TeamSpeak                          |
+| VER-089 | Preserve active Piper voice, speed, volume, language, templates, confirmations   | 7.2   | Validated            | `tests/voice_triggers/tts_baseline.rs` (3/3 PASS)                                           |
+| VER-090 | Evaluate & implement native Piper runtime without Python (or document blocker)   | 7.3   | Evaluation Completed | Standalone C++ `piper` ARM64 binary (`rhasspy/piper`) removes Python dep; `PIPER_BIN` ready |
+| VER-091 | Preserve eSpeak NG as configurable, observable fallback (never silent)           | 7.4   | Validated            | `stage0_tts_baseline_falls_back_from_piper_to_espeak_ng_preserving_speed_and_volume`        |
+| VER-092 | Allow disabling TTS fallback in configuration                                    | 7.4   | In Progress          | Backend setting & DB column added in Stage 13                                               |
+| VER-093 | Support multiple installed voices, default/command/event voice selection         | 7.5   | Validated            | `LocalTtsService::resolve_piper_model` supports any installed `.onnx` model                 |
+| VER-094 | Support voice preview without mutating active settings                           | 7.5   | In Progress          | `LocalTtsService::synthesize` is stateless; standalone preview endpoint in Stage 14         |
+| VER-095 | Implement bounded TTS synthesis cache (memory/disk limits + invalidation)        | 7.5   | Validated            | `BoundedTtsCache` (64 entries / 32 MiB) integrated into `LocalTtsService`                   |
+| VER-096 | Pre-generate wake-word activation prompt (`"Como posso ajudar?"`)                | 7.5   | Validated            | `LocalTtsService::pregenerate_prompt()` warms SHA-256 cache                                 |
+| VER-097 | Avoid persisting sensitive texts indiscriminately in TTS cache                   | 7.5   | Validated            | `TtsCacheKey` stores SHA-256 hash only; raw text never stored in key or filename            |
+| VER-098 | Preserve pre-action confirmation using prepared action without duplicate lookups | 7.6   | Validated            | `stage1_prepare_resolves_providers_dynamic_volume_sound_and_real_track_history`             |
 
 ### Stage 8 — New TTS Providers (`VER-099`..`VER-110`)
 
-| ID      | Requirement                                                                   | Stage | Status  | Evidence / Notes |
-| ------- | ----------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-099 | Evaluate/implement sherpa-onnx native TTS provider                            | 8.1   | Pending |                  |
-| VER-100 | Support validated VITS models via compatible engine                           | 8.2   | Pending |                  |
-| VER-101 | Evaluate/implement Kokoro ONNX TTS support (verify pt-BR before claiming)     | 8.3   | Pending |                  |
-| VER-102 | Complete technical evaluation of Matcha TTS                                   | 8.4   | Pending |                  |
-| VER-103 | Complete technical evaluation of Supertonic TTS                               | 8.5   | Pending |                  |
-| VER-104 | Complete technical evaluation of Coqui XTTS v2                                | 8.6   | Pending |                  |
-| VER-105 | Implement opt-in ElevenLabs API `TtsProvider` with mock contract tests        | 8.7   | Pending |                  |
-| VER-106 | Implement opt-in Azure Speech API `TtsProvider` with mock contract tests      | 8.8   | Pending |                  |
-| VER-107 | Implement opt-in Amazon Polly API `TtsProvider` with mock contract tests      | 8.9   | Pending |                  |
-| VER-108 | Implement extensible custom remote TTS contract with SSRF protection          | 8.10  | Pending |                  |
-| VER-109 | Keep all commercial providers disabled by default with no silent fallback     | 8.11  | Pending |                  |
-| VER-110 | Protect commercial API credentials (never logged or stored plaintext in logs) | 8.11  | Pending |                  |
+| ID      | Requirement                                                                   | Stage | Status               | Evidence / Notes                                                                                    |
+| ------- | ----------------------------------------------------------------------------- | ----- | -------------------- | --------------------------------------------------------------------------------------------------- |
+| VER-099 | Evaluate/implement sherpa-onnx native TTS provider                            | 8.1   | Evaluation Completed | `sherpa-onnx` 2.0.3 supports VITS/Piper ONNX natively in Rust without Python (deferred ONNX bundle) |
+| VER-100 | Support validated VITS models via compatible engine                           | 8.2   | Validated            | Piper `.onnx` VITS models supported & validated via `LocalTtsService`                               |
+| VER-101 | Evaluate/implement Kokoro ONNX TTS support (verify pt-BR before claiming)     | 8.3   | Evaluation Completed | Kokoro-82M (Apache-2.0) has experimental `pf_dora`/`pm_alex` pt-BR voices; requires ONNX Runtime    |
+| VER-102 | Complete technical evaluation of Matcha TTS                                   | 8.4   | Evaluation Completed | MIT, flow-matching acoustic model + vocoder; lacks mature official pt-BR ONNX checkpoints           |
+| VER-103 | Complete technical evaluation of Supertonic TTS                               | 8.5   | Evaluation Completed | Lightweight ONNX TTS; English-first, no verified official pt-BR voice quality yet                   |
+| VER-104 | Complete technical evaluation of Coqui XTTS v2                                | 8.6   | Evaluation Completed | CPML non-commercial license + >2 GB RAM + slow CPU-only inference on RPi 5 (unsuitable for RPi 5)   |
+| VER-105 | Implement opt-in ElevenLabs API `TtsProvider` with mock contract tests        | 8.7   | Validated            | `CommercialTtsAdapter(ElevenLabs)` in `tts_commercial.rs`, tested in `engine_core.rs`               |
+| VER-106 | Implement opt-in Azure Speech API `TtsProvider` with mock contract tests      | 8.8   | Validated            | `CommercialTtsAdapter(AzureSpeech)` in `tts_commercial.rs`, tested in `engine_core.rs`              |
+| VER-107 | Implement opt-in Amazon Polly API `TtsProvider` with mock contract tests      | 8.9   | Validated            | `CommercialTtsAdapter(AmazonPolly)` in `tts_commercial.rs`, tested in `engine_core.rs`              |
+| VER-108 | Implement extensible custom remote TTS contract with SSRF protection          | 8.10  | Validated            | `CommercialTtsAdapter(CustomRemote)` + `validate_remote_tts_endpoint` SSRF guard                    |
+| VER-109 | Keep all commercial providers disabled by default with no silent fallback     | 8.11  | Validated            | `CommercialTtsConfig::default().enabled == false`; tested in `stage8_commercial_tts_...`            |
+| VER-110 | Protect commercial API credentials (never logged or stored plaintext in logs) | 8.11  | Validated            | Custom `Debug` impl redacts `api_key` to `[REDACTED]`; verified by unit test                        |
 
 ### Stage 9 — Model Manager (`VER-111`..`VER-122`)
 

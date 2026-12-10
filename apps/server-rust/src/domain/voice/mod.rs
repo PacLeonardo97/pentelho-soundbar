@@ -8,6 +8,7 @@ pub mod streamforge_adapter;
 pub mod templates;
 pub mod trigger_engine;
 pub mod tts;
+pub mod tts_commercial;
 pub mod vad;
 pub mod vosk;
 pub mod wake_word;

@@ -9,7 +9,11 @@ use soundbot_server::domain::voice::engine::{
     SessionTransitionError, SynthesisRequest, TtsCacheKey, VoiceProviderRegistry,
     VoiceSessionOrchestrator, VoiceSessionState, WakeWordDetector,
 };
+use soundbot_server::domain::voice::tts_commercial::{
+    CommercialTtsAdapter, CommercialTtsConfig, CommercialTtsKind, validate_remote_tts_endpoint,
+};
 use soundbot_server::domain::voice::wake_word::{VoskWakeWordDetector, evaluate_wake_word_text};
+use soundbot_server::domain::voice::whisper::is_repetitive_hallucination;
 use uuid::Uuid;
 
 use super::MockVoskRecognizer;
@@ -412,4 +416,70 @@ fn stage4_kws_rejects_unknown_confidence_and_casual_sentences_and_false_positive
         !vosk_src.contains("conf = 1.0 if text else 0.0"),
         "artificial 100% confidence fallback must remain permanently removed"
     );
+}
+
+#[test]
+fn stage6_whisper_hallucination_filter_and_hardened_prompt() {
+    assert!(is_repetitive_hallucination(
+        "eu sou o meu amigo, eu sou o meu amigo, eu sou o meu amigo"
+    ));
+    assert!(is_repetitive_hallucination(
+        "obrigado por assistir obrigado por assistir obrigado por assistir"
+    ));
+    assert!(!is_repetitive_hallucination(
+        "tocar música Queen Bohemian Rhapsody"
+    ));
+    assert!(!is_repetitive_hallucination("pausar a música"));
+
+    let service_src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/domain/voice/service.rs"),
+    )
+    .expect("read service.rs");
+    assert!(
+        !service_src.contains("\"{}, tocar música"),
+        "Whisper initial_prompt must never inject the wake word"
+    );
+}
+
+#[test]
+fn stage8_commercial_tts_disabled_by_default_redacts_secrets_and_blocks_ssrf() {
+    use soundbot_server::domain::voice::engine::TtsProvider;
+
+    for kind in [
+        CommercialTtsKind::ElevenLabs,
+        CommercialTtsKind::AzureSpeech,
+        CommercialTtsKind::AmazonPolly,
+        CommercialTtsKind::CustomRemote,
+    ] {
+        let adapter = CommercialTtsAdapter::disabled(kind);
+        assert_eq!(adapter.health().state, ProviderLifecycleState::Unavailable);
+        assert!(adapter.capabilities().commercial_opt_in);
+        assert!(!adapter.capabilities().offline);
+        assert!(adapter.is_ready().is_err());
+    }
+
+    let cfg = CommercialTtsConfig {
+        enabled: true,
+        endpoint_url: "https://api.elevenlabs.io/v1/text-to-speech".to_owned(),
+        api_key: Some("sk-super-secret-key-999".to_owned()),
+        ..Default::default()
+    };
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains("sk-super-secret-key-999"));
+    assert!(dbg.contains("[REDACTED]"));
+
+    for bad_url in [
+        "http://api.elevenlabs.io/v1/tts",
+        "https://localhost/tts",
+        "https://127.0.0.1/tts",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.5/tts",
+        "https://192.168.1.10/tts",
+    ] {
+        assert!(
+            validate_remote_tts_endpoint(bad_url).is_err(),
+            "SSRF guard must block `{bad_url}`"
+        );
+    }
+    assert!(validate_remote_tts_endpoint("https://api.elevenlabs.io/v1/text-to-speech").is_ok());
 }
