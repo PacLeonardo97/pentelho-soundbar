@@ -20,7 +20,7 @@ use crate::domain::voice::trigger_engine::{
     TriggerEngine, TriggerEvaluationContext, TriggerMatch, TriggerRejection,
 };
 use crate::domain::voice::tts::LocalTtsService;
-use crate::domain::voice::vad::WebRtcVadSegmenter;
+use crate::domain::voice::vad::EarshotVadSegmenter;
 use crate::domain::voice::vosk::{VoskRecognizer, build_restricted_grammar};
 use crate::domain::voice::wake_word::WakeWordState;
 use crate::domain::voice::whisper::{
@@ -75,7 +75,7 @@ pub enum LiveVoiceOutcome {
 }
 
 struct VoiceRuntime {
-    vad_by_speaker: HashMap<u16, WebRtcVadSegmenter>,
+    vad_by_speaker: HashMap<u16, EarshotVadSegmenter>,
     wake_word: WakeWordState,
     engine: TriggerEngine,
 }
@@ -455,7 +455,7 @@ impl VoiceTriggerService {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         rt.vad_by_speaker
             .get_mut(&speaker_id)
-            .and_then(WebRtcVadSegmenter::flush)
+            .and_then(EarshotVadSegmenter::flush)
     }
 
     /// Evaluates a completed VAD-segmented 16 kHz mono PCM utterance through Wake Word,
@@ -505,7 +505,7 @@ impl VoiceTriggerService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             rt.vad_by_speaker
                 .get_mut(&client_id)
-                .and_then(WebRtcVadSegmenter::flush)
+                .and_then(EarshotVadSegmenter::flush)
         };
 
         let Some(pcm) = utterance else {

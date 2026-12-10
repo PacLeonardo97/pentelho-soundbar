@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
     // 1. WebRTC VAD ignores pure silence and segments speech + trailing silence.
-    let mut vad = WebRtcVadSegmenter::default();
+    let mut vad = EarshotVadSegmenter::default();
     let silence = vec![0i16; VOICE_FRAME_SAMPLES_20MS * 10];
     assert_eq!(vad.push_pcm(&silence).len(), 0);
 

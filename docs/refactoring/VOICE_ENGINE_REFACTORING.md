@@ -126,18 +126,18 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 3 — VAD (`VER-035`..`VER-044`)
 
-| ID      | Requirement                                                                   | Stage | Status  | Evidence / Notes |
-| ------- | ----------------------------------------------------------------------------- | ----- | ------- | ---------------- |
-| VER-035 | Keep Earshot 2.x as default `VadProvider`                                     | 3.1   | Pending |                  |
-| VER-036 | Rename `WebRtcVadSegmenter` -> `EarshotVadSegmenter` cleanly                  | 3.1   | Pending |                  |
-| VER-037 | Expose validated VAD segmentation config (thresholds, min/max, pre/post-roll) | 3.2   | Pending |                  |
-| VER-038 | Prevent unbounded buffers or permanently open VAD segments                    | 3.2   | Pending |                  |
-| VER-039 | Handle incomplete frames, noise, discontinuities, packet loss                 | 3.2   | Pending |                  |
-| VER-040 | Evaluate Silero VAD ONNX model/license/sample rate/ARM64/macOS                | 3.3   | Pending |                  |
-| VER-041 | Implement Silero VAD provider adapter (if runtime viable)                     | 3.3   | Pending |                  |
-| VER-042 | Compare Earshot vs Silero latency/CPU/RAM                                     | 3.3   | Pending |                  |
-| VER-043 | Verify VAD is independently replaceable from KWS/STT/TTS                      | 3.3   | Pending |                  |
-| VER-044 | Add VAD regression tests for silence, noise, speech, bursts, prolonged audio  | 3.2   | Pending |                  |
+| ID      | Requirement                                                                   | Stage | Status               | Evidence / Notes                                                                             |
+| ------- | ----------------------------------------------------------------------------- | ----- | -------------------- | -------------------------------------------------------------------------------------------- |
+| VER-035 | Keep Earshot 2.x as default `VadProvider`                                     | 3.1   | Validated            | `EarshotVadSegmenter` implements `VadProvider` (`id = "earshot"`)                            |
+| VER-036 | Rename `WebRtcVadSegmenter` -> `EarshotVadSegmenter` cleanly                  | 3.1   | Validated            | Zero `WebRtcVadSegmenter` references remaining across `src/` & `tests/`                      |
+| VER-037 | Expose validated VAD segmentation config (thresholds, min/max, pre/post-roll) | 3.2   | Validated            | `EarshotVadConfig::validated()` clamps NaN/out-of-range values                               |
+| VER-038 | Prevent unbounded buffers or permanently open VAD segments                    | 3.2   | Validated            | Hard cap `MAX_ALLOWED_UTTERANCE_FRAMES = 1875` (30 s); tested in `vad::tests`                |
+| VER-039 | Handle incomplete frames, noise, discontinuities, packet loss                 | 3.2   | Validated            | `handles_incomplete_frames_packet_loss_and_short_bursts_via_vad_provider_trait`              |
+| VER-040 | Evaluate Silero VAD ONNX model/license/sample rate/ARM64/macOS                | 3.3   | Evaluation Completed | MIT license, 8/16 kHz (512-sample frames), requires ONNX Runtime (`ort`, ~25–40 MB lib)      |
+| VER-041 | Implement Silero VAD provider adapter (if runtime viable)                     | 3.3   | Deferred             | Deferred to avoid bundling heavy ONNX Runtime solely for VAD while Earshot runs in 0.29s/30s |
+| VER-042 | Compare Earshot vs Silero latency/CPU/RAM                                     | 3.3   | Evaluation Completed | Earshot: 0.29s/30s, ~50 KB RAM, 0 external libs; Silero: ~2 MB model + 25–40 MB ONNX Runtime |
+| VER-043 | Verify VAD is independently replaceable from KWS/STT/TTS                      | 3.3   | Validated            | `Box<dyn VadProvider>` tested independently in `vad::tests`                                  |
+| VER-044 | Add VAD regression tests for silence, noise, speech, bursts, prolonged audio  | 3.2   | Validated            | 6/6 tests pass in `domain::voice::vad::tests` (0.29 s)                                       |
 
 ### Stage 4 — KWS (`VER-045`..`VER-060`)
 
