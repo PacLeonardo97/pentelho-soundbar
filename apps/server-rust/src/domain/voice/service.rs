@@ -14,7 +14,9 @@ use crate::domain::voice::engine::{
     ProviderHealth, ProviderLifecycleState, SessionCloseReason, SessionTransitionError,
     SynthesisRequest, SynthesisResult, TranscriptionRequest, TtsProvider, VoiceError,
     VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot, VoiceSessionState,
+    WakeWordDetector,
 };
+use crate::domain::voice::kws_native::NativeAcousticKwsDetector;
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
     TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
@@ -169,6 +171,7 @@ pub struct VoiceTriggerService {
     repo: VoiceTriggersRepository,
     recognizer: Arc<dyn SpeechRecognizer>,
     whisper: Arc<WhisperRecognizer>,
+    native_kws: Arc<NativeAcousticKwsDetector>,
     tts: Arc<dyn LocalTtsSynthesizer>,
     decoder: Arc<dyn VoiceAudioDecoder>,
     registry: VoiceProviderRegistry,
@@ -178,13 +181,17 @@ pub struct VoiceTriggerService {
 impl VoiceTriggerService {
     #[must_use]
     pub fn new(db: Database, data_root: &Path) -> Self {
-        Self::with_whisper_and_adapters(
+        let mut svc = Self::with_whisper_and_adapters(
             db,
             Arc::new(VoskRecognizer::from_env(data_root)),
             Arc::new(WhisperRecognizer::from_env(data_root)),
             Arc::new(LocalTtsService::from_env(data_root)),
             Arc::new(StreamforgeVoiceAudioDecoder::new()),
-        )
+        );
+        let native_kws = Arc::new(NativeAcousticKwsDetector::from_env(data_root));
+        svc.registry.register_kws(native_kws.clone());
+        svc.native_kws = native_kws;
+        svc
     }
 
     #[must_use]
@@ -232,6 +239,28 @@ impl VoiceTriggerService {
             Some("Pure-Rust 8-bit quantized RNN VAD".to_owned()),
             None,
         );
+        registry.register_metadata(
+            ProviderCategory::Vad,
+            "energy_vad",
+            "Adaptive Energy/RMS VAD (Ultra-Low CPU)",
+            ProviderCapabilities {
+                offline: true,
+                streaming: true,
+                supports_custom_models: false,
+                commercial_opt_in: false,
+                languages: vec!["multilingual".to_owned()],
+                sample_rates_hz: vec![16_000],
+            },
+        );
+        registry.set_state(
+            ProviderCategory::Vad,
+            "energy_vad",
+            ProviderLifecycleState::Operational,
+            Some("Pure-Rust RMS energy VAD fallback".to_owned()),
+            None,
+        );
+        let native_kws = Arc::new(NativeAcousticKwsDetector::with_templates(Vec::new()));
+        registry.register_kws(native_kws.clone());
         registry.register_kws(Arc::new(VoskWakeWordDetector::new(recognizer.clone())));
         registry.register_stt(Arc::new(WhisperSttProvider::new(
             whisper.clone(),
@@ -255,6 +284,7 @@ impl VoiceTriggerService {
             repo: VoiceTriggersRepository::new(db),
             recognizer,
             whisper,
+            native_kws,
             tts,
             decoder,
             registry,
@@ -265,6 +295,20 @@ impl VoiceTriggerService {
                 orchestrator: VoiceSessionOrchestrator::default(),
             })),
         }
+    }
+
+    /// Reloads custom `.wav` wake-word templates from `data/models/kws/` into `native_kws`.
+    pub fn reload_kws_templates(&self) -> usize {
+        let count = self.native_kws.reload_templates();
+        let health = self.native_kws.health();
+        self.registry.set_state(
+            ProviderCategory::Kws,
+            "native_kws",
+            health.state,
+            health.detail,
+            health.last_error,
+        );
+        count
     }
 
     #[must_use]

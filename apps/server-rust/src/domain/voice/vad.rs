@@ -352,6 +352,174 @@ impl VadProvider for EarshotVadSegmenter {
     }
 }
 
+/// Ultra-lightweight pure-Rust adaptive energy/RMS VAD segmenter (alternative/fallback to
+/// `EarshotVadSegmenter` with near-zero CPU footprint on Raspberry Pi 5).
+pub struct EnergyVadSegmenter {
+    rms_attack: f64,
+    rms_decay: f64,
+    max_silence_frames: usize,
+    max_utterance_frames: usize,
+    min_speech_frames: usize,
+    pending_samples: Vec<i16>,
+    active_speech: bool,
+    silence_frames: usize,
+    speech_frames: usize,
+    buffer: Vec<i16>,
+    segment_started_at: Option<Instant>,
+}
+
+impl Default for EnergyVadSegmenter {
+    fn default() -> Self {
+        Self {
+            rms_attack: 550.0,
+            rms_decay: 320.0,
+            max_silence_frames: 32,
+            max_utterance_frames: 375,
+            min_speech_frames: 4,
+            pending_samples: Vec::with_capacity(VAD_FRAME_SAMPLES * 2),
+            active_speech: false,
+            silence_frames: 0,
+            speech_frames: 0,
+            buffer: Vec::new(),
+            segment_started_at: None,
+        }
+    }
+}
+
+impl EnergyVadSegmenter {
+    #[allow(clippy::cast_precision_loss)]
+    fn frame_rms(frame: &[i16]) -> f64 {
+        let sum_sq: f64 = frame
+            .iter()
+            .map(|&s| {
+                let v = f64::from(s);
+                v * v
+            })
+            .sum();
+        (sum_sq / frame.len().max(1) as f64).sqrt()
+    }
+
+    pub fn push_pcm(&mut self, samples: &[i16]) -> Vec<Vec<i16>> {
+        let mut completed = Vec::new();
+        self.pending_samples.extend_from_slice(samples);
+        let mut offset = 0usize;
+        while offset + VAD_FRAME_SAMPLES <= self.pending_samples.len() {
+            let chunk = &self.pending_samples[offset..offset + VAD_FRAME_SAMPLES];
+            offset += VAD_FRAME_SAMPLES;
+            let rms = Self::frame_rms(chunk);
+            let is_speech = if self.active_speech {
+                rms >= self.rms_decay
+            } else {
+                rms >= self.rms_attack
+            };
+            if is_speech {
+                self.active_speech = true;
+                self.silence_frames = 0;
+                self.speech_frames += 1;
+                self.buffer.extend_from_slice(chunk);
+            } else if self.active_speech {
+                self.silence_frames += 1;
+                self.buffer.extend_from_slice(chunk);
+                if self.silence_frames >= self.max_silence_frames {
+                    if self.speech_frames >= self.min_speech_frames {
+                        completed.push(std::mem::take(&mut self.buffer));
+                    } else {
+                        self.buffer.clear();
+                    }
+                    self.active_speech = false;
+                    self.silence_frames = 0;
+                    self.speech_frames = 0;
+                }
+            }
+            if self.active_speech
+                && self.buffer.len() >= self.max_utterance_frames * VAD_FRAME_SAMPLES
+            {
+                completed.push(std::mem::take(&mut self.buffer));
+                self.active_speech = false;
+                self.silence_frames = 0;
+                self.speech_frames = 0;
+            }
+        }
+        if offset > 0 {
+            self.pending_samples.drain(..offset);
+        }
+        completed
+    }
+}
+
+impl VadProvider for EnergyVadSegmenter {
+    fn id(&self) -> &'static str {
+        "energy_vad"
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            offline: true,
+            supports_custom_models: false,
+            commercial_opt_in: false,
+            languages: vec!["multilingual".to_owned()],
+            sample_rates_hz: vec![16_000],
+        }
+    }
+
+    fn health(&self) -> ProviderHealth {
+        ProviderHealth {
+            provider_id: "energy_vad".to_owned(),
+            display_name: "Adaptive Energy/RMS VAD (Ultra-Low CPU)".to_owned(),
+            category: ProviderCategory::Vad,
+            state: ProviderLifecycleState::Operational,
+            capabilities: self.capabilities(),
+            latency_ms: Some(0),
+            detail: Some("Pure-Rust RMS energy VAD fallback".to_owned()),
+            last_error: None,
+        }
+    }
+
+    fn push_frame(&mut self, frame: &AudioFrame) -> Vec<AudioFrame> {
+        if self.segment_started_at.is_none() {
+            self.segment_started_at = Some(frame.captured_at);
+        }
+        let segments = self.push_pcm(&frame.samples_i16);
+        let started_at = if segments.is_empty() {
+            frame.captured_at
+        } else {
+            self.segment_started_at.take().unwrap_or(frame.captured_at)
+        };
+        segments
+            .into_iter()
+            .map(|samples| AudioFrame::canonical_16k(frame.source.clone(), started_at, samples))
+            .collect()
+    }
+
+    fn flush(&mut self, source: &AudioSource, now: Instant) -> Option<AudioFrame> {
+        let started_at = self.segment_started_at.take().unwrap_or(now);
+        self.pending_samples.clear();
+        if self.active_speech && self.speech_frames >= self.min_speech_frames {
+            self.active_speech = false;
+            self.silence_frames = 0;
+            self.speech_frames = 0;
+            let samples = std::mem::take(&mut self.buffer);
+            return Some(AudioFrame::canonical_16k(
+                source.clone(),
+                started_at,
+                samples,
+            ));
+        }
+        self.reset();
+        None
+    }
+
+    fn reset(&mut self) {
+        self.pending_samples.clear();
+        self.active_speech = false;
+        self.silence_frames = 0;
+        self.speech_frames = 0;
+        self.buffer.clear();
+        self.segment_started_at = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

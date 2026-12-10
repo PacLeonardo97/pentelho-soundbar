@@ -900,6 +900,11 @@ pub async fn import_kws_model(
         .decode(trimmed)
         .map_err(|err| AppError::bad_request(format!("Base64 inválido: {err}")))?;
     let info = import_kws_model_bytes(&state.env.storage.data_root, &body.filename, &bytes)?;
+    state.voice.reload_kws_templates();
+    state.broadcast(
+        "voice_triggers.models.updated",
+        json!({ "provider": info.provider, "id": info.id }),
+    );
     Ok(Json(info))
 }
 

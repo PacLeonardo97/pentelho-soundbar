@@ -816,3 +816,98 @@ fn stage11_isolated_whisper_worker_survives_sigkill_and_recovers() {
         .expect("silence ok");
     assert_eq!(hyp.text, "");
 }
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn stage3_and_4_energy_vad_and_native_acoustic_kws_pentelho_validation() {
+    use soundbot_server::domain::voice::engine::{
+        ActivationPolicy, AudioFrame, AudioSource, ProviderLifecycleState, VadProvider,
+        WakeWordDetector,
+    };
+    use soundbot_server::domain::voice::kws_native::NativeAcousticKwsDetector;
+    use soundbot_server::domain::voice::vad::EnergyVadSegmenter;
+
+    // 1. EnergyVadSegmenter ignores pure silence and segments voiced audio cleanly.
+    let mut evad = EnergyVadSegmenter::default();
+    assert_eq!(evad.id(), "energy_vad");
+    assert_eq!(evad.health().state, ProviderLifecycleState::Operational);
+    let src = AudioSource::TestFixture {
+        label: "energy-vad".to_owned(),
+    };
+    let t0 = Instant::now();
+    assert_eq!(
+        evad.push_frame(&AudioFrame::canonical_16k(
+            src.clone(),
+            t0,
+            vec![0i16; 16_000]
+        ))
+        .len(),
+        0
+    );
+    let mut voiced: Vec<i16> = (0..8_000)
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            ((2.0 * std::f64::consts::PI * 350.0 * t).sin() * 9_000.0) as i16
+        })
+        .collect();
+    voiced.resize(voiced.len() + 12_000, 0);
+    let segs = evad.push_frame(&AudioFrame::canonical_16k(src, t0, voiced));
+    assert_eq!(segs.len(), 1);
+
+    // 2. NativeAcousticKwsDetector: honest Unavailable before enrollment.
+    let kws = NativeAcousticKwsDetector::with_templates(Vec::new());
+    assert_eq!(kws.id(), "native_kws");
+    assert_eq!(kws.health().state, ProviderLifecycleState::Unavailable);
+
+    // Synthesize a 3-syllable formant-like acoustic signature for "pen-te-lho" (~600 ms).
+    let synth_syllables = |freqs: [f64; 3], scale: f64, dur_samples: usize| -> Vec<i16> {
+        let mut out = vec![0i16; 1_600]; // 100ms leading silence
+        let per = dur_samples / 3;
+        for (idx, &f0) in freqs.iter().enumerate() {
+            for i in 0..per {
+                let t = (idx * per + i) as f64 / 16_000.0;
+                let s = (2.0 * std::f64::consts::PI * f0 * t).sin() * 0.6
+                    + (2.0 * std::f64::consts::PI * (f0 * 2.1) * t).sin() * 0.3
+                    + (2.0 * std::f64::consts::PI * (f0 * 3.4) * t).sin() * 0.1;
+                out.push((s * 12_000.0 * scale) as i16);
+            }
+        }
+        out.resize(out.len() + 1_600, 0);
+        out
+    };
+
+    let pentelho_ref = synth_syllables([420.0, 680.0, 310.0], 1.0, 9_600);
+    assert!(kws.enroll_pcm("pentelho_1", "Pentelho", &pentelho_ref));
+    assert_eq!(kws.health().state, ProviderLifecycleState::Operational);
+
+    // Positive: same phonetic contour at different volume & slight tempo variation.
+    let pentelho_live = synth_syllables([425.0, 675.0, 315.0], 0.65, 10_200);
+    let pos = kws
+        .detect(&pentelho_live, "Pentelho", 0.72, ActivationPolicy::Isolated)
+        .expect("positive detect");
+    assert!(
+        pos.detected && pos.score.unwrap_or(0.0) >= 0.72,
+        "expected positive Pentelho match, got {pos:?}"
+    );
+
+    // Negative 1: pure silence -> rejected.
+    let neg_silence = kws
+        .detect(
+            &vec![0i16; 12_000],
+            "Pentelho",
+            0.72,
+            ActivationPolicy::Isolated,
+        )
+        .expect("silence detect");
+    assert!(!neg_silence.detected);
+
+    // Negative 2: completely different spectral contour -> rejected.
+    let neg_other = synth_syllables([1_900.0, 220.0, 2_400.0], 0.9, 9_600);
+    let neg_res = kws
+        .detect(&neg_other, "Pentelho", 0.72, ActivationPolicy::Isolated)
+        .expect("negative detect");
+    assert!(
+        !neg_res.detected,
+        "expected negative utterance rejected, got {neg_res:?}"
+    );
+}
