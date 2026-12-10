@@ -1,0 +1,453 @@
+use super::*;
+
+#[test]
+fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
+    // 1. WebRTC VAD ignores pure silence and segments speech + trailing silence.
+    let mut vad = WebRtcVadSegmenter::default();
+    let silence = vec![0i16; VOICE_FRAME_SAMPLES_20MS * 10];
+    assert_eq!(vad.push_pcm(&silence).len(), 0);
+
+    let speech_pcm = generate_speech_and_silence_pcm();
+    let segments = vad.push_pcm(&speech_pcm);
+    assert_eq!(segments.len(), 1, "WebRTC VAD must emit 1 speech segment");
+
+    // 2. Grammar builder produces compact restricted grammar with wake word + triggers + [unk].
+    let db = Database::open_in_memory().expect("db");
+    let recognizer = Arc::new(MockVoskRecognizer::new("pentelho silencio total", 0.92));
+    let service_degraded = VoiceTriggerService::with_adapters(
+        db.clone(),
+        recognizer.clone(),
+        Arc::new(MockTts),
+        Arc::new(UnavailableAudioDecoder),
+    );
+
+    let mut cfg = service_degraded.repo().get_settings().expect("settings");
+    cfg.enabled = true;
+    service_degraded.repo().save_settings(&cfg).expect("save");
+
+    // Honest status: even with Vosk available, UnavailableAudioDecoder MUST report `degraded`, never `listening`.
+    let st = service_degraded.status(true).expect("status");
+    assert_eq!(st.state, "degraded");
+
+    let trigger = service_degraded
+        .repo()
+        .create_trigger(&VoiceTriggerInput {
+            name: "Silencio Total".to_owned(),
+            description: String::new(),
+            phrases: vec!["silêncio total".to_owned()],
+            match_type: VoiceMatchType::Contains,
+            action: "music.pause".to_owned(),
+            parameters: VoiceActionParameters::default(),
+            priority: 100,
+            cooldown_seconds: 30,
+            min_confidence: 0.75,
+            require_wake_word: true,
+            permissions: vec!["admin".to_owned()],
+            response_tts: String::new(),
+            enabled: true,
+        })
+        .expect("create trigger");
+
+    let grammar = build_restricted_grammar(&cfg.wake_word, &[trigger]);
+    assert!(grammar.contains(&normalize_text("Pentelho")));
+    assert!(grammar.contains(&"silencio total".to_owned()));
+    assert_eq!(grammar.last().map(String::as_str), Some("[unk]"));
+    assert_eq!(
+        build_wake_word_grammar("Pentelho"),
+        vec!["pentelho".to_owned(), "[unk]".to_owned()]
+    );
+
+    // 3. Full PCM pipeline with restricted grammar default -> wake word + command match + cooldown!
+    let service_ready = VoiceTriggerService::with_adapters(
+        db,
+        recognizer.clone(),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+    assert_eq!(
+        service_ready.status(true).expect("status").state,
+        "listening"
+    );
+
+    let frame = VoicePcmFrame {
+        speaker_id: 7,
+        speaker_uid: Some("uid-7".to_owned()),
+        speaker_name: Some("Leonardo".to_owned()),
+        speaker_roles: vec!["admin".to_owned()],
+        sample_rate: VOICE_SAMPLE_RATE_HZ,
+        samples: speech_pcm.clone(),
+    };
+    let outcomes = service_ready.process_pcm_frame(&frame).expect("process");
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [LiveVoiceOutcome::WakeWordDetected { .. }, LiveVoiceOutcome::Matched(m)]
+                if m.trigger.action == "music.pause"
+        ),
+        "expected WakeWordDetected then matched music.pause, got {outcomes:?}"
+    );
+    assert!(
+        recognizer.restricted_calls.lock().expect("lock").len() >= 2,
+        "restricted mode must call Vosk restricted grammar for wake word and command"
+    );
+    assert_eq!(*recognizer.free_calls.lock().expect("lock"), 0);
+
+    // Immediate repeat hits cooldown.
+    let outcomes2 = service_ready.process_pcm_frame(&frame).expect("process 2");
+    assert!(matches!(
+        outcomes2.as_slice(),
+        [LiveVoiceOutcome::Rejected(
+            TriggerRejection::CooldownActive { .. }
+        )]
+    ));
+
+    // Switch to optional free recognition mode -> invokes `recognize_free`.
+    cfg.recognition_mode = VoiceRecognitionMode::Free;
+    service_ready.repo().save_settings(&cfg).expect("save free");
+    let _ = service_ready
+        .process_pcm_frame(&frame)
+        .expect("process free");
+    assert_eq!(*recognizer.free_calls.lock().expect("lock"), 1);
+}
+
+#[tokio::test]
+async fn streamforge_voice_audio_decoder_decodes_real_teamspeak_opus_packets_to_16khz_pcm() {
+    use soundbot_server::domain::voice::streamforge_adapter::{
+        StreamforgeVoiceAudioDecoder, TS_CODEC_OPUS_VOICE,
+    };
+    use streamforge_rs::core::CancellationToken;
+    use streamforge_rs::ffmpeg::{
+        Config as FfmpegConfig, Ffmpeg, opus_stream::Config as OpusStreamConfig,
+        pcm_convert::RawPcmInputConfig,
+    };
+
+    let ffmpeg = Ffmpeg::new(FfmpegConfig::default()).expect("ffmpeg");
+    let cancel = CancellationToken::new();
+
+    // Synthesize 200 ms of 48 kHz mono 440 Hz audio and encode to real Opus packets.
+    let mut pcm48 = Vec::with_capacity(9_600 * 2);
+    for i in 0..9_600u32 {
+        let t = f64::from(i) / 48_000.0;
+        #[allow(clippy::cast_possible_truncation)]
+        let sample = ((2.0 * PI * 440.0 * t).sin() * 18_000.0).round() as i16;
+        pcm48.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    let opus_packets = ffmpeg
+        .encode_raw_pcm_to_opus(
+            &pcm48,
+            RawPcmInputConfig {
+                sample_rate: 48_000,
+                channels: 1,
+                ..Default::default()
+            },
+            OpusStreamConfig {
+                channels: 1,
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .await
+        .expect("encode opus");
+    assert_ne!(opus_packets.len(), 0);
+
+    let decoder = StreamforgeVoiceAudioDecoder::new();
+    assert!(decoder.is_available());
+
+    let mut decoded_samples = Vec::new();
+    for opus_payload in opus_packets {
+        let pkt = RawTeamspeakVoicePacket {
+            client_id: 42,
+            codec: TS_CODEC_OPUS_VOICE,
+            opus_payload,
+        };
+        if let Some(chunk) = decoder.ingest_packet(&pkt).await.expect("ingest") {
+            decoded_samples.extend(chunk);
+        }
+    }
+    // Send TeamSpeak end-of-speech marker (empty Opus payload) to flush remaining packets.
+    if let Some(tail) = decoder
+        .ingest_packet(&RawTeamspeakVoicePacket {
+            client_id: 42,
+            codec: TS_CODEC_OPUS_VOICE,
+            opus_payload: Vec::new(),
+        })
+        .await
+        .expect("flush")
+    {
+        decoded_samples.extend(tail);
+    }
+
+    assert!(
+        decoded_samples.len() >= 2_400,
+        "expected ~3200 samples at 16 kHz mono, got {}",
+        decoded_samples.len()
+    );
+    let peak = decoded_samples
+        .iter()
+        .map(|s| s.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        peak > 1_000,
+        "decoded 16 kHz PCM must preserve audio energy"
+    );
+}
+
+#[tokio::test]
+async fn fresh_database_seeds_all_supported_voice_trigger_actions() {
+    use soundbot_server::domain::voice::actions::{ActionRegistry, SUPPORTED_VOICE_ACTIONS};
+
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    let (status, _, triggers_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let triggers = state.voice.repo().list_triggers().expect("list triggers");
+    assert_eq!(
+        triggers_json.as_array().map(Vec::len),
+        Some(SUPPORTED_VOICE_ACTIONS.len())
+    );
+
+    // Every supported action must have a seeded trigger that passes ActionRegistry validation.
+    for action in SUPPORTED_VOICE_ACTIONS {
+        let seeded = triggers
+            .iter()
+            .find(|t| t.action == *action)
+            .unwrap_or_else(|| panic!("missing seeded voice trigger for action '{action}'"));
+        let as_input = VoiceTriggerInput {
+            name: seeded.name.clone(),
+            description: seeded.description.clone(),
+            phrases: seeded.phrases.clone(),
+            match_type: seeded.match_type,
+            action: seeded.action.clone(),
+            parameters: seeded.parameters.clone(),
+            priority: seeded.priority,
+            cooldown_seconds: seeded.cooldown_seconds,
+            min_confidence: seeded.min_confidence,
+            require_wake_word: seeded.require_wake_word,
+            permissions: seeded.permissions.clone(),
+            response_tts: seeded.response_tts.clone(),
+            enabled: seeded.enabled,
+        };
+        ActionRegistry::validate_trigger_input(&as_input)
+            .unwrap_or_else(|err| panic!("seeded trigger '{action}' invalid: {err}"));
+
+        // Server-specific triggers start disabled; generic actions start enabled.
+        if matches!(*action, "sound.play" | "bot.move") {
+            assert!(!seeded.enabled, "'{action}' seed should start disabled");
+        } else {
+            assert!(seeded.enabled, "'{action}' seed should start enabled");
+        }
+    }
+}
+
+#[tokio::test]
+async fn restricted_mode_falls_back_to_free_for_pattern_query_and_flushes_on_end_of_speech() {
+    struct PatternFallbackMockRecognizer;
+
+    impl SpeechRecognizer for PatternFallbackMockRecognizer {
+        fn recognize_restricted(
+            &self,
+            _pcm_16k_mono: &[i16],
+            grammar: &[String],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            // Wake-word pass has only [wake_word, "[unk]"]; command pass has full trigger grammar.
+            let text = if grammar.len() <= 2 {
+                "pentelho".to_owned()
+            } else {
+                "pentelho toca a musica [unk]".to_owned()
+            };
+            Ok(RecognitionHypothesis {
+                text,
+                confidence: 0.91,
+                latency_ms: 8,
+            })
+        }
+
+        fn recognize_free(
+            &self,
+            _pcm_16k_mono: &[i16],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            Ok(RecognitionHypothesis {
+                text: "pentelho toca a musica daft punk".to_owned(),
+                confidence: 0.89,
+                latency_ms: 14,
+            })
+        }
+
+        fn probe(&self) -> VoiceProvider {
+            VoiceProvider {
+                id: "vosk".to_owned(),
+                name: "Vosk Mock".to_owned(),
+                kind: "stt".to_owned(),
+                available: true,
+                latency_ms: Some(8),
+                error: None,
+            }
+        }
+    }
+
+    let db = Database::open_in_memory().expect("db");
+    let svc = VoiceTriggerService::with_adapters(
+        db,
+        Arc::new(PatternFallbackMockRecognizer),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+    let mut settings = svc.repo().get_settings().expect("settings");
+    settings.enabled = true;
+    svc.repo().save_settings(&settings).expect("save settings");
+
+    // Feed speech PCM WITHOUT trailing silence (simulating TeamSpeak stopping UDP packets on release).
+    #[allow(clippy::cast_possible_truncation)]
+    let speech_pcm: Vec<i16> = (0..(320 * 20))
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            (f64::sin(2.0 * std::f64::consts::PI * 300.0 * t) * 14_000.0) as i16
+        })
+        .collect();
+    let buffering = svc
+        .process_pcm_frame(&VoicePcmFrame {
+            speaker_id: 7,
+            speaker_uid: Some("uid-7".to_owned()),
+            speaker_name: Some("Pacheco".to_owned()),
+            speaker_roles: vec!["todos".to_owned()],
+            sample_rate: 16_000,
+            samples: speech_pcm,
+        })
+        .expect("process_pcm_frame");
+    assert_eq!(buffering, vec![LiveVoiceOutcome::Buffering]);
+
+    // End-of-speech marker flushes the speaker's VAD buffer and triggers restricted -> free fallback.
+    let flushed = svc
+        .flush_speaker_utterance(
+            7,
+            Some("uid-7".to_owned()),
+            Some("Pacheco".to_owned()),
+            vec!["todos".to_owned()],
+        )
+        .expect("flush_speaker_utterance");
+
+    // Wake word + command emits WakeWordDetected first (for "Como posso ajudar?"), then Matched.
+    assert!(
+        matches!(
+            flushed.first(),
+            Some(LiveVoiceOutcome::WakeWordDetected { .. })
+        ),
+        "expected WakeWordDetected before Matched, got {flushed:?}"
+    );
+    let matched = flushed
+        .into_iter()
+        .find_map(|o| match o {
+            LiveVoiceOutcome::Matched(m) => Some(m),
+            _ => None,
+        })
+        .expect("expected music.play trigger match after end-of-speech flush");
+
+    assert_eq!(matched.trigger.action, "music.play");
+    assert_eq!(matched.parameters.query.as_deref(), Some("daft punk"));
+}
+
+#[tokio::test]
+async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
+    struct EmptyMockRecognizer;
+
+    impl SpeechRecognizer for EmptyMockRecognizer {
+        fn recognize_restricted(
+            &self,
+            _pcm_16k_mono: &[i16],
+            _grammar: &[String],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            Ok(RecognitionHypothesis {
+                text: String::new(),
+                confidence: 0.0,
+                latency_ms: 4,
+            })
+        }
+
+        fn recognize_free(
+            &self,
+            _pcm_16k_mono: &[i16],
+        ) -> soundbot_server::shared::error::AppResult<RecognitionHypothesis> {
+            Ok(RecognitionHypothesis {
+                text: String::new(),
+                confidence: 0.0,
+                latency_ms: 4,
+            })
+        }
+
+        fn probe(&self) -> VoiceProvider {
+            VoiceProvider {
+                id: "vosk".to_owned(),
+                name: "Vosk Empty Mock".to_owned(),
+                kind: "stt".to_owned(),
+                available: true,
+                latency_ms: Some(4),
+                error: None,
+            }
+        }
+    }
+
+    let db = Database::open_in_memory().expect("db");
+    let svc = VoiceTriggerService::with_adapters(
+        db.clone(),
+        Arc::new(EmptyMockRecognizer),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+    let mut settings = svc.repo().get_settings().expect("settings");
+    settings.enabled = true;
+    svc.repo().save_settings(&settings).expect("save settings");
+
+    #[allow(clippy::cast_possible_truncation)]
+    let speech_pcm: Vec<i16> = (0..(320 * 20))
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            (f64::sin(2.0 * std::f64::consts::PI * 300.0 * t) * 14_000.0) as i16
+        })
+        .collect();
+    let _ = svc
+        .process_pcm_frame(&VoicePcmFrame {
+            speaker_id: 9,
+            speaker_uid: None,
+            speaker_name: None,
+            speaker_roles: vec!["todos".to_owned()],
+            sample_rate: 16_000,
+            samples: speech_pcm,
+        })
+        .expect("process_pcm_frame");
+
+    let outcomes = svc
+        .flush_speaker_utterance(9, None, None, vec!["todos".to_owned()])
+        .expect("flush");
+    assert_eq!(
+        outcomes,
+        vec![LiveVoiceOutcome::Rejected(
+            TriggerRejection::WakeWordMissing
+        )]
+    );
+
+    let unified_hist_count: i64 = db
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM history WHERE category = 'voice'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .expect("count unified voice history");
+
+    assert_eq!(
+        unified_hist_count, 0,
+        "fala_vazia must not be inserted into unified history"
+    );
+}

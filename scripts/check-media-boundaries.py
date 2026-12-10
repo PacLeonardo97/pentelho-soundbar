@@ -21,7 +21,7 @@ BACKENDS = {"librqbit", "webrtc", "rtc", "rtp", "rtcp", "opus", "ffmpeg-next", "
 NETWORK_OWNERS = {
     "src/main.rs",  # Application HTTP listener.
     "src/infrastructure/teamspeak/protocol/connection.rs",  # TeamSpeak wire protocol.
-    "src/infrastructure/hardware/capabilities.rs",  # Explicit host socket probes.
+    "src/infrastructure/hardware/capabilities/detection.rs",  # Explicit host socket probes.
 }
 VOICE_PROVIDER_OWNERS = {
     "src/domain/voice/bootstrap.rs",  # Development-only .venv bootstrapper for vosk/piper-tts.

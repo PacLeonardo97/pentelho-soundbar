@@ -8,7 +8,7 @@ apps/server-rust/src/
 ├── config/              # Variáveis de ambiente, constantes operacionais, ApplicationSettings
 ├── domain/              # Lógica de negócio pura
 │   ├── auth.rs          # Scrypt (compatível Node.js N=16384,r=8,p=1,dkLen=64) + sessões sid
-│   ├── auto_channel.rs  # Máquina de estados AutoChannelManager + seleção de canal
+│   ├── auto-channel/    # Estado, políticas, monitoramento e prazos de canal automático
 │   ├── commands.rs      # Normalização/validação de triggers e parser de comandos de chat
 │   ├── audio/           # AudioFrameClock (20ms), apply_pcm_volume, PlaybackManager
 │   ├── video/           # Streamforge RTP continuity adapter, VideoPlayerService

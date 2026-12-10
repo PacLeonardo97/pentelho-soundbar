@@ -102,11 +102,33 @@ fn spawn_teamspeak_autoconnect(state: AppState) {
             let port = conn.port.unwrap_or(state.env.ts_port);
             let app_cfg = state.settings.application();
 
-            match state
+            let connect_res = match state
                 .teamspeak
-                .connect(&state.env, &host, port, &app_cfg.bot_name, &app_cfg.channel)
+                .connect(
+                    &state.env,
+                    &host,
+                    port,
+                    &app_cfg.bot_name,
+                    app_cfg.channel.trim(),
+                )
                 .await
             {
+                Ok(status) => Ok(status),
+                Err(err) if !app_cfg.channel.trim().is_empty() => {
+                    tracing::warn!(
+                        configured_channel = %app_cfg.channel,
+                        error = %err,
+                        "TeamSpeak auto-connect failed with configured default channel; retrying with server default channel"
+                    );
+                    state
+                        .teamspeak
+                        .connect(&state.env, &host, port, &app_cfg.bot_name, "")
+                        .await
+                }
+                Err(err) => Err(err),
+            };
+
+            match connect_res {
                 Ok(status) => {
                     tracing::info!(?status, "TeamSpeak auto-connect succeeded");
                     if let Ok(val) = serde_json::to_value(&status) {

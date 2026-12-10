@@ -1,5 +1,9 @@
 # Benchmarks
 
+## Domain module decomposition — 2026-12-10
+
+No benchmark or performance improvement is claimed for this structural extraction. Runtime algorithms, timer behavior, synchronization and buffering remain unchanged. Hardware and live TeamSpeak validation are outside this refactor.
+
 ## Streamforge ownership refactor — 2026-12-05
 
 This is an incomplete architectural migration. The authoritative inventory,

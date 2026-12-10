@@ -1,0 +1,391 @@
+use super::*;
+
+#[tokio::test]
+async fn voice_settings_default_disabled_enforce_admin_and_reject_non_vosk_providers() {
+    let (state, _dir) = test_state();
+    let user_hash = hash_password("userpass");
+    state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO users(username, password_hash, role) VALUES (?1, ?2, 'user')",
+                rusqlite::params!["regular", user_hash],
+            )?;
+            Ok(())
+        })
+        .expect("insert regular user");
+
+    let app = build_router(state);
+    let admin_cookie = login_as(&app, "admin", "secret123").await;
+    let user_cookie = login_as(&app, "regular", "userpass").await;
+
+    // Non-admin user is forbidden on all /api/voice-triggers routes.
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&user_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Defaults: disabled, Vosk offline, vosk-model-small-pt-0.3, restricted grammar.
+    let (status, _, settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings["enabled"], json!(false));
+    assert_eq!(settings["recognitionMode"], json!("restricted"));
+    assert_eq!(settings["sttProvider"], json!("vosk"));
+    assert_eq!(settings["sttModel"], json!("vosk-model-small-pt-0.3"));
+    assert_eq!(settings["ttsEnabled"], json!(false));
+
+    let (status, _, voice_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/status",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(voice_status["state"], json!("disabled"));
+
+    // Reject external cloud / LLM providers (only offline Vosk and Whisper are allowed).
+    for forbidden_stt in ["openai", "llm", "google", "deepgram"] {
+        let mut bad = settings.clone();
+        bad["sttProvider"] = json!(forbidden_stt);
+        let (status, _, _) = send_json(
+            &app,
+            Method::PATCH,
+            "/api/voice-triggers/settings",
+            Some(&admin_cookie),
+            Some(bad),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // Providers endpoint returns real offline runtime probes (Vosk + Whisper + Piper + eSpeak NG, no cloud/OpenAI).
+    let (status, _, providers) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/providers",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = providers.as_array().expect("providers array");
+    assert!(arr.iter().any(|p| p["id"] == "vosk"));
+    assert!(arr.iter().any(|p| p["id"] == "whisper"));
+    assert!(arr.iter().all(|p| p["id"] != "openai" && p["id"] != "llm"));
+}
+
+#[tokio::test]
+async fn voice_triggers_crud_duplicate_and_validation() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    let (status, _, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers",
+        Some(&cookie),
+        Some(json!({
+            "name": "Play Music",
+            "description": "Pesquisa e toca música",
+            "phrases": ["toca a música {query}"],
+            "matchType": "pattern",
+            "action": "music.play",
+            "parameters": { "query": "{query}" },
+            "priority": 100,
+            "cooldownSeconds": 3,
+            "minConfidence": 0.75,
+            "requireWakeWord": true,
+            "permissions": ["admin"],
+            "responseTts": "Tocando {query}",
+            "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    // Duplicate creates a disabled copy with "(cópia)" suffix.
+    let (status, _, copy) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/voice-triggers/{id}/duplicate"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(copy["name"], json!("Play Music (cópia)"));
+    assert_eq!(copy["enabled"], json!(false));
+    assert_ne!(copy["id"], json!(id));
+
+    // Quick toggle PATCH { enabled: false }.
+    let (status, _, toggled) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/voice-triggers/{id}"),
+        Some(&cookie),
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(toggled["enabled"], json!(false));
+
+    // Invalid action parameter rejected.
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers",
+        Some(&cookie),
+        Some(json!({
+            "name": "Bad Sound",
+            "phrases": ["som"],
+            "matchType": "exact",
+            "action": "sound.play",
+            "parameters": {}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Delete works and subsequent delete returns 404.
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/voice-triggers/{id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/voice-triggers/{id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services() {
+    let (state, _dir) = test_state();
+    // Insert a sound into SoundboardRepository so `sound.play` dispatches into PlaybackManager.
+    let sound_repo = SoundboardRepository::new(state.db.clone());
+    let sound = sound_repo
+        .insert_sound(&NewSound {
+            name: "Buzina".to_owned(),
+            original_filename: "buzina.wav".to_owned(),
+            stored_filename: "buzina.wav".to_owned(),
+            file_path: "buzina.wav".to_owned(),
+            mime_type: "audio/wav".to_owned(),
+            size_bytes: 1024,
+            duration_ms: 500,
+            volume: 80,
+        })
+        .expect("insert sound");
+
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // Enable voice recognition in settings.
+    let (_, _, mut settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    settings["enabled"] = json!(true);
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Create pattern trigger + sound.play trigger + playback.volume trigger.
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers",
+        Some(&cookie),
+        Some(json!({
+            "name": "Tocar música",
+            "phrases": ["toca a música {query}"],
+            "matchType": "pattern",
+            "action": "music.play",
+            "parameters": { "query": "{query}" },
+            "priority": 100,
+            "cooldownSeconds": 0,
+            "minConfidence": 0.75,
+            "requireWakeWord": true,
+            "permissions": ["admin"],
+            "responseTts": "Tocando {query}",
+            "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers",
+        Some(&cookie),
+        Some(json!({
+            "name": "Buzina",
+            "phrases": ["toca a buzina"],
+            "matchType": "exact",
+            "action": "sound.play",
+            "parameters": { "soundId": sound.id },
+            "priority": 90,
+            "cooldownSeconds": 0,
+            "minConfidence": 0.7,
+            "requireWakeWord": false,
+            "permissions": ["todos"],
+            "responseTts": "",
+            "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers",
+        Some(&cookie),
+        Some(json!({
+            "name": "Ajustar Volume",
+            "phrases": ["volume {volume}"],
+            "matchType": "pattern",
+            "action": "playback.volume",
+            "parameters": { "volume": 50 },
+            "priority": 80,
+            "cooldownSeconds": 0,
+            "minConfidence": 0.7,
+            "requireWakeWord": false,
+            "permissions": ["admin"],
+            "responseTts": "",
+            "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Dry-run simulation extracts `{query}` and never stores raw speech in history.
+    let (status, _, sim) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({
+            "text": "Pentelho, toca a música Daft Punk secreto",
+            "dryRun": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sim["recognized"], json!(true));
+    assert_eq!(sim["phraseMatched"], json!("toca a música {query}"));
+    assert_eq!(sim["parameters"]["query"], json!("daft punk secreto"));
+    assert_eq!(sim["responseTts"], json!("Tocando daft punk secreto"));
+
+    // Without wake word, `sound.play` MUST be rejected even if the trigger was created with requireWakeWord=false.
+    let (status, _, no_wake) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({ "text": "toca a buzina", "dryRun": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(no_wake["recognized"], json!(false));
+
+    // Live dispatch (`dryRun: false`) for `sound.play` WITH wake word enqueues into PlaybackManager.
+    let (status, _, live_sound) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({ "text": "Pentelho, toca a buzina", "dryRun": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(live_sound["recognized"], json!(true));
+    let queued = state
+        .playback
+        .queue_repo()
+        .take_next_audio()
+        .expect("queue");
+    assert!(
+        queued.is_some(),
+        "sound.play must enqueue into PlaybackManager"
+    );
+
+    // Live dispatch (`dryRun: false`) for `playback.volume` WITH wake word updates PlaybackManager volume.
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/simulate",
+        Some(&cookie),
+        Some(json!({ "text": "Pentelho, volume 35", "dryRun": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state.playback.status().volume, 35);
+
+    // Paginated history records raw `spokenText` for wake-word commands (so heard vs. executed
+    // can be compared) while never storing `spokenText` for non-wake-word utterances.
+    let (status, _, history) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/history?page=1&limit=10",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["meta"]["total"], json!(4));
+    let entries = history["data"].as_array().expect("history data");
+    assert!(
+        entries.iter().any(|e| {
+            e["spokenText"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains("daft punk secreto"))
+                && e["phraseMatched"] == "toca a música {query}"
+        }),
+        "wake-word command must record raw spokenText alongside matched phrase"
+    );
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e["status"] == "ignored")
+            .all(|e| e.get("spokenText").is_none_or(Value::is_null)),
+        "non-wake-word ignored utterances must never leak spokenText"
+    );
+}

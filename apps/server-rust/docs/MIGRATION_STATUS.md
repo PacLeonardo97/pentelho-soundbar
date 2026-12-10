@@ -1,5 +1,9 @@
 # Migration Status — SoundBot Rust Backend
 
+## Domain module decomposition — 2026-12-10
+
+Split the auto-channel bounded context into policy, monitoring, transition and deadline modules under `src/domain/auto-channel/`, retaining the public `domain::auto_channel` path. Also separated voice catalog/install, voice ingress/recognition, playback control/streaming, torrent resolution/DHT and hardware registry/detection responsibilities. TeamSpeak session mechanics remain infrastructure. All Rust source and test files are below 1,000 lines. No dependency or API changes.
+
 ## Streamforge ownership refactor — 2026-12-05
 
 This is an incomplete architectural migration. The authoritative inventory,

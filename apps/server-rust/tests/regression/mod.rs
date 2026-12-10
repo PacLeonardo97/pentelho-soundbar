@@ -5,3 +5,8 @@ mod regression_20261205_033522_reject_torrent_alternate_data_streams;
 mod regression_20261205_035827_bound_publisher_offer_future;
 #[path = "20261207_120849_rejectVulnerableBackendDependencies.rs"]
 mod regression_20261207_120849_reject_vulnerable_backend_dependencies;
+
+#[path = "auto_channel.rs"]
+mod auto_channel;
+#[path = "voice_wake_word.rs"]
+mod voice_wake_word;

@@ -1,5 +1,11 @@
 # Test Parity Matrix — TypeScript (110 scenarios) vs Rust
 
+## Domain module decomposition — 2026-12-10
+
+Auto-channel policy checks are integration tests in `tests/auto_channel.rs`. Bot identity regression coverage is registered in `tests/regression/mod.rs`; snapshot reconciliation and timer regressions remain unit tests physically located in `tests/regression/auto_channel/state.rs` so private state stays private. Voice integration scenarios are grouped under `tests/voice_triggers/`; the phonetic wake-word regression is registered in the permanent regression target. HTTP fixtures are shared. Existing test cases and assertions are preserved.
+
+Validation: 144 Rust tests passed and 7 existing external-service tests remained ignored; Rust formatting, Clippy (`-D warnings`), all-target/all-feature check and locked release build passed on macOS ARM64. The 23 web tests, root typecheck, formatting and web build passed. Root lint still reports 64 errors and 4 warnings in existing third-party `.venv` JavaScript; lint excluding `.venv` passed. The 10 media-boundary checker tests passed. The approved harness update relocates frozen source fingerprints and the host-probe ownership path, preserving the existing boundary rules. The repository media-boundary gate passed, including Cargo metadata validation. Linux execution remains unverified.
+
 ## Streamforge ownership refactor — 2026-12-05
 
 This is an incomplete architectural migration. The authoritative inventory,
