@@ -675,3 +675,90 @@ fn stage2_pcm_and_wav_converter_resamples_48k_stereo_to_16k_mono_and_rejects_cor
     // Rejects corrupt/non-WAV bytes
     assert!(parse_wav_to_canonical_16k_mono(b"not a wav file").is_err());
 }
+
+#[test]
+fn stage11_supervised_ipc_worker_handles_ping_timeout_and_crash_recovery() {
+    use std::process::Command;
+
+    use serde::{Deserialize, Serialize};
+    use soundbot_server::domain::voice::engine::{WorkerLifecycleState, WorkerSupervisorPolicy};
+    use soundbot_server::domain::voice::worker_ipc::SupervisedIpcWorker;
+
+    #[derive(Serialize)]
+    struct PingReq {
+        op: &'static str,
+    }
+    #[derive(Debug, Deserialize)]
+    struct PingResp {
+        ok: bool,
+    }
+
+    let policy = WorkerSupervisorPolicy {
+        max_restarts_in_window: 2,
+        restart_window: Duration::from_secs(60),
+        backoff_base: Duration::from_millis(50),
+        backoff_max: Duration::from_millis(200),
+        circuit_cooldown: Duration::from_secs(10),
+    };
+    let mut worker = SupervisedIpcWorker::new("test-ipc", policy, Duration::from_millis(500));
+
+    // 1. Spawn a real persistent NDJSON echo worker via /bin/sh and send 2 requests on the SAME process
+    worker
+        .ensure_started(|| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "while IFS= read -r line; do echo '{\"ok\":true}'; done",
+            ]);
+            cmd
+        })
+        .expect("start persistent worker");
+    assert!(worker.is_running());
+
+    let r1: PingResp = worker
+        .request(&PingReq { op: "ping" }, None)
+        .expect("first ipc roundtrip");
+    let r2: PingResp = worker
+        .request(&PingReq { op: "ping" }, None)
+        .expect("second ipc roundtrip on same resident process");
+    assert!(r1.ok && r2.ok);
+    worker.stop();
+    assert!(!worker.is_running());
+
+    // 2. Hung worker hits per-request timeout, is killed cleanly, and records crash in supervisor
+    worker
+        .ensure_started(|| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 5"]);
+            cmd
+        })
+        .expect("start hung worker");
+    let err = worker
+        .request::<PingReq, PingResp>(&PingReq { op: "ping" }, Some(Duration::from_millis(120)))
+        .expect_err("hung worker must time out");
+    assert!(err.to_string().contains("Timeout"));
+    assert!(!worker.is_running());
+    assert_eq!(worker.health().consecutive_crashes, 1);
+    assert_eq!(worker.health().state, WorkerLifecycleState::Restarting);
+}
+
+#[test]
+fn stage4_kws_model_import_validates_extension_blocks_traversal_and_writes_atomically() {
+    use soundbot_server::domain::voice::models::import_kws_model_bytes;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // Path traversal & invalid extensions rejected
+    assert!(import_kws_model_bytes(dir.path(), "../evil.rpw", b"data").is_err());
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.exe", b"data").is_err());
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.rpw", b"").is_err());
+
+    // Valid .rpw and .onnx files imported atomically with no leftover .part files
+    let info =
+        import_kws_model_bytes(dir.path(), "pentelho.rpw", b"RPW-MODEL-DATA").expect("import .rpw");
+    assert_eq!(info.id, "pentelho.rpw");
+    assert_eq!(info.provider, "rustpotter");
+    assert_eq!(info.kind, "kws");
+    assert!(dir.path().join("models/kws/pentelho.rpw").is_file());
+    assert!(!dir.path().join("models/kws/pentelho.rpw.part").exists());
+}

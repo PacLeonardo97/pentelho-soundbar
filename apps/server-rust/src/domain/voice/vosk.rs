@@ -1,69 +1,120 @@
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 
 use crate::domain::voice::bootstrap::{resolve_venv_dir, resolve_vosk_python_bin};
+use crate::domain::voice::engine::WorkerSupervisorPolicy;
 use crate::domain::voice::ports::{
     RecognitionHypothesis, SpeechRecognizer, VOICE_SAMPLE_RATE_HZ, VoiceProvider,
 };
 use crate::domain::voice::trigger_engine::normalize_text;
+use crate::domain::voice::worker_ipc::SupervisedIpcWorker;
 use crate::infrastructure::repositories::voice_triggers::VoiceTrigger;
 use crate::shared::error::{AppError, AppResult};
 
 pub const DEFAULT_VOSK_MODEL_NAME: &str = "vosk-model-small-pt-0.3";
 
-/// Python snippet executed offline with the `vosk` wheel (Linux ARM64 / Raspberry Pi 5 & macOS).
-/// Reads raw 16 kHz mono s16le PCM from stdin and outputs a single JSON object `{text, confidence}`.
-const VOSK_RUNNER_SCRIPT: &str = r#"
-import json, sys
+/// Persistent NDJSON IPC worker for offline Vosk (`vosk-model-small-pt-0.3`).
+/// Loads `Model(model_path)` ONCE into resident memory and serves requests over stdin/stdout,
+/// eliminating per-utterance Python process startup and model reload overhead.
+const VOSK_PERSISTENT_WORKER_SCRIPT: &str = r#"
+import base64, json, sys
 from vosk import Model, KaldiRecognizer, SetLogLevel
 
 SetLogLevel(-1)
 model_path = sys.argv[1]
 sample_rate = int(sys.argv[2])
-grammar_json = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
-
 model = Model(model_path)
-rec = KaldiRecognizer(model, sample_rate, grammar_json) if grammar_json else KaldiRecognizer(model, sample_rate)
-rec.SetWords(True)
 
-pcm = sys.stdin.buffer.read()
-chunk = 4000
-for i in range(0, len(pcm), chunk):
-    rec.AcceptWaveform(pcm[i:i+chunk])
-
-res = json.loads(rec.FinalResult())
-text = (res.get("text") or "").strip()
-words = res.get("result") or []
-if words:
-    confs = [float(w["conf"]) for w in words if "conf" in w]
-    conf = (sum(confs) / len(confs)) if confs else None
-else:
-    conf = None
-print(json.dumps({"text": text, "confidence": conf}))
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+        op = req.get("op")
+        if op == "ping":
+            print(json.dumps({"ok": True, "text": "", "confidence": None}), flush=True)
+            continue
+        if op == "shutdown":
+            print(json.dumps({"ok": True, "text": "", "confidence": None}), flush=True)
+            break
+        grammar = req.get("grammar")
+        grammar_json = json.dumps(grammar) if grammar else None
+        rec = KaldiRecognizer(model, sample_rate, grammar_json) if grammar_json else KaldiRecognizer(model, sample_rate)
+        rec.SetWords(True)
+        pcm = base64.b64decode(req.get("pcm_b64") or "")
+        chunk = 4000
+        for i in range(0, len(pcm), chunk):
+            rec.AcceptWaveform(pcm[i:i+chunk])
+        res = json.loads(rec.FinalResult())
+        text = (res.get("text") or "").strip()
+        words = res.get("result") or []
+        if words:
+            confs = [float(w["conf"]) for w in words if "conf" in w]
+            conf = (sum(confs) / len(confs)) if confs else None
+        else:
+            conf = None
+        print(json.dumps({"ok": True, "text": text, "confidence": conf}), flush=True)
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc), "text": "", "confidence": None}), flush=True)
 "#;
+
+#[derive(Debug, Serialize)]
+struct VoskIpcRequest<'a> {
+    op: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grammar: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pcm_b64: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 struct VoskJsonOutput {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
     text: String,
+    #[serde(default)]
     confidence: Option<f64>,
 }
 
 /// Offline Vosk recognizer configured for `vosk-model-small-pt-0.3`.
-/// Supports both restricted grammar (default) and free recognition (optional).
-#[derive(Debug, Clone)]
+/// Keeps the Vosk model resident inside a supervised persistent IPC worker across utterances.
+#[derive(Clone)]
 pub struct VoskRecognizer {
     explicit_python_bin: Option<String>,
     venv_dir: PathBuf,
     model_path: PathBuf,
     model_name: String,
+    worker: Arc<Mutex<SupervisedIpcWorker>>,
+}
+
+impl std::fmt::Debug for VoskRecognizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoskRecognizer")
+            .field("model_name", &self.model_name)
+            .field("model_path", &self.model_path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl VoskRecognizer {
+    fn new_worker() -> Arc<Mutex<SupervisedIpcWorker>> {
+        Arc::new(Mutex::new(SupervisedIpcWorker::new(
+            "vosk-ipc-worker",
+            WorkerSupervisorPolicy::default(),
+            Duration::from_secs(10),
+        )))
+    }
+
     #[must_use]
     pub fn from_env(data_root: &Path) -> Self {
         let explicit_python_bin = std::env::var("VOSK_PYTHON_BIN")
@@ -82,6 +133,7 @@ impl VoskRecognizer {
             venv_dir,
             model_path,
             model_name,
+            worker: Self::new_worker(),
         }
     }
 
@@ -92,6 +144,7 @@ impl VoskRecognizer {
             venv_dir: PathBuf::new(),
             model_path,
             model_name,
+            worker: Self::new_worker(),
         }
     }
 
@@ -119,54 +172,48 @@ impl VoskRecognizer {
         }
 
         let python_bin = self.python_bin();
+        let model_path = self.model_path.clone();
         let started = Instant::now();
-        let mut cmd = Command::new(&python_bin);
-        cmd.arg("-c")
-            .arg(VOSK_RUNNER_SCRIPT)
-            .arg(&self.model_path)
-            .arg(VOICE_SAMPLE_RATE_HZ.to_string());
 
-        if let Some(phrases) = grammar {
-            let grammar_json = serde_json::to_string(phrases).map_err(|err| {
-                AppError::internal(format!("Falha ao serializar gramática Vosk: {err}"))
-            })?;
-            cmd.arg(grammar_json);
+        let mut bytes = Vec::with_capacity(pcm_16k_mono.len() * 2);
+        for &sample in pcm_16k_mono {
+            bytes.extend_from_slice(&sample.to_le_bytes());
         }
+        let pcm_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
 
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                AppError::service_unavailable(format!(
-                    "Falha ao iniciar runtime Vosk ({python_bin}): {err}"
-                ))
+        let parsed: VoskJsonOutput = {
+            let mut worker = self
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            worker.ensure_started(|| {
+                let mut cmd = Command::new(&python_bin);
+                cmd.arg("-u")
+                    .arg("-c")
+                    .arg(VOSK_PERSISTENT_WORKER_SCRIPT)
+                    .arg(&model_path)
+                    .arg(VOICE_SAMPLE_RATE_HZ.to_string());
+                cmd
             })?;
+            worker.request(
+                &VoskIpcRequest {
+                    op: "recognize",
+                    grammar,
+                    pcm_b64: Some(pcm_b64),
+                },
+                Some(Duration::from_secs(10)),
+            )?
+        };
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let mut bytes = Vec::with_capacity(pcm_16k_mono.len() * 2);
-            for &sample in pcm_16k_mono {
-                bytes.extend_from_slice(&sample.to_le_bytes());
-            }
-            stdin.write_all(&bytes).map_err(|err| {
-                AppError::service_unavailable(format!("Falha ao enviar PCM ao Vosk: {err}"))
-            })?;
-        }
-
-        let output = child.wait_with_output().map_err(|err| {
-            AppError::service_unavailable(format!("Falha ao aguardar Vosk: {err}"))
-        })?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        if !parsed.ok {
             return Err(AppError::service_unavailable(format!(
                 "Erro no reconhecedor Vosk: {}",
-                stderr.trim()
+                parsed
+                    .error
+                    .unwrap_or_else(|| "erro desconhecido".to_owned())
             )));
         }
 
-        let parsed: VoskJsonOutput = serde_json::from_slice(&output.stdout)
-            .map_err(|err| AppError::internal(format!("Resposta JSON inválida do Vosk: {err}")))?;
         let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
 
         // Unknown confidence (`None`) MUST NEVER be inflated to 1.0 — treat as 0.0 so

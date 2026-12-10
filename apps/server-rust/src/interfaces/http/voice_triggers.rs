@@ -16,9 +16,9 @@ use crate::domain::voice::engine::{
     VoiceSessionSnapshot, parse_wav_to_canonical_16k_mono,
 };
 use crate::domain::voice::models::{
-    InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
-    cancel_model_download, list_voice_models_with_runtime, remove_installed_model_checked,
-    start_catalog_model_install, start_external_model_install,
+    InstallExternalVoiceModelRequest, MAX_KWS_MODEL_BYTES, VoiceModelDownloadProgress,
+    VoiceModelInfo, cancel_model_download, import_kws_model_bytes, list_voice_models_with_runtime,
+    remove_installed_model_checked, start_catalog_model_install, start_external_model_install,
 };
 use crate::domain::voice::ports::VoiceProvider;
 use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
@@ -59,6 +59,13 @@ pub struct InstallVoiceModelRequest {
 pub struct CancelVoiceModelRequest {
     pub provider: String,
     pub id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportKwsModelRequest {
+    pub filename: String,
+    pub data_base64: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -236,6 +243,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/voice-triggers/models/install-external",
             post(install_external_model),
+        )
+        .route(
+            "/api/voice-triggers/models/import-kws",
+            post(import_kws_model),
         )
         .route("/api/voice-triggers/models/cancel", post(cancel_model))
         .route(
@@ -863,6 +874,33 @@ pub async fn install_external_model(
 ) -> AppResult<Json<VoiceModelDownloadProgress>> {
     let progress = start_external_model_install(state, &body)?;
     Ok(Json(progress))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/import-kws",
+    request_body = ImportKwsModelRequest,
+    responses(
+        (status = 200, body = VoiceModelInfo),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn import_kws_model(
+    State(state): State<AppState>,
+    Json(body): Json<ImportKwsModelRequest>,
+) -> AppResult<Json<VoiceModelInfo>> {
+    let max_b64 = (MAX_KWS_MODEL_BYTES * 4) / 3 + 64;
+    let trimmed = body.data_base64.trim();
+    if trimmed.is_empty() || trimmed.len() > max_b64 {
+        return Err(AppError::bad_request(
+            "Conteúdo base64 do modelo KWS inválido ou acima de 50 MiB",
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|err| AppError::bad_request(format!("Base64 inválido: {err}")))?;
+    let info = import_kws_model_bytes(&state.env.storage.data_root, &body.filename, &bytes)?;
+    Ok(Json(info))
 }
 
 #[utoipa::path(

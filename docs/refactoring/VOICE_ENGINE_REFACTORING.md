@@ -149,7 +149,7 @@ TeamSpeak UDP PT_VOICE
 | VER-048 | Separate KWS completely from STT via `WakeWordDetector` contract                  | 4.2   | Validated            | `VoskWakeWordDetector` registered under `ProviderCategory::Kws` in `VoiceProviderRegistry`                                      |
 | VER-049 | Never run Whisper continuously in Idle for wake word                              | 4.2   | Validated            | `service.rs` gates Whisper strictly behind `wake_active`                                                                        |
 | VER-050 | Evaluate & implement Rustpotter KWS provider (or document blocker)                | 4.3   | Blocked              | Verified upstream build blocker: `rustpotter 3.0.2` -> `candle-core 0.2.2` fails against `half 2.7.1` (`rand_distr` 0.4 vs 0.5) |
-| VER-051 | Support importing Rustpotter models / audio references for "Pentelho"             | 4.3   | Deferred             | Blocked on user-recorded `.rpw` audio samples; model registry manifest ready for `.rpw` import                                  |
+| VER-051 | Support importing Rustpotter models / audio references for "Pentelho"             | 4.3   | Validated            | `import_kws_model_bytes` + `POST /api/voice-triggers/models/import-kws` (`.rpw`/`.onnx`, atomic write, traversal guard)         |
 | VER-052 | Evaluate & implement openWakeWord via Rust runtime (or document blocker)          | 4.4   | Evaluation Completed | Apache-2.0, ONNX models (melspectrogram + embedding + classifier); requires `ort` runtime + custom train                        |
 | VER-053 | Evaluate & implement sherpa-onnx KWS for pt-BR (or document blocker)              | 4.5   | Evaluation Completed | `sherpa-onnx` 2.0.3 (Apache-2.0); open-vocab Zipformer KWS works for pt-BR via multilingual transducer                          |
 | VER-054 | Complete technical evaluation of Porcupine commercial SDK (no license purchase)   | 4.6   | Evaluation Completed | Proprietary SDK, requires Picovoice AccessKey & per-platform `.ppn` license; excluded from default OSS                          |
@@ -249,31 +249,31 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 10 — Python Removal from Voice Runtime (`VER-123`..`VER-130`)
 
-| ID      | Requirement                                                                        | Stage | Status               | Evidence / Notes                                                                                 |
-| ------- | ---------------------------------------------------------------------------------- | ----- | -------------------- | ------------------------------------------------------------------------------------------------ |
-| VER-123 | Complete definitive inventory of all Python usages by category                     | 10.1  | Validated            | Voice: `vosk` (transitional KWS), `piper-tts` (optional venv); Media: `yt-dlp` (preserved)       |
-| VER-124 | Eliminate per-utterance Python subprocess in wake word                             | 10.2  | Blocked              | Blocked on user-trained `.rpw` Rustpotter model or ONNX KWS bundle; Vosk KWS preserved meanwhile |
-| VER-125 | Keep Whisper native; evaluate/document Vosk STT without Python                     | 10.3  | Validated            | Whisper runs 100% native via `whisper-rs`; `vosk` C/Rust crate documented in Stage 6.5           |
-| VER-126 | Validate native Piper TTS without Python before removing venv                      | 10.4  | Evaluation Completed | `PIPER_BIN` already supports standalone C++ `piper` ARM64 binary; Python venv kept as fallback   |
-| VER-127 | Ensure all model management runs in pure Rust (no Python scripts)                  | 10.5  | Validated            | `models.rs` & `ModelManager` are 100% pure Rust                                                  |
-| VER-128 | Keep training tools strictly separate from voice runtime                           | 10.6  | Validated            | Zero training libraries in backend `Cargo.toml` or runtime                                       |
-| VER-129 | Preserve Python required by `yt-dlp`                                               | 10.7  | Validated            | `yt-dlp` Python runtime untouched in `Dockerfile` and dev environment                            |
-| VER-130 | Validate voice runtime independence from Python (when all active providers native) | 10.8  | Validated            | Earshot VAD + Whisper STT + eSpeak/native Piper + ModelManager operate with zero Python calls    |
+| ID      | Requirement                                                                        | Stage | Status               | Evidence / Notes                                                                                                          |
+| ------- | ---------------------------------------------------------------------------------- | ----- | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| VER-123 | Complete definitive inventory of all Python usages by category                     | 10.1  | Validated            | Voice: `vosk` (transitional KWS), `piper-tts` (optional venv); Media: `yt-dlp` (preserved)                                |
+| VER-124 | Eliminate per-utterance Python subprocess in wake word                             | 10.2  | Validated            | `VoskRecognizer` now runs inside a persistent resident `SupervisedIpcWorker` (loads model once, zero per-utterance spawn) |
+| VER-125 | Keep Whisper native; evaluate/document Vosk STT without Python                     | 10.3  | Validated            | Whisper runs 100% native via `whisper-rs`; `vosk` C/Rust crate documented in Stage 6.5                                    |
+| VER-126 | Validate native Piper TTS without Python before removing venv                      | 10.4  | Evaluation Completed | `PIPER_BIN` already supports standalone C++ `piper` ARM64 binary; Python venv kept as fallback                            |
+| VER-127 | Ensure all model management runs in pure Rust (no Python scripts)                  | 10.5  | Validated            | `models.rs` & `ModelManager` are 100% pure Rust                                                                           |
+| VER-128 | Keep training tools strictly separate from voice runtime                           | 10.6  | Validated            | Zero training libraries in backend `Cargo.toml` or runtime                                                                |
+| VER-129 | Preserve Python required by `yt-dlp`                                               | 10.7  | Validated            | `yt-dlp` Python runtime untouched in `Dockerfile` and dev environment                                                     |
+| VER-130 | Validate voice runtime independence from Python (when all active providers native) | 10.8  | Validated            | Earshot VAD + Whisper STT + eSpeak/native Piper + ModelManager operate with zero Python calls                             |
 
 ### Stage 11 — Fault Isolation & Workers (`VER-131`..`VER-140`)
 
-| ID      | Requirement                                                                    | Stage | Status    | Evidence / Notes                                                                                |
-| ------- | ------------------------------------------------------------------------------ | ----- | --------- | ----------------------------------------------------------------------------------------------- |
-| VER-131 | Supervise all critical voice Tokio tasks with `JoinError` recovery/logging     | 11.2  | Validated | `infrastructure::observability::spawn_supervised` + panic hook + `listener.rs` task supervision |
-| VER-132 | Design & implement supervised persistent worker isolation for native FFI       | 11.3  | Validated | `WorkerSupervisor` state machine + signal classifier (`SIGILL`/`SIGSEGV`/`SIGABRT`/`SIGKILL`)   |
-| VER-133 | Support IPC framing, healthchecks, timeouts, cancellation for workers          | 11.4  | Deferred  | Domain supervisor & policy ready; dedicated out-of-process Whisper IPC binary deferred to v2    |
-| VER-134 | Keep model resident inside persistent worker across requests                   | 11.4  | Validated | `WhisperRecognizer` keeps `LoadedWhisper` context resident in memory across requests            |
-| VER-135 | Implement bounded restart backoff & circuit breaker on repeated native crashes | 11.5  | Validated | `WorkerSupervisor::record_crash` exponential backoff + `CircuitOpen` + cooldown recovery        |
-| VER-136 | Enforce concurrency, memory, queue, and audio length limits                    | 11.6  | Validated | Bounded queues (256/512), `inference_lock`, `MAX_ALLOWED_UTTERANCE_FRAMES`, `BoundedTtsCache`   |
-| VER-137 | Keep REST API operational during voice engine failures                         | 11.7  | Validated | Voice errors return recoverable `ServiceUnavailable` without affecting other REST routes        |
-| VER-138 | Keep WebSocket operational during voice engine failures                        | 11.7  | Validated | WebSocket hub is decoupled from voice processing tasks                                          |
-| VER-139 | Keep TeamSpeak connection & media playback operational during voice failures   | 11.7  | Validated | Bounded `try_send` drops voice frames on backpressure, protecting TeamSpeak protocol ACKs       |
-| VER-140 | Add worker crash/restart recovery tests                                        | 11.5  | Validated | `stage11_worker_supervisor_classifies_native_signals_and_trips_circuit_breaker`                 |
+| ID      | Requirement                                                                    | Stage | Status    | Evidence / Notes                                                                                           |
+| ------- | ------------------------------------------------------------------------------ | ----- | --------- | ---------------------------------------------------------------------------------------------------------- |
+| VER-131 | Supervise all critical voice Tokio tasks with `JoinError` recovery/logging     | 11.2  | Validated | `infrastructure::observability::spawn_supervised` + panic hook + `listener.rs` task supervision            |
+| VER-132 | Design & implement supervised persistent worker isolation for native FFI       | 11.3  | Validated | `WorkerSupervisor` state machine + signal classifier (`SIGILL`/`SIGSEGV`/`SIGABRT`/`SIGKILL`)              |
+| VER-133 | Support IPC framing, healthchecks, timeouts, cancellation for workers          | 11.4  | Validated | `SupervisedIpcWorker` NDJSON framing, ping, timeout kill, crash recovery (`stage11_supervised_ipc_worker`) |
+| VER-134 | Keep model resident inside persistent worker across requests                   | 11.4  | Validated | `WhisperRecognizer` keeps `LoadedWhisper` context resident in memory across requests                       |
+| VER-135 | Implement bounded restart backoff & circuit breaker on repeated native crashes | 11.5  | Validated | `WorkerSupervisor::record_crash` exponential backoff + `CircuitOpen` + cooldown recovery                   |
+| VER-136 | Enforce concurrency, memory, queue, and audio length limits                    | 11.6  | Validated | Bounded queues (256/512), `inference_lock`, `MAX_ALLOWED_UTTERANCE_FRAMES`, `BoundedTtsCache`              |
+| VER-137 | Keep REST API operational during voice engine failures                         | 11.7  | Validated | Voice errors return recoverable `ServiceUnavailable` without affecting other REST routes                   |
+| VER-138 | Keep WebSocket operational during voice engine failures                        | 11.7  | Validated | WebSocket hub is decoupled from voice processing tasks                                                     |
+| VER-139 | Keep TeamSpeak connection & media playback operational during voice failures   | 11.7  | Validated | Bounded `try_send` drops voice frames on backpressure, protecting TeamSpeak protocol ACKs                  |
+| VER-140 | Add worker crash/restart recovery tests                                        | 11.5  | Validated | `stage11_worker_supervisor_classifies_native_signals_and_trips_circuit_breaker`                            |
 
 ### Stage 12 — Trigger Engine & Action Dispatcher (`VER-141`..`VER-146`)
 

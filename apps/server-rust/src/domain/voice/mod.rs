@@ -13,3 +13,4 @@ pub mod vad;
 pub mod vosk;
 pub mod wake_word;
 pub mod whisper;
+pub mod worker_ipc;
