@@ -155,3 +155,6 @@ mod models;
 
 #[path = "voice_triggers/observability.rs"]
 mod observability;
+
+#[path = "voice_triggers/tts_baseline.rs"]
+mod tts_baseline;

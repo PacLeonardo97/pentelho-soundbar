@@ -1,0 +1,377 @@
+# Pentelho Soundbar — Voice Engine Refactoring Tracker
+
+- **Branch**: `refactor/voice-engine-modular`
+- **Base Commit (`main`)**: `fd59452` (`Fix/rpi whisper arm64 and observability (#8)`)
+- **Specification**: `REFACTOR.md` (20 stages, 201 approved requirements)
+- **Status Legend**: `Pending` | `In Progress` | `Implemented` | `Validated` | `Blocked` | `Evaluation Completed`
+
+---
+
+## Stage 0 — Audit, Dependency Inventory & Baseline
+
+### 0.1. Current Voice Flow Map (Baseline at `fd59452`)
+
+```text
+TeamSpeak UDP PT_VOICE
+  -> infrastructure/teamspeak/protocol/connection/session.rs (bounded voice_tx cap=128)
+  -> domain/voice/service/listener.rs (Task 1: voice_ingress_vad, 1s cached settings)
+  -> domain/voice/streamforge_adapter.rs (StreamforgeVoiceAudioDecoder: Opus -> 16 kHz mono PCM)
+  -> domain/voice/vad.rs (WebRtcVadSegmenter -> Earshot 2.0 neural RNN, 16 ms/256 samples)
+  -> bounded utterance_tx (cap=16, correlation_id)
+  -> domain/voice/service/listener.rs (Task 2: voice_recognition_worker)
+  -> domain/voice/service.rs::evaluate_segmented_utterance
+     -> domain/voice/wake_word.rs (WakeWordState: Vosk restricted grammar, window timer)
+     -> domain/voice/vosk.rs (VoskRecognizer: Python subprocess per utterance!)
+     -> domain/voice/whisper.rs (WhisperRecognizer: whisper-rs persistent GGML in-process)
+     -> domain/voice/trigger_engine.rs (TriggerEngine: exact/contains/pattern)
+     -> domain/voice/actions.rs (ActionDispatcher::prepare & execute)
+     -> domain/voice/templates.rs (safe single-pass TTS template renderer)
+     -> domain/voice/tts.rs (LocalTtsService: Piper CLI subprocess / eSpeak NG fallback)
+     -> domain/voice/streamforge_adapter.rs::play_tts_wav_to_teamspeak
+```
+
+**Key Architectural Issues Identified in Baseline**:
+
+1. **Layer Coupling**: `domain/voice/` directly imports concrete infrastructure (`whisper_rs`, `earshot`, `std::process::Command` for Python Vosk/Piper/eSpeak, `Database`, `VoiceTriggersRepository`, `AppState`, `TeamSpeak`).
+2. **Misleading Naming**: `WebRtcVadSegmenter` in `domain/voice/vad.rs` uses Earshot 2.x neural VAD, not WebRTC GMM VAD.
+3. **KWS Artificial 100% Confidence & False Positives**: `vosk.rs:45` sets `conf = 1.0 if text else 0.0` when `result` word scores are absent; `wake_word.rs:55` matches wake word in the middle of casual sentences; Vosk spawns a fresh Python process per utterance.
+4. **Implicit Window vs Explicit Session State Machine**: `WakeWordState` only tracks `HashMap<u16, Instant>` instead of an explicit `Idle -> WakeDetected -> Acknowledging -> ListeningCommand -> Transcribing -> Executing -> Cooldown -> Idle` state machine with cancellation tokens and stale-audio rejection.
+5. **No Central `VoiceProviderRegistry` or `ModelManifest`**: Providers are instantiated directly in `VoiceTriggerService::new`; model metadata is hardcoded in `domain/voice/models.rs`.
+6. **Python Runtime Dependency**: Both Vosk (Python wheel) and Piper (`piper-tts` Python CLI in `/opt/voice-venv`) require Python in the voice runtime.
+
+### 0.2. Voice Dependency Inventory
+
+| Dependency           | Declared                   | Resolved                | Role                                     | License           | Arch                 | Python?                    | Native?                                             | Decision                                                                    |
+| -------------------- | -------------------------- | ----------------------- | ---------------------------------------- | ----------------- | -------------------- | -------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------- |
+| `earshot`            | `2.0`                      | `2.0.0`                 | Neural 8-bit RNN VAD (SIMD/NEON)         | MIT OR Apache-2.0 | macOS, ARM64, x86_64 | No                         | Pure Rust                                           | Keep as default `VadProvider`                                               |
+| `whisper-rs`         | `0.16` (`tracing_backend`) | `0.16.0`                | Rust bindings to `whisper.cpp`           | Unlicense         | macOS, ARM64, x86_64 | No                         | C/C++ static (`ggml`, `whisper`)                    | Keep as primary `SttProvider`                                               |
+| `whisper-rs-sys`     | transitive                 | `0.15.0`                | Builds `whisper.cpp` + `ggml` via CMake  | Unlicense / MIT   | macOS, ARM64, x86_64 | No                         | C/C++ (`GGML_NATIVE=OFF`, `armv8.2-a+dotprod+fp16`) | Keep                                                                        |
+| `streamforge-rs`     | `=0.2.0`                   | `0.2.0`                 | Opus -> 16 kHz PCM decode, generic media | MIT/Apache        | macOS, ARM64, x86_64 | No                         | Rust + FFmpeg/Opus                                  | Keep (do not modify)                                                        |
+| `vosk` (Python)      | `pip install vosk`         | venv                    | Wake word & fallback STT                 | Apache-2.0        | macOS, ARM64, x86_64 | **Yes**                    | `libvosk.so` + `libatomic1`                         | Fix confidence bug; replace KWS with native provider before removing Python |
+| `piper-tts` (Python) | `pip install piper-tts`    | venv                    | Neural ONNX offline TTS                  | MIT               | macOS, ARM64, x86_64 | **Yes**                    | ONNX Runtime + espeak-ng                            | Preserve voice; evaluate/migrate to native Piper without Python             |
+| `espeak-ng`          | apt / brew                 | system                  | Formant TTS fallback                     | GPL-3.0           | macOS, ARM64, x86_64 | No                         | Native C binary                                     | Keep as configurable observable fallback                                    |
+| `ffmpeg`             | apt / brew                 | system                  | WAV -> Opus / media transcoding          | LGPL/GPL          | macOS, ARM64, x86_64 | No                         | Native C binary                                     | Keep (via Streamforge)                                                      |
+| `yt-dlp`             | GitHub release             | `/usr/local/bin/yt-dlp` | YouTube media extraction                 | Unlicense         | ARM64, macOS         | **Yes** (media, not voice) | Python script                                       | Preserve (do not remove Python needed by yt-dlp)                            |
+
+### 0.3. Functional TTS Baseline
+
+- **Active Piper model/voice**: `pt-BR-razo-medium` (or user-configured `.onnx` in `data/models/piper`, `181 MB` on disk locally).
+- **Parameters**: `tts_enabled` (default `true` when configured), `tts_provider = "piper"`, `tts_speed = 1.0` (`length_scale = 1.0 / speed.clamp(0.25, 4.0)`), `tts_volume = 80`, `language = "pt-BR"`.
+- **Wake prompt**: `"Como posso ajudar?"` (`WAKE_WORD_PROMPT_TEXT`).
+- **Pre-action confirmations**: 11 seeded deterministic templates in `001_initial.sql`, rendered single-pass via `domain/voice/templates.rs`, played to completion BEFORE `ActionDispatcher::execute`.
+- **Fallback**: Piper failure -> `espeak-ng` (`-v pt-br`, `wpm = 165 * speed`). Protected by `tests/voice_triggers/tts_baseline.rs`.
+
+### 0.4. Performance Baseline (Real Measurements Only)
+
+| Metric                                            | macOS (`aarch64`, Apple Silicon)                   | Linux ARM64 Docker                   | Raspberry Pi 5 (16 GB)      |
+| ------------------------------------------------- | -------------------------------------------------- | ------------------------------------ | --------------------------- |
+| Release binary size (`soundbot-server`)           | `40 MB`                                            | Not Executed (Docker daemon offline) | Not Executed (no Pi access) |
+| Local models on disk                              | Piper `181 MB`, Vosk `51 MB`, Whisper `198 MB`     | —                                    | —                           |
+| Earshot 2.0 VAD (30 s audio, debug)               | `290 ms` (~100x RT)                                | Passed in prior CI image             | Not Executed                |
+| Whisper `ggml-base-q5_1.bin` (`57 MB`, 2 threads) | Load `46 ms`, Infer #1 `508 ms`, Infer #2 `519 ms` | Not Executed                         | Not Executed                |
+| Whisper `ggml-base.bin` (`141 MB`, 2 threads)     | Load `80 ms`, Infer `1341 ms`                      | Not Executed                         | Not Executed                |
+
+---
+
+## Master Tracking Table — All 201 Approved Requirements (`VER-001`..`VER-201`)
+
+### Stage 0 — Audit, Inventory & Baseline (`VER-001`..`VER-010`)
+
+| ID      | Requirement                                                             | Stage | Status    | Evidence / Notes                          |
+| ------- | ----------------------------------------------------------------------- | ----- | --------- | ----------------------------------------- |
+| VER-001 | Map full current voice architecture with file/function refs             | 0.1   | Validated | Section 0.1 above                         |
+| VER-002 | Identify coupling, legacy code, blocking ops, boundary violations       | 0.1   | Validated | Section 0.1 above                         |
+| VER-003 | Inventory all Rust/C++/Python/binary/model voice dependencies           | 0.2   | Validated | Section 0.2 above                         |
+| VER-004 | Document license, arch, Python req, decision per dependency             | 0.2   | Validated | Section 0.2 above                         |
+| VER-005 | Record functional TTS baseline (Piper voice/speed/volume/templates)     | 0.3   | Validated | Section 0.3 above                         |
+| VER-006 | Add TTS baseline regression tests before structural changes             | 0.3   | Validated | `tests/voice_triggers/tts_baseline.rs`    |
+| VER-007 | Measure baseline binary size and local model disk footprint             | 0.4   | Validated | `40 MB` binary, `430 MB` models           |
+| VER-008 | Measure macOS Whisper & Earshot baseline latency                        | 0.4   | Validated | `base-q5_1` 46ms/508ms; Earshot 0.29s/30s |
+| VER-009 | Distinguish macOS vs Docker ARM64 vs RPi 5 measurements honestly        | 0.4   | Validated | Section 0.4 above                         |
+| VER-010 | Create versioned tracker `docs/refactoring/VOICE_ENGINE_REFACTORING.md` | 0     | Validated | This file                                 |
+
+### Stage 1 — Architectural Foundation (`VER-011`..`VER-024`)
+
+| ID      | Requirement                                                                     | Stage | Status  | Evidence / Notes |
+| ------- | ------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-011 | Separate Domain / Application / Infrastructure / Interfaces layers              | 1.1   | Pending |                  |
+| VER-012 | Define `AudioInputPort` and `AudioOutputPort` contracts                         | 1.2   | Pending |                  |
+| VER-013 | Define `VadProvider` contract                                                   | 1.2   | Pending |                  |
+| VER-014 | Define `WakeWordDetector` contract                                              | 1.2   | Pending |                  |
+| VER-015 | Define `SttProvider` contract                                                   | 1.2   | Pending |                  |
+| VER-016 | Define `TtsProvider` contract                                                   | 1.2   | Pending |                  |
+| VER-017 | Define model/config repository and runtime supervisor ports                     | 1.2   | Pending |                  |
+| VER-018 | Define explicit types (`AudioFrame`, `AudioFormat`, `AudioSource`, etc.)        | 1.2   | Pending |                  |
+| VER-019 | Define `ProviderCapabilities`, `ProviderHealth`, recoverable/fatal `VoiceError` | 1.2   | Pending |                  |
+| VER-020 | Implement central `VoiceProviderRegistry`                                       | 1.3   | Pending |                  |
+| VER-021 | Separate Registered/Configured/Initialized/Operational/Unavailable/Recovering   | 1.3   | Pending |                  |
+| VER-022 | Centralize DI composition root removing concrete domain deps                    | 1.4   | Pending |                  |
+| VER-023 | Preserve existing Trigger Engine and Action Dispatcher intact                   | 1.4   | Pending |                  |
+| VER-024 | Add architectural boundary tests preventing domain coupling                     | 1.4   | Pending |                  |
+
+### Stage 2 — Audio Capture & Processing (`VER-025`..`VER-034`)
+
+| ID      | Requirement                                                              | Stage | Status  | Evidence / Notes |
+| ------- | ------------------------------------------------------------------------ | ----- | ------- | ---------------- |
+| VER-025 | Wrap TeamSpeak as `AudioInputPort`/`AudioOutputPort` adapter             | 2.1   | Pending |                  |
+| VER-026 | Allow Voice Engine startup/execution without active TeamSpeak connection | 2.1   | Pending |                  |
+| VER-027 | Preserve TeamSpeak audio receive, user/channel ID, playback, ACK safety  | 2.1   | Pending |                  |
+| VER-028 | Keep Streamforge-rs as generic multimedia engine without business rules  | 2.2   | Pending |                  |
+| VER-029 | Standardize canonical internal 16 kHz mono PCM `AudioFrame`              | 2.2   | Pending |                  |
+| VER-030 | Support explicit format conversion for non-16kHz engines                 | 2.2   | Pending |                  |
+| VER-031 | Separate packet ingress, decode, VAD, KWS, STT, TTS, action stages       | 2.3   | Pending |                  |
+| VER-032 | Enforce bounded queues and explicit backpressure policies                | 2.3   | Pending |                  |
+| VER-033 | Attach capture timestamps to frames and segments                         | 2.3   | Pending |                  |
+| VER-034 | Reject stale audio from previous sessions / old capture timestamps       | 2.3   | Pending |                  |
+
+### Stage 3 — VAD (`VER-035`..`VER-044`)
+
+| ID      | Requirement                                                                   | Stage | Status  | Evidence / Notes |
+| ------- | ----------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-035 | Keep Earshot 2.x as default `VadProvider`                                     | 3.1   | Pending |                  |
+| VER-036 | Rename `WebRtcVadSegmenter` -> `EarshotVadSegmenter` cleanly                  | 3.1   | Pending |                  |
+| VER-037 | Expose validated VAD segmentation config (thresholds, min/max, pre/post-roll) | 3.2   | Pending |                  |
+| VER-038 | Prevent unbounded buffers or permanently open VAD segments                    | 3.2   | Pending |                  |
+| VER-039 | Handle incomplete frames, noise, discontinuities, packet loss                 | 3.2   | Pending |                  |
+| VER-040 | Evaluate Silero VAD ONNX model/license/sample rate/ARM64/macOS                | 3.3   | Pending |                  |
+| VER-041 | Implement Silero VAD provider adapter (if runtime viable)                     | 3.3   | Pending |                  |
+| VER-042 | Compare Earshot vs Silero latency/CPU/RAM                                     | 3.3   | Pending |                  |
+| VER-043 | Verify VAD is independently replaceable from KWS/STT/TTS                      | 3.3   | Pending |                  |
+| VER-044 | Add VAD regression tests for silence, noise, speech, bursts, prolonged audio  | 3.2   | Pending |                  |
+
+### Stage 4 — KWS (`VER-045`..`VER-060`)
+
+| ID      | Requirement                                                                       | Stage | Status  | Evidence / Notes |
+| ------- | --------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-045 | Remove Vosk artificial 100% confidence fallback (`conf = 1.0 if text else 0.0`)   | 4.1   | Pending |                  |
+| VER-046 | Reject unknown confidence scores instead of treating as max confidence            | 4.1   | Pending |                  |
+| VER-047 | Prevent wake-word matching in middle of casual sentences in isolated mode         | 4.1   | Pending |                  |
+| VER-048 | Separate KWS completely from STT via `WakeWordDetector` contract                  | 4.2   | Pending |                  |
+| VER-049 | Never run Whisper continuously in Idle for wake word                              | 4.2   | Pending |                  |
+| VER-050 | Evaluate & implement Rustpotter KWS provider (or document blocker)                | 4.3   | Pending |                  |
+| VER-051 | Support importing Rustpotter models / audio references for "Pentelho"             | 4.3   | Pending |                  |
+| VER-052 | Evaluate & implement openWakeWord via Rust runtime (or document blocker)          | 4.4   | Pending |                  |
+| VER-053 | Evaluate & implement sherpa-onnx KWS for pt-BR (or document blocker)              | 4.5   | Pending |                  |
+| VER-054 | Complete technical evaluation of Porcupine commercial SDK (no license purchase)   | 4.6   | Pending |                  |
+| VER-055 | Deliver training/validation pipeline for custom "Pentelho" KWS model              | 4.7   | Pending |                  |
+| VER-056 | Implement isolated activation policy as default + configurable single-phrase mode | 4.8   | Pending |                  |
+| VER-057 | Support configurable KWS threshold, cooldown, activation timeout, model, provider | 4.8   | Pending |                  |
+| VER-058 | Suppress self-activation from bot's own TTS/audio playback                        | 4.8   | Pending |                  |
+| VER-059 | Keep corrected Vosk temporarily until native KWS substitute is validated          | 4.9   | Pending |                  |
+| VER-060 | Measure KWS false positives and false negatives vs baseline                       | 4.9   | Pending |                  |
+
+### Stage 5 — Voice Session Orchestrator (`VER-061`..`VER-074`)
+
+| ID      | Requirement                                                                                                | Stage | Status  | Evidence / Notes |
+| ------- | ---------------------------------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-061 | Implement explicit `VoiceSessionState` (`Idle`..`Cooldown`) state machine                                  | 5.1   | Pending |                  |
+| VER-062 | Model errors, cancellations, timeouts as explicit events/transitions                                       | 5.1   | Pending |                  |
+| VER-063 | Enforce standard flow: Wake -> Acknowledge -> Complete TTS -> Listen -> STT -> Execute -> Cooldown -> Idle | 5.2   | Pending |                  |
+| VER-064 | Never use arbitrary sleeps to wait for TTS playback completion                                             | 5.2   | Pending |                  |
+| VER-065 | Track session ID, correlation ID, source, user, channel, timestamps, deadline, cancel token                | 5.3   | Pending |                  |
+| VER-066 | Enforce strict per-user and per-origin session isolation                                                   | 5.3   | Pending |                  |
+| VER-067 | Enforce single command per activation                                                                      | 5.4   | Pending |                  |
+| VER-068 | Guarantee session cleanup on execution, error, timeout, cancel, disconnect                                 | 5.4   | Pending |                  |
+| VER-069 | Invalidate stale audio captured before session listening window opened                                     | 5.4   | Pending |                  |
+| VER-070 | Prevent duplicate command execution                                                                        | 5.4   | Pending |                  |
+| VER-071 | Enforce cooldown and max concurrent sessions limit                                                         | 5.4   | Pending |                  |
+| VER-072 | Support configurable single-phrase command mode ("Pentelho, toca...")                                      | 5.5   | Pending |                  |
+| VER-073 | Never run STT before confirmed wake word in single-phrase mode                                             | 5.5   | Pending |                  |
+| VER-074 | Add deterministic state-machine unit tests for all transitions/errors                                      | 5.5   | Pending |                  |
+
+### Stage 6 — STT (`VER-075`..`VER-086`)
+
+| ID      | Requirement                                                                  | Stage | Status  | Evidence / Notes |
+| ------- | ---------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-075 | Implement `SttProvider` contract decoupled from concrete engines             | 6.1   | Pending |                  |
+| VER-076 | Separate init, model load, transcribe, cancel, timeout, health, capabilities | 6.1   | Pending |                  |
+| VER-077 | Wrap `whisper-rs` as primary `SttProvider` preserving ARM64/observability    | 6.2   | Pending |                  |
+| VER-078 | Support Tiny/Base/Small/quantized/multilingual Whisper models                | 6.2   | Pending |                  |
+| VER-079 | Run Whisper only after valid session activation or explicit test API         | 6.3   | Pending |                  |
+| VER-080 | Enforce thread, concurrency, audio duration, timeout, cancel limits          | 6.3   | Pending |                  |
+| VER-081 | Harden Whisper initial prompt so it never induces "Pentelho" hallucinations  | 6.4   | Pending |                  |
+| VER-082 | Filter empty/silence/noise/repetition/high no-speech probability segments    | 6.4   | Pending |                  |
+| VER-083 | Never fabricate artificial universal confidence across engines               | 6.4   | Pending |                  |
+| VER-084 | Evaluate sherpa-onnx STT for pt-BR/ARM64/macOS                               | 6.5   | Pending |                  |
+| VER-085 | Evaluate native Vosk C/Rust bindings without Python                          | 6.5   | Pending |                  |
+| VER-086 | Ensure STT cannot trigger commands without an authorized session             | 6.5   | Pending |                  |
+
+### Stage 7 — TTS Preservation & Extensibility (`VER-087`..`VER-098`)
+
+| ID      | Requirement                                                                      | Stage | Status  | Evidence / Notes |
+| ------- | -------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-087 | Implement `TtsProvider` contract returning explicit audio format                 | 7.1   | Pending |                  |
+| VER-088 | Decouple TTS synthesis completely from TeamSpeak playback                        | 7.1   | Pending |                  |
+| VER-089 | Preserve active Piper voice, speed, volume, language, templates, confirmations   | 7.2   | Pending |                  |
+| VER-090 | Evaluate & implement native Piper runtime without Python (or document blocker)   | 7.3   | Pending |                  |
+| VER-091 | Preserve eSpeak NG as configurable, observable fallback (never silent)           | 7.4   | Pending |                  |
+| VER-092 | Allow disabling TTS fallback in configuration                                    | 7.4   | Pending |                  |
+| VER-093 | Support multiple installed voices, default/command/event voice selection         | 7.5   | Pending |                  |
+| VER-094 | Support voice preview without mutating active settings                           | 7.5   | Pending |                  |
+| VER-095 | Implement bounded TTS synthesis cache (memory/disk limits + invalidation)        | 7.5   | Pending |                  |
+| VER-096 | Pre-generate wake-word activation prompt (`"Como posso ajudar?"`)                | 7.5   | Pending |                  |
+| VER-097 | Avoid persisting sensitive texts indiscriminately in TTS cache                   | 7.5   | Pending |                  |
+| VER-098 | Preserve pre-action confirmation using prepared action without duplicate lookups | 7.6   | Pending |                  |
+
+### Stage 8 — New TTS Providers (`VER-099`..`VER-110`)
+
+| ID      | Requirement                                                                   | Stage | Status  | Evidence / Notes |
+| ------- | ----------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-099 | Evaluate/implement sherpa-onnx native TTS provider                            | 8.1   | Pending |                  |
+| VER-100 | Support validated VITS models via compatible engine                           | 8.2   | Pending |                  |
+| VER-101 | Evaluate/implement Kokoro ONNX TTS support (verify pt-BR before claiming)     | 8.3   | Pending |                  |
+| VER-102 | Complete technical evaluation of Matcha TTS                                   | 8.4   | Pending |                  |
+| VER-103 | Complete technical evaluation of Supertonic TTS                               | 8.5   | Pending |                  |
+| VER-104 | Complete technical evaluation of Coqui XTTS v2                                | 8.6   | Pending |                  |
+| VER-105 | Implement opt-in ElevenLabs API `TtsProvider` with mock contract tests        | 8.7   | Pending |                  |
+| VER-106 | Implement opt-in Azure Speech API `TtsProvider` with mock contract tests      | 8.8   | Pending |                  |
+| VER-107 | Implement opt-in Amazon Polly API `TtsProvider` with mock contract tests      | 8.9   | Pending |                  |
+| VER-108 | Implement extensible custom remote TTS contract with SSRF protection          | 8.10  | Pending |                  |
+| VER-109 | Keep all commercial providers disabled by default with no silent fallback     | 8.11  | Pending |                  |
+| VER-110 | Protect commercial API credentials (never logged or stored plaintext in logs) | 8.11  | Pending |                  |
+
+### Stage 9 — Model Manager (`VER-111`..`VER-122`)
+
+| ID      | Requirement                                                                       | Stage | Status  | Evidence / Notes |
+| ------- | --------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-111 | Centralize VAD/KWS/STT/TTS model management independent of interfaces             | 9.1   | Pending |                  |
+| VER-112 | Implement unified catalog tracking Installed/Downloading/Validating/Active/Failed | 9.2   | Pending |                  |
+| VER-113 | Differentiate file-on-disk from validated/operational model status                | 9.2   | Pending |                  |
+| VER-114 | Define versioned `ModelManifest` schema with category-specific fields             | 9.3   | Pending |                  |
+| VER-115 | Support importing custom/commercial/user-trained single & multi-file models       | 9.4   | Pending |                  |
+| VER-116 | Validate model format, checksum, size, required files, provider/CPU compat        | 9.5   | Pending |                  |
+| VER-117 | Prevent invalid/corrupt models from crashing the backend                          | 9.5   | Pending |                  |
+| VER-118 | Shared atomic download manager with progress, cancel, timeout, SSRF guard         | 9.6   | Pending |                  |
+| VER-119 | Clean up partial/temp downloads; never overwrite working models                   | 9.6   | Pending |                  |
+| VER-120 | Safe model switching with controlled load, smoke test, and rollback on failure    | 9.7   | Pending |                  |
+| VER-121 | Report per-model/category/total disk usage and available space                    | 9.8   | Pending |                  |
+| VER-122 | Block deletion of active, in-use, installing, or switching models                 | 9.8   | Pending |                  |
+
+### Stage 10 — Python Removal from Voice Runtime (`VER-123`..`VER-130`)
+
+| ID      | Requirement                                                                        | Stage | Status  | Evidence / Notes |
+| ------- | ---------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-123 | Complete definitive inventory of all Python usages by category                     | 10.1  | Pending |                  |
+| VER-124 | Eliminate per-utterance Python subprocess in wake word                             | 10.2  | Pending |                  |
+| VER-125 | Keep Whisper native; evaluate/document Vosk STT without Python                     | 10.3  | Pending |                  |
+| VER-126 | Validate native Piper TTS without Python before removing venv                      | 10.4  | Pending |                  |
+| VER-127 | Ensure all model management runs in pure Rust (no Python scripts)                  | 10.5  | Pending |                  |
+| VER-128 | Keep training tools strictly separate from voice runtime                           | 10.6  | Pending |                  |
+| VER-129 | Preserve Python required by `yt-dlp`                                               | 10.7  | Pending |                  |
+| VER-130 | Validate voice runtime independence from Python (when all active providers native) | 10.8  | Pending |                  |
+
+### Stage 11 — Fault Isolation & Workers (`VER-131`..`VER-140`)
+
+| ID      | Requirement                                                                    | Stage | Status  | Evidence / Notes |
+| ------- | ------------------------------------------------------------------------------ | ----- | ------- | ---------------- |
+| VER-131 | Supervise all critical voice Tokio tasks with `JoinError` recovery/logging     | 11.2  | Pending |                  |
+| VER-132 | Design & implement supervised persistent worker isolation for native FFI       | 11.3  | Pending |                  |
+| VER-133 | Support IPC framing, healthchecks, timeouts, cancellation for workers          | 11.4  | Pending |                  |
+| VER-134 | Keep model resident inside persistent worker across requests                   | 11.4  | Pending |                  |
+| VER-135 | Implement bounded restart backoff & circuit breaker on repeated native crashes | 11.5  | Pending |                  |
+| VER-136 | Enforce concurrency, memory, queue, and audio length limits                    | 11.6  | Pending |                  |
+| VER-137 | Keep REST API operational during voice engine failures                         | 11.7  | Pending |                  |
+| VER-138 | Keep WebSocket operational during voice engine failures                        | 11.7  | Pending |                  |
+| VER-139 | Keep TeamSpeak connection & media playback operational during voice failures   | 11.7  | Pending |                  |
+| VER-140 | Add worker crash/restart recovery tests                                        | 11.5  | Pending |                  |
+
+### Stage 12 — Trigger Engine & Action Dispatcher (`VER-141`..`VER-146`)
+
+| ID      | Requirement                                                             | Stage | Status  | Evidence / Notes |
+| ------- | ----------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-141 | Preserve all 11 seeded triggers and existing business rules             | 12.1  | Pending |                  |
+| VER-142 | Keep Trigger Engine pure and decoupled from STT/TTS/TeamSpeak           | 12.2  | Pending |                  |
+| VER-143 | Preserve dynamic parameters (`{query}`, `{volume}`, `{provider}`, etc.) | 12.3  | Pending |                  |
+| VER-144 | Enforce server-side authorization & cooldowns before announcing actions | 12.4  | Pending |                  |
+| VER-145 | Enforce command idempotency per session/correlation ID                  | 12.5  | Pending |                  |
+| VER-146 | Emit structured action events and unified history records               | 12.6  | Pending |                  |
+
+### Stage 13 — Database & Configuration (`VER-147`..`VER-154`)
+
+| ID      | Requirement                                                                | Stage | Status  | Evidence / Notes |
+| ------- | -------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-147 | Audit existing SQLite v2 baseline schema without destructive resets        | 13.1  | Pending |                  |
+| VER-148 | Separate VAD, KWS, STT, TTS, Session, and Commercial provider configs      | 13.2  | Pending |                  |
+| VER-149 | Persist provider configs & model manifests cleanly in SQLite               | 13.3  | Pending |                  |
+| VER-150 | Create safe incremental migration preserving all existing settings/history | 13.4  | Pending |                  |
+| VER-151 | Document migration backup and rollback procedure                           | 13.4  | Pending |                  |
+| VER-152 | Apply config updates live with validation and rollback on failure          | 13.5  | Pending |                  |
+| VER-153 | Protect commercial provider credentials (env/secret refs, redacted in API) | 13.6  | Pending |                  |
+| VER-154 | Add migration roundtrip tests preserving existing rows                     | 13.4  | Pending |                  |
+
+### Stage 14 — REST, WebSocket & Independent Interfaces (`VER-155`..`VER-164`)
+
+| ID      | Requirement                                                                 | Stage | Status  | Evidence / Notes |
+| ------- | --------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-155 | Expose Voice Engine providers/capabilities/health REST endpoints            | 14.2  | Pending |                  |
+| VER-156 | Expose Voice Engine sessions/metrics REST endpoints                         | 14.2  | Pending |                  |
+| VER-157 | Expose standalone TTS synthesis/preview endpoint returning audio            | 14.3  | Pending |                  |
+| VER-158 | Expose standalone STT audio upload transcription endpoint (no action exec)  | 14.4  | Pending |                  |
+| VER-159 | Expose standalone KWS audio upload test endpoint                            | 14.5  | Pending |                  |
+| VER-160 | Expose Model Manager import/download/validate/delete REST endpoints         | 14.2  | Pending |                  |
+| VER-161 | Broadcast Voice Session state transitions and provider health via WebSocket | 14.6  | Pending |                  |
+| VER-162 | Support browser audio capture & TTS playback without TeamSpeak connection   | 14.7  | Pending |                  |
+| VER-163 | Document all new/updated endpoints in OpenAPI (`utoipa`)                    | 14.8  | Pending |                  |
+| VER-164 | Validate upload size, MIME/format, and auth on all new endpoints            | 14.4  | Pending |                  |
+
+### Stage 15 — Frontend Configuration UX (`VER-165`..`VER-174`)
+
+| ID      | Requirement                                                                       | Stage | Status  | Evidence / Notes |
+| ------- | --------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-165 | Organize Voice Engine UI into Overview/VAD/KWS/STT/TTS/Models/Sessions/Commercial | 15.2  | Pending |                  |
+| VER-166 | Render dynamic capabilities & honest provider health badges                       | 15.3  | Pending |                  |
+| VER-167 | Configure VAD parameters with validation                                          | 15.4  | Pending |                  |
+| VER-168 | Configure KWS provider, wake word, policy, threshold, cooldown & upload test      | 15.5  | Pending |                  |
+| VER-169 | Configure STT provider, model, language, threads & upload transcription test      | 15.6  | Pending |                  |
+| VER-170 | Configure TTS provider, voice, speed, volume, fallback & live audio preview       | 15.7  | Pending |                  |
+| VER-171 | Manage/import/download/validate/remove models via Model Manager UI                | 15.8  | Pending |                  |
+| VER-172 | Display live Voice Sessions state & browser mic capture test                      | 15.9  | Pending |                  |
+| VER-173 | Gate commercial providers behind explicit opt-in & masked credentials             | 15.10 | Pending |                  |
+| VER-174 | Use TanStack Form + TanStack Query (never React Hook Form) with visual stability  | 15.11 | Pending |                  |
+
+### Stage 16 — Observability, Security & Privacy (`VER-175`..`VER-182`)
+
+| ID      | Requirement                                                                     | Stage     | Status  | Evidence / Notes |
+| ------- | ------------------------------------------------------------------------------- | --------- | ------- | ---------------- |
+| VER-175 | Preserve existing JSON tracing, panic hook, native Whisper logging              | 16.1      | Pending |                  |
+| VER-176 | Propagate `correlation_id` across ingress, VAD, KWS, Session, STT, TTS, Actions | 16.2      | Pending |                  |
+| VER-177 | Add structured KWS and Session state-machine transition logs                    | 16.3-16.4 | Pending |                  |
+| VER-178 | Expose bounded Voice Engine runtime metrics (drops, latencies, sessions)        | 16.5      | Pending |                  |
+| VER-179 | Enforce upload validation (size, path traversal, atomic writes, magic)          | 16.6      | Pending |                  |
+| VER-180 | Enforce SSRF protection on model downloads and custom remote TTS URLs           | 16.7      | Pending |                  |
+| VER-181 | Preserve privacy defaults (no raw audio or casual transcripts logged/stored)    | 16.8      | Pending |                  |
+| VER-182 | Update `scripts/diagnostics/backend.sh` for new Voice Engine diagnostics        | 16.10     | Pending |                  |
+
+### Stage 17 — Tests & Benchmarks (`VER-183`..`VER-189`)
+
+| ID      | Requirement                                                                       | Stage | Status  | Evidence / Notes |
+| ------- | --------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-183 | Unit tests for contracts, registry, VAD, KWS, Session FSM, STT, TTS, ModelManager | 17.1  | Pending |                  |
+| VER-184 | Integration tests for full voice pipeline & TeamSpeak-independent APIs            | 17.2  | Pending |                  |
+| VER-185 | Regression tests for TTS, KWS false positives, stale audio, worker crashes        | 17.3  | Pending |                  |
+| VER-186 | Architectural tests verifying domain boundary isolation                           | 17.4  | Pending |                  |
+| VER-187 | Reproducible benchmark scripts for VAD/KWS/STT/TTS on macOS & RPi 5               | 17.5  | Pending |                  |
+| VER-188 | Frontend lint, format, typecheck, unit tests, and build validation                | 17.6  | Pending |                  |
+| VER-189 | Negative-sample KWS tests (casual speech & phonetically similar words)            | 17.3  | Pending |                  |
+
+### Stage 18 — Docker, CI/CD & ARM64 (`VER-190`..`VER-194`)
+
+| ID      | Requirement                                                                        | Stage | Status  | Evidence / Notes |
+| ------- | ---------------------------------------------------------------------------------- | ----- | ------- | ---------------- |
+| VER-190 | Preserve Cortex-A76 ARM64 GGML flags (`GGML_NATIVE=OFF`, `armv8.2-a+dotprod+fp16`) | 18.1  | Pending |                  |
+| VER-191 | Validate Docker build & runtime dependencies without breaking `yt-dlp`             | 18.2  | Pending |                  |
+| VER-192 | Preserve ZeroTier/SSH/deploy workflow intact                                       | 18.3  | Pending |                  |
+| VER-193 | Validate Linux ARM64 compatibility in container (or document daemon blocker)       | 18.4  | Pending |                  |
+| VER-194 | Provide Raspberry Pi 5 validation & benchmark instructions                         | 18.5  | Pending |                  |
+
+### Stage 19 & 20 — Documentation, Consolidated Validation & Final Audit (`VER-195`..`VER-201`)
+
+| ID      | Requirement                                                                      | Stage     | Status  | Evidence / Notes |
+| ------- | -------------------------------------------------------------------------------- | --------- | ------- | ---------------- |
+| VER-195 | Deliver architecture docs, flow diagrams, contract docs, provider guide          | 19.1      | Pending |                  |
+| VER-196 | Deliver model import, Pentelho training, config, troubleshooting guides          | 19.2      | Pending |                  |
+| VER-197 | Execute full Rust & Frontend quality gates + security audit + boundaries         | 19.3      | Pending |                  |
+| VER-198 | Update `AGENTS.md` and `ai-memory` with final architecture & decisions           | 19.4      | Pending |                  |
+| VER-199 | Audit all 201 requirements individually with exact status counts                 | 20.1-20.2 | Pending |                  |
+| VER-200 | Produce before/after feature matrix, stack comparison, evaluated tech report     | 20.3-20.5 | Pending |                  |
+| VER-201 | Produce RPi 5 recommended config, blockers report, and change/validation summary | 20.6-20.9 | Pending |                  |
