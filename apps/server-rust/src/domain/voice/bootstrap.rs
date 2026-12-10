@@ -70,11 +70,24 @@ pub fn resolve_vosk_python_bin(explicit: Option<&str>, venv_dir: &Path) -> Strin
     "python3".to_owned()
 }
 
-/// Resolves the Piper binary for local TTS: explicit override -> local `.venv` -> `piper`.
+/// Resolves the Piper binary for local TTS:
+/// 1. Explicit `PIPER_BIN` override
+/// 2. Standalone native C++ Piper binaries (zero Python dependency: `/opt/piper/piper`, `/usr/local/bin/piper`, `/opt/homebrew/bin/piper`)
+/// 3. Legacy `.venv/bin/piper` fallback
+/// 4. `"piper"` on `PATH`
 #[must_use]
 pub fn resolve_piper_bin(explicit: Option<&str>, venv_dir: &Path) -> String {
     if let Some(bin) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return bin.to_owned();
+    }
+    for native_candidate in [
+        "/opt/piper/piper",
+        "/usr/local/bin/piper",
+        "/opt/homebrew/bin/piper",
+    ] {
+        if Path::new(native_candidate).is_file() {
+            return native_candidate.to_owned();
+        }
     }
     let venv_piper = venv_piper_path(venv_dir);
     if venv_piper.is_file() {

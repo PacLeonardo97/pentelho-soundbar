@@ -911,3 +911,103 @@ fn stage3_and_4_energy_vad_and_native_acoustic_kws_pentelho_validation() {
         "expected negative utterance rejected, got {neg_res:?}"
     );
 }
+
+#[tokio::test]
+async fn stage8_commercial_tts_real_http_transport_writes_wav_and_redacts_errors() {
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use soundbot_server::domain::voice::engine::{SynthesisRequest, TtsProvider};
+    use soundbot_server::domain::voice::tts_commercial::{
+        CommercialTtsAdapter, CommercialTtsConfig, CommercialTtsKind,
+    };
+
+    let mut wav_bytes = Vec::from(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00");
+    wav_bytes.extend_from_slice(&[0u8; 64]);
+    let wav_for_handler = wav_bytes.clone();
+
+    let app = axum::Router::new().route(
+        "/tts/{voice}",
+        post(move |headers: HeaderMap| {
+            let payload = wav_for_handler.clone();
+            async move {
+                let key = headers
+                    .get("xi-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if key == "sk-test-valid" {
+                    (axum::http::StatusCode::OK, payload)
+                } else {
+                    (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        b"unauthorized".to_vec(),
+                    )
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local mock tts server");
+    let addr = listener.local_addr().expect("local addr");
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let out_dir = tempfile::tempdir().expect("tempdir");
+    let adapter = CommercialTtsAdapter::new(
+        CommercialTtsKind::ElevenLabs,
+        CommercialTtsConfig {
+            enabled: true,
+            endpoint_url: format!("http://{addr}/tts"),
+            api_key: Some("sk-test-valid".to_owned()),
+            region: None,
+            voice_id: Some("voice-br".to_owned()),
+            timeout_ms: 5_000,
+        },
+    )
+    .with_output_dir(out_dir.path().to_path_buf())
+    .with_local_test_transport();
+
+    let req = SynthesisRequest {
+        text: "Tocando música no YouTube.".to_owned(),
+        provider_id: "elevenlabs".to_owned(),
+        model_id: "eleven_multilingual_v2".to_owned(),
+        voice: "voice-br".to_owned(),
+        language: "pt-BR".to_owned(),
+        speaker_id: None,
+        speed: 1.0,
+        volume: 80,
+    };
+
+    let req_ok = req.clone();
+    let adapter_ok = adapter.clone();
+    let synth = tokio::task::spawn_blocking(move || adapter_ok.synthesize(&req_ok))
+        .await
+        .expect("join")
+        .expect("real HTTP synthesis must succeed");
+    assert!(synth.wav_path.is_file());
+    assert_eq!(std::fs::read(&synth.wav_path).expect("read wav"), wav_bytes);
+
+    // Invalid key returns recoverable error and NEVER leaks the secret key.
+    let bad_adapter = CommercialTtsAdapter::new(
+        CommercialTtsKind::ElevenLabs,
+        CommercialTtsConfig {
+            enabled: true,
+            endpoint_url: format!("http://{addr}/tts"),
+            api_key: Some("sk-secret-do-not-leak".to_owned()),
+            region: None,
+            voice_id: Some("voice-br".to_owned()),
+            timeout_ms: 5_000,
+        },
+    )
+    .with_output_dir(out_dir.path().to_path_buf())
+    .with_local_test_transport();
+    let err = tokio::task::spawn_blocking(move || bad_adapter.synthesize(&req))
+        .await
+        .expect("join")
+        .expect_err("unauthorized must fail");
+    assert!(!err.message.contains("sk-secret-do-not-leak"));
+
+    server_handle.abort();
+}
