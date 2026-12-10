@@ -84,7 +84,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
           description="O processamento acontece offline no serviço do bot; esta página nunca solicita acesso ao microfone."
         />
         <Link
-          to="/voice-models"
+          to="/voice-triggers?tab=models"
           className="text-xs font-medium text-indigo-300 transition-colors hover:text-indigo-200 hover:underline"
         >
           Gerenciar ou instalar modelos →

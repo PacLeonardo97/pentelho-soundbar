@@ -1,20 +1,17 @@
 import {
   Activity,
   AudioLines,
-  ChevronDown,
   Command,
   History,
   LogOut,
   Mic2,
-  Package,
   Play,
   Plug,
   Settings,
-  SlidersHorizontal,
   Users,
   Video,
 } from "lucide-react";
-import { NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { NavLink, Route, Routes } from "react-router-dom";
 
 import { usePlaybackEvents } from "../hooks/usePlaybackEvents";
 import { api } from "../lib/api";
@@ -27,18 +24,15 @@ import { Settings as SettingsView } from "../pages/settings";
 import { Sounds } from "../pages/sounds";
 import { TeamSpeak } from "../pages/teamspeak";
 import { Videos } from "../pages/videos";
-import { VoiceModels } from "../pages/voice-models";
 import { VoiceTriggers } from "../pages/voice-triggers";
 
-const navBeforeVoice = [
+const navItems = [
   ["/", "Dashboard", Activity],
   ["/sounds", "Soundboard", AudioLines],
   ["/music", "Music Player", Play],
   ["/videos", "Vídeos", Video],
   ["/commands", "Comandos", Command],
-] as const;
-
-const navAfterVoice = [
+  ["/voice-triggers", "Voice Triggers", Mic2],
   ["/teamspeak", "TeamSpeak", Users],
   ["/history", "Histórico", History],
   ["/settings", "Configurações", Settings],
@@ -49,11 +43,6 @@ const linkBase =
 
 export function Shell() {
   usePlaybackEvents();
-
-  const currentLocation = useLocation();
-  const voiceActive =
-    currentLocation.pathname.startsWith("/voice-triggers") ||
-    currentLocation.pathname.startsWith("/voice-models");
 
   return (
     <div className="min-h-screen md:flex">
@@ -69,69 +58,11 @@ export function Shell() {
           <strong>SoundBot</strong>
         </div>
         <nav className="flex gap-1 overflow-x-auto md:grid md:overflow-visible">
-          {navBeforeVoice.map(([path, label, Icon]) => (
+          {navItems.map(([path, label, Icon]) => (
             <NavLink
               key={path}
               to={path}
               end={path === "/"}
-              className={({ isActive }) => cx(linkBase, isActive && "bg-[#1f2c46] text-slate-50")}
-            >
-              <Icon size={18} />
-              {label}
-            </NavLink>
-          ))}
-          <div className="group relative shrink-0">
-            <NavLink
-              to="/voice-triggers"
-              className={cx(linkBase, voiceActive && "bg-[#1f2c46] text-slate-50")}
-            >
-              <Mic2 size={18} />
-              <span className="flex-1">Voice Triggers</span>
-              <ChevronDown
-                size={15}
-                className="transition-transform group-hover:rotate-180 group-focus-within:rotate-180"
-              />
-            </NavLink>
-            <div
-              className={cx(
-                "hidden flex-col gap-1 pt-1 pl-4 group-hover:flex group-focus-within:flex",
-                voiceActive && "flex",
-              )}
-              role="group"
-              aria-label="Submenu Voice Triggers"
-            >
-              <NavLink
-                to="/voice-triggers"
-                end
-                className={({ isActive }) =>
-                  cx(
-                    "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-slate-400 transition-colors hover:bg-[#1f2c46] hover:text-slate-50",
-                    isActive && "bg-[#1f2c46] text-slate-50",
-                  )
-                }
-              >
-                <SlidersHorizontal size={15} />
-                Configurar
-              </NavLink>
-              <NavLink
-                to="/voice-models"
-                end
-                className={({ isActive }) =>
-                  cx(
-                    "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-slate-400 transition-colors hover:bg-[#1f2c46] hover:text-slate-50",
-                    isActive && "bg-[#1f2c46] text-slate-50",
-                  )
-                }
-              >
-                <Package size={15} />
-                Modelos
-              </NavLink>
-            </div>
-          </div>
-          {navAfterVoice.map(([path, label, Icon]) => (
-            <NavLink
-              key={path}
-              to={path}
               className={({ isActive }) => cx(linkBase, isActive && "bg-[#1f2c46] text-slate-50")}
             >
               <Icon size={18} />
@@ -164,7 +95,6 @@ export function Shell() {
             <Route path="/videos" element={<Videos />} />
             <Route path="/commands" element={<Commands />} />
             <Route path="/voice-triggers" element={<VoiceTriggers />} />
-            <Route path="/voice-models" element={<VoiceModels />} />
             <Route path="/teamspeak" element={<TeamSpeak />} />
             <Route path="/history" element={<HistoryList />} />
             <Route path="/settings" element={<SettingsView />} />

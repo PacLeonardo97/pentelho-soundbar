@@ -355,7 +355,8 @@ export function ProviderConfigModal({
           <div className="mt-2 flex flex-wrap justify-end gap-2">
             {provider.capabilities.supportsCustomModels && (
               <Link
-                to="/voice-models"
+                to="/voice-triggers?tab=models"
+                onClick={onClose}
                 className="inline-flex items-center rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-500"
               >
                 Gerenciar modelos instalados
