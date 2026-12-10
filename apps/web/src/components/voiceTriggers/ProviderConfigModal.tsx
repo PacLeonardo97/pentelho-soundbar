@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, KeyRound, ShieldAlert, X } from "lucide-react";
+import { CheckCircle2, KeyRound, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { cx } from "../../lib/class-names";
 import type { VoiceEngineProviderHealth, VoiceProviderConfig } from "../../types/voiceTriggers";
+import { Modal } from "../Modal";
 import { Alert, Button } from "../ui";
 import { field, labelText } from "../ui-styles";
 
@@ -320,78 +321,61 @@ export function ProviderConfigModal({
   });
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="provider-modal-title"
+    <Modal
+      title={`Configurar ${provider.displayName}`}
+      description={`${provider.category.toUpperCase()} · ${provider.capabilities.offline ? "Local Offline" : "Remoto HTTPS"}`}
+      onClose={onClose}
+      className="max-w-lg"
     >
-      <div className="w-full max-w-lg rounded-xl border border-[#2c3749] bg-[#161d29] p-5 shadow-2xl">
-        <div className="flex items-start justify-between gap-3 border-b border-[#2c3749] pb-3">
-          <div>
-            <h3 id="provider-modal-title" className="text-base font-semibold text-slate-100">
-              Configurar {provider.displayName}
-            </h3>
-            <p className="mt-0.5 text-xs uppercase text-slate-400">
-              {provider.category} ·{" "}
-              {provider.capabilities.offline ? "Local Offline" : "Remoto HTTPS"}
-            </p>
-          </div>
-          <Button variant="subtle" icon aria-label="Fechar modal" onClick={onClose}>
-            <X size={16} />
-          </Button>
-        </div>
-
-        <div className="mt-4 rounded-lg border border-[#2c3749] bg-[#101620] p-3">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">
-            O que é necessário para funcionar
-          </p>
-          <ul className="mt-2 grid gap-1.5 text-xs text-slate-300">
-            {guide.requirements.map((req) => (
-              <li key={req} className="flex items-start gap-2">
-                <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-indigo-400" />
-                <span>{req}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        {!isRemote ? (
-          <div className="mt-4 grid gap-3">
-            {provider.detail && (
-              <p className="text-xs text-slate-300">
-                <strong>Estado atual:</strong> {provider.detail}
-              </p>
-            )}
-            {provider.lastError && <Alert>{provider.lastError}</Alert>}
-            {guide.localSettingsHint && (
-              <p className="text-xs text-slate-400">{guide.localSettingsHint}</p>
-            )}
-            <div className="mt-2 flex flex-wrap justify-end gap-2">
-              {provider.capabilities.supportsCustomModels && (
-                <Link
-                  to="/voice-models"
-                  className="inline-flex items-center rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-500"
-                >
-                  Gerenciar modelos instalados
-                </Link>
-              )}
-              <Button variant="subtle" onClick={onClose}>
-                Fechar
-              </Button>
-            </div>
-          </div>
-        ) : !configQuery.data ? (
-          <p className="mt-4 text-sm text-slate-400">Carregando configuração do provider…</p>
-        ) : (
-          <RemoteProviderForm
-            provider={provider}
-            guide={guide}
-            initial={configQuery.data}
-            onClose={onClose}
-          />
-        )}
+      <div className="rounded-lg border border-[#2c3749] bg-[#101620] p-3">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">
+          O que é necessário para funcionar
+        </p>
+        <ul className="mt-2 grid gap-1.5 text-xs text-slate-300">
+          {guide.requirements.map((req) => (
+            <li key={req} className="flex items-start gap-2">
+              <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-indigo-400" />
+              <span>{req}</span>
+            </li>
+          ))}
+        </ul>
       </div>
-    </div>
+
+      {!isRemote ? (
+        <div className="mt-4 grid gap-3">
+          {provider.detail && (
+            <p className="text-xs text-slate-300">
+              <strong>Estado atual:</strong> {provider.detail}
+            </p>
+          )}
+          {provider.lastError && <Alert>{provider.lastError}</Alert>}
+          {guide.localSettingsHint && (
+            <p className="text-xs text-slate-400">{guide.localSettingsHint}</p>
+          )}
+          <div className="mt-2 flex flex-wrap justify-end gap-2">
+            {provider.capabilities.supportsCustomModels && (
+              <Link
+                to="/voice-models"
+                className="inline-flex items-center rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                Gerenciar modelos instalados
+              </Link>
+            )}
+            <Button variant="subtle" onClick={onClose}>
+              Fechar
+            </Button>
+          </div>
+        </div>
+      ) : !configQuery.data ? (
+        <p className="mt-4 text-sm text-slate-400">Carregando configuração do provider…</p>
+      ) : (
+        <RemoteProviderForm
+          provider={provider}
+          guide={guide}
+          initial={configQuery.data}
+          onClose={onClose}
+        />
+      )}
+    </Modal>
   );
 }
