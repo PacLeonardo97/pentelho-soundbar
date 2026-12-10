@@ -23,6 +23,7 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
 
     let mut cfg = service_degraded.repo().get_settings().expect("settings");
     cfg.enabled = true;
+    cfg.activation_policy = "single_phrase".to_owned();
     service_degraded.repo().save_settings(&cfg).expect("save");
 
     // Honest status: even with Vosk available, UnavailableAudioDecoder MUST report `degraded`, never `listening`.

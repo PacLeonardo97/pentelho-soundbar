@@ -36,6 +36,10 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
     wakeWordModel: initial.wakeWordModel ?? "vosk-model-small-pt-0.3",
     whisperThreads: initial.whisperThreads ?? 2,
     unrecognizedResponseTts: initial.unrecognizedResponseTts ?? "não entendi",
+    vadProvider: initial.vadProvider ?? "earshot",
+    activationPolicy: initial.activationPolicy ?? "isolated",
+    ttsFallbackEnabled: initial.ttsFallbackEnabled ?? true,
+    maxConcurrentSessions: initial.maxConcurrentSessions ?? 4,
   }).current;
   const save = useMutation({
     mutationFn: voiceTriggerApi.saveSettings,
@@ -43,6 +47,10 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
       client.setQueryData(["/voice-triggers/settings"], settings);
       void client.invalidateQueries({ queryKey: ["/voice-triggers/status"], exact: true });
       void client.invalidateQueries({ queryKey: ["/voice-triggers/providers"], exact: true });
+      void client.invalidateQueries({
+        queryKey: ["/voice-triggers/engine/providers"],
+        exact: true,
+      });
       void client.invalidateQueries({ queryKey: ["/voice-triggers/models"], exact: true });
     },
   });
@@ -367,6 +375,64 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
               />
             )}
           </form.AppField>
+          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            <label className="grid gap-2" htmlFor="voice-activation-policy">
+              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                Política de ativação (KWS)
+                <FieldHelp
+                  label="Política de ativação"
+                  text="Isolada (padrão): exige falar a wake word isoladamente antes do comando, reduzindo falsos positivos em conversas casuais. Frase única: aceita 'Pentelho tocar música ...' na mesma frase."
+                />
+              </span>
+              <form.AppField name="activationPolicy">
+                {(input) => (
+                  <input.SelectInput id="voice-activation-policy" className={field}>
+                    <option value="isolated">Isolada (padrão seguro)</option>
+                    <option value="single_phrase">Frase única (prefixo)</option>
+                  </input.SelectInput>
+                )}
+              </form.AppField>
+            </label>
+            <label className="grid gap-2" htmlFor="voice-vad-provider">
+              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                Detector de Voz (VAD)
+                <FieldHelp
+                  label="Detector de Voz (VAD)"
+                  text="Earshot 2.x neural VAD em Rust puro (quantizado 8-bit com aceleração NEON/SIMD) segmenta falas antes do KWS e STT."
+                />
+              </span>
+              <form.AppField name="vadProvider">
+                {(input) => (
+                  <input.SelectInput id="voice-vad-provider" className={field}>
+                    <option value="earshot">Earshot 2.x Neural VAD (Rust)</option>
+                  </input.SelectInput>
+                )}
+              </form.AppField>
+            </label>
+            <form.AppField name="maxConcurrentSessions">
+              {(input) => (
+                <input.NumberInput
+                  id="voice-max-sessions"
+                  label="Sessões simultâneas"
+                  tooltip="Limite máximo de sessões de voz ativas simultaneamente (1 a 32) com isolamento por usuário e origem."
+                  min={1}
+                  max={32}
+                />
+              )}
+            </form.AppField>
+          </div>
+          <div className="mt-4">
+            <form.AppField name="ttsFallbackEnabled">
+              {(input) => (
+                <input.SwitchInput
+                  id="voice-tts-fallback"
+                  label="Permitir fallback para eSpeak NG"
+                  description="Quando desativado, falhas no Piper não caem automaticamente para eSpeak NG."
+                  tooltip="Controla se o bot pode usar eSpeak NG como fallback observável quando o Piper TTS estiver indisponível."
+                />
+              )}
+            </form.AppField>
+          </div>
           <form.Subscribe selector={(state) => state.values.ttsProvider}>
             {(ttsProvider) => {
               const installedTtsModels = models.filter(

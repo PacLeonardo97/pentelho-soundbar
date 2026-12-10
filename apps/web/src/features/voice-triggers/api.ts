@@ -3,6 +3,8 @@ import type {
   ActionTemplateSpec,
   InstallExternalVoiceModelInput,
   PreviewTtsTemplateResponse,
+  StandaloneKwsTestResponse,
+  StandaloneSttResponse,
   StandaloneTtsResponse,
   VoiceEngineProviderHealth,
   VoiceEngineSessionSnapshot,
@@ -41,6 +43,19 @@ export const voiceTriggerApi = {
     voice?: string;
     speed?: number;
   }) => api<StandaloneTtsResponse>("/voice-triggers/engine/tts/synthesize", "POST", payload),
+  transcribeStandaloneStt: (payload: {
+    audioBase64: string;
+    provider?: string;
+    model?: string;
+    language?: string;
+  }) => api<StandaloneSttResponse>("/voice-triggers/engine/stt/transcribe", "POST", payload),
+  testStandaloneKws: (payload: {
+    audioBase64: string;
+    provider?: string;
+    wakeWord?: string;
+    sensitivity?: number;
+    activationPolicy?: "isolated" | "single_phrase";
+  }) => api<StandaloneKwsTestResponse>("/voice-triggers/engine/kws/test", "POST", payload),
   templates: (signal?: AbortSignal) =>
     api<ActionTemplateSpec[]>("/voice-triggers/templates", "GET", undefined, { signal }),
   previewTts: (payload: { action: string; template: string; speak: boolean }) =>

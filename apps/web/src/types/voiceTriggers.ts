@@ -117,6 +117,26 @@ export type StandaloneTtsResponse = {
   mimeType: string;
 };
 
+export type StandaloneSttResponse = {
+  provider: string;
+  model: string;
+  text: string;
+  confidence: number | null;
+  latencyMs: number;
+  inputSampleRateHz: number;
+  durationMs: number;
+};
+
+export type StandaloneKwsTestResponse = {
+  detected: boolean;
+  providerId: string;
+  wakeWord: string;
+  score: number | null;
+  latencyMs: number;
+  trailingCommandText: string | null;
+  durationMs: number;
+};
+
 export type ActionTemplateSpec = {
   action: VoiceAction;
   defaultTemplate: string;

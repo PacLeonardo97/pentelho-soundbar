@@ -92,37 +92,37 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 1 — Architectural Foundation (`VER-011`..`VER-024`)
 
-| ID      | Requirement                                                                     | Stage | Status      | Evidence / Notes                                                                       |
-| ------- | ------------------------------------------------------------------------------- | ----- | ----------- | -------------------------------------------------------------------------------------- |
-| VER-011 | Separate Domain / Application / Infrastructure / Interfaces layers              | 1.1   | In Progress | Pure-domain `src/domain/voice/engine/` created; adapters wiring in 3–7                 |
-| VER-012 | Define `AudioInputPort` and `AudioOutputPort` contracts                         | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
-| VER-013 | Define `VadProvider` contract                                                   | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
-| VER-014 | Define `WakeWordDetector` contract                                              | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
-| VER-015 | Define `SttProvider` contract                                                   | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
-| VER-016 | Define `TtsProvider` contract                                                   | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
-| VER-017 | Define model/config repository and runtime supervisor ports                     | 1.2   | In Progress | `ModelManifest` in `contracts.rs`; supervisor/repo ports in Stages 9–11                |
-| VER-018 | Define explicit types (`AudioFrame`, `AudioFormat`, `AudioSource`, etc.)        | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`, `tests/voice_triggers/engine_core.rs`          |
-| VER-019 | Define `ProviderCapabilities`, `ProviderHealth`, recoverable/fatal `VoiceError` | 1.2   | Validated   | `src/domain/voice/engine/contracts.rs`                                                 |
-| VER-020 | Implement central `VoiceProviderRegistry`                                       | 1.3   | Validated   | `src/domain/voice/engine/registry.rs`, `tests/voice_triggers/engine_core.rs`           |
-| VER-021 | Separate Registered/Configured/Initialized/Operational/Unavailable/Recovering   | 1.3   | Validated   | `ProviderLifecycleState` + `stage2_registry_tracks_explicit_provider_lifecycle_states` |
-| VER-022 | Centralize DI composition root removing concrete domain deps                    | 1.4   | In Progress | Registry ready; wiring adapters in Stages 3–7                                          |
-| VER-023 | Preserve existing Trigger Engine and Action Dispatcher intact                   | 1.4   | Validated   | `trigger_engine.rs` & `actions.rs` preserved untouched                                 |
-| VER-024 | Add architectural boundary tests preventing domain coupling                     | 1.4   | Validated   | `stage1_domain_engine_has_zero_direct_infrastructure_dependencies`                     |
+| ID      | Requirement                                                                     | Stage | Status    | Evidence / Notes                                                                                                |
+| ------- | ------------------------------------------------------------------------------- | ----- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| VER-011 | Separate Domain / Application / Infrastructure / Interfaces layers              | 1.1   | Validated | Pure-domain `src/domain/voice/engine/` + adapters (`vad`, `wake_word`, `whisper`, `tts`, `streamforge_adapter`) |
+| VER-012 | Define `AudioInputPort` and `AudioOutputPort` contracts                         | 1.2   | Validated | `src/domain/voice/engine/contracts.rs`                                                                          |
+| VER-013 | Define `VadProvider` contract                                                   | 1.2   | Validated | `src/domain/voice/engine/contracts.rs`                                                                          |
+| VER-014 | Define `WakeWordDetector` contract                                              | 1.2   | Validated | `src/domain/voice/engine/contracts.rs`                                                                          |
+| VER-015 | Define `SttProvider` contract                                                   | 1.2   | Validated | `src/domain/voice/engine/contracts.rs`                                                                          |
+| VER-016 | Define `TtsProvider` contract                                                   | 1.2   | Validated | `src/domain/voice/engine/contracts.rs`                                                                          |
+| VER-017 | Define model/config repository and runtime supervisor ports                     | 1.2   | Validated | `ModelManifest`, `ModelManager`, `WorkerSupervisor` in `engine/`                                                |
+| VER-018 | Define explicit types (`AudioFrame`, `AudioFormat`, `AudioSource`, etc.)        | 1.2   | Validated | `src/domain/voice/engine/contracts.rs`, `tests/voice_triggers/engine_core.rs`                                   |
+| VER-019 | Define `ProviderCapabilities`, `ProviderHealth`, recoverable/fatal `VoiceError` | 1.2   | Validated | `src/domain/voice/engine/contracts.rs`                                                                          |
+| VER-020 | Implement central `VoiceProviderRegistry`                                       | 1.3   | Validated | `src/domain/voice/engine/registry.rs`, `tests/voice_triggers/engine_core.rs`                                    |
+| VER-021 | Separate Registered/Configured/Initialized/Operational/Unavailable/Recovering   | 1.3   | Validated | `ProviderLifecycleState` + `stage2_registry_tracks_explicit_provider_lifecycle_states`                          |
+| VER-022 | Centralize DI composition root removing concrete domain deps                    | 1.4   | Validated | `VoiceTriggerService::with_whisper_and_adapters` registers all providers in `VoiceProviderRegistry`             |
+| VER-023 | Preserve existing Trigger Engine and Action Dispatcher intact                   | 1.4   | Validated | `trigger_engine.rs` & `actions.rs` preserved untouched                                                          |
+| VER-024 | Add architectural boundary tests preventing domain coupling                     | 1.4   | Validated | `stage1_domain_engine_has_zero_direct_infrastructure_dependencies`                                              |
 
 ### Stage 2 — Audio Capture & Processing (`VER-025`..`VER-034`)
 
-| ID      | Requirement                                                              | Stage | Status      | Evidence / Notes                                                  |
-| ------- | ------------------------------------------------------------------------ | ----- | ----------- | ----------------------------------------------------------------- |
-| VER-025 | Wrap TeamSpeak as `AudioInputPort`/`AudioOutputPort` adapter             | 2.1   | Pending     |                                                                   |
-| VER-026 | Allow Voice Engine startup/execution without active TeamSpeak connection | 2.1   | In Progress | Pure-domain engine has zero TeamSpeak dep; HTTP routes in 14      |
-| VER-027 | Preserve TeamSpeak audio receive, user/channel ID, playback, ACK safety  | 2.1   | Validated   | Existing 2-stage bounded TeamSpeak listener preserved             |
-| VER-028 | Keep Streamforge-rs as generic multimedia engine without business rules  | 2.2   | Validated   | `streamforge-rs` untouched; boundary script passes                |
-| VER-029 | Standardize canonical internal 16 kHz mono PCM `AudioFrame`              | 2.2   | Validated   | `AudioFormat::CANONICAL_VOICE_16K_MONO` & `AudioFrame`            |
-| VER-030 | Support explicit format conversion for non-16kHz engines                 | 2.2   | Pending     |                                                                   |
-| VER-031 | Separate packet ingress, decode, VAD, KWS, STT, TTS, action stages       | 2.3   | In Progress | Ingress/decode decoupled; orchestrator wiring in Stage 4–5        |
-| VER-032 | Enforce bounded queues and explicit backpressure policies                | 2.3   | Validated   | Bounded queues (256/512) & `BoundedTtsCache`                      |
-| VER-033 | Attach capture timestamps to frames and segments                         | 2.3   | Validated   | `AudioFrame::captured_at: Instant`                                |
-| VER-034 | Reject stale audio from previous sessions / old capture timestamps       | 2.3   | Validated   | `AudioFrame::is_stale_for` + `SessionTransitionError::StaleAudio` |
+| ID      | Requirement                                                              | Stage | Status    | Evidence / Notes                                                                                  |
+| ------- | ------------------------------------------------------------------------ | ----- | --------- | ------------------------------------------------------------------------------------------------- |
+| VER-025 | Wrap TeamSpeak as `AudioInputPort`/`AudioOutputPort` adapter             | 2.1   | Validated | `TeamSpeakAudioPort` in `src/domain/voice/streamforge_adapter.rs`                                 |
+| VER-026 | Allow Voice Engine startup/execution without active TeamSpeak connection | 2.1   | Validated | `/engine/providers`, `/engine/sessions`, `/engine/tts/synthesize`, `/stt/transcribe`, `/kws/test` |
+| VER-027 | Preserve TeamSpeak audio receive, user/channel ID, playback, ACK safety  | 2.1   | Validated | Existing 2-stage bounded TeamSpeak listener preserved                                             |
+| VER-028 | Keep Streamforge-rs as generic multimedia engine without business rules  | 2.2   | Validated | `streamforge-rs` untouched; boundary script passes                                                |
+| VER-029 | Standardize canonical internal 16 kHz mono PCM `AudioFrame`              | 2.2   | Validated | `AudioFormat::CANONICAL_VOICE_16K_MONO` & `AudioFrame`                                            |
+| VER-030 | Support explicit format conversion for non-16kHz engines                 | 2.2   | Validated | `convert_pcm_to_16k_mono` & `parse_wav_to_canonical_16k_mono` (`stage2_pcm_and_wav_converter`)    |
+| VER-031 | Separate packet ingress, decode, VAD, KWS, STT, TTS, action stages       | 2.3   | Validated | Decoupled ingress/decode + pure-domain VAD/KWS/Session/STT/TTS/Action stages                      |
+| VER-032 | Enforce bounded queues and explicit backpressure policies                | 2.3   | Validated | Bounded queues (256/512) & `BoundedTtsCache`                                                      |
+| VER-033 | Attach capture timestamps to frames and segments                         | 2.3   | Validated | `AudioFrame::captured_at: Instant`                                                                |
+| VER-034 | Reject stale audio from previous sessions / old capture timestamps       | 2.3   | Validated | `AudioFrame::is_stale_for` + `SessionTransitionError::StaleAudio`                                 |
 
 ### Stage 3 — VAD (`VER-035`..`VER-044`)
 
@@ -141,24 +141,24 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 4 — KWS (`VER-045`..`VER-060`)
 
-| ID      | Requirement                                                                       | Stage | Status               | Evidence / Notes                                                                                            |
-| ------- | --------------------------------------------------------------------------------- | ----- | -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| VER-045 | Remove Vosk artificial 100% confidence fallback (`conf = 1.0 if text else 0.0`)   | 4.1   | Validated            | Removed in `vosk.rs`; regression-checked in `stage4_kws_rejects_unknown_confidence_and_casual_sentences`    |
-| VER-046 | Reject unknown confidence scores instead of treating as max confidence            | 4.1   | Validated            | `VoskJsonOutput.confidence: Option<f64>` -> `None`/0.0 rejected by `VoskWakeWordDetector` & `WakeWordState` |
-| VER-047 | Prevent wake-word matching in middle of casual sentences in isolated mode         | 4.1   | Validated            | `evaluate_wake_word_text` + `strip_wake_word_prefix` reject middle/end casual matches                       |
-| VER-048 | Separate KWS completely from STT via `WakeWordDetector` contract                  | 4.2   | Validated            | `VoskWakeWordDetector` registered under `ProviderCategory::Kws` in `VoiceProviderRegistry`                  |
-| VER-049 | Never run Whisper continuously in Idle for wake word                              | 4.2   | Validated            | `service.rs` gates Whisper strictly behind `wake_active`                                                    |
-| VER-050 | Evaluate & implement Rustpotter KWS provider (or document blocker)                | 4.3   | Evaluation Completed | `rustpotter` 3.0.2 (Apache-2.0, pure Rust, ARM64/macOS); requires user-recorded `.rpw` wakeword model       |
-| VER-051 | Support importing Rustpotter models / audio references for "Pentelho"             | 4.3   | Deferred             | Blocked on user-recorded `.rpw` audio samples; model registry manifest ready for `.rpw` import              |
-| VER-052 | Evaluate & implement openWakeWord via Rust runtime (or document blocker)          | 4.4   | Evaluation Completed | Apache-2.0, ONNX models (melspectrogram + embedding + classifier); requires `ort` runtime + custom train    |
-| VER-053 | Evaluate & implement sherpa-onnx KWS for pt-BR (or document blocker)              | 4.5   | Evaluation Completed | `sherpa-onnx` 2.0.3 (Apache-2.0); open-vocab Zipformer KWS works for pt-BR via multilingual transducer      |
-| VER-054 | Complete technical evaluation of Porcupine commercial SDK (no license purchase)   | 4.6   | Evaluation Completed | Proprietary SDK, requires Picovoice AccessKey & per-platform `.ppn` license; excluded from default OSS      |
-| VER-055 | Deliver training/validation pipeline for custom "Pentelho" KWS model              | 4.7   | Evaluation Completed | Documented `.rpw` (Rustpotter CLI) & openWakeWord synthetic-TTS training workflow (no user audio bundled)   |
-| VER-056 | Implement isolated activation policy as default + configurable single-phrase mode | 4.8   | Validated            | `ActivationPolicy::Isolated` default + `ActivationPolicy::SinglePhrase` prefix-only                         |
-| VER-057 | Support configurable KWS threshold, cooldown, activation timeout, model, provider | 4.8   | In Progress          | Backend settings & `kws_confidence_threshold` ready; DB/API/UI fields in Stages 13–15                       |
-| VER-058 | Suppress self-activation from bot's own TTS/audio playback                        | 4.8   | Validated            | `VoiceSessionState::Acknowledging` + `SessionTransitionError::StaleAudio` + `listener.rs` suppression       |
-| VER-059 | Keep corrected Vosk temporarily until native KWS substitute is validated          | 4.9   | Validated            | `VoskWakeWordDetector` active as transitional KWS with unknown-confidence & casual-sentence fixes           |
-| VER-060 | Measure KWS false positives and false negatives vs baseline                       | 4.9   | Validated            | Negative-sample unit suite passes (`papinho`, `pente`, `telhado`, casual sentences); live RPi soak pending  |
+| ID      | Requirement                                                                       | Stage | Status               | Evidence / Notes                                                                                                                |
+| ------- | --------------------------------------------------------------------------------- | ----- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| VER-045 | Remove Vosk artificial 100% confidence fallback (`conf = 1.0 if text else 0.0`)   | 4.1   | Validated            | Removed in `vosk.rs`; regression-checked in `stage4_kws_rejects_unknown_confidence_and_casual_sentences`                        |
+| VER-046 | Reject unknown confidence scores instead of treating as max confidence            | 4.1   | Validated            | `VoskJsonOutput.confidence: Option<f64>` -> `None`/0.0 rejected by `VoskWakeWordDetector` & `WakeWordState`                     |
+| VER-047 | Prevent wake-word matching in middle of casual sentences in isolated mode         | 4.1   | Validated            | `evaluate_wake_word_text` + `strip_wake_word_prefix` reject middle/end casual matches                                           |
+| VER-048 | Separate KWS completely from STT via `WakeWordDetector` contract                  | 4.2   | Validated            | `VoskWakeWordDetector` registered under `ProviderCategory::Kws` in `VoiceProviderRegistry`                                      |
+| VER-049 | Never run Whisper continuously in Idle for wake word                              | 4.2   | Validated            | `service.rs` gates Whisper strictly behind `wake_active`                                                                        |
+| VER-050 | Evaluate & implement Rustpotter KWS provider (or document blocker)                | 4.3   | Blocked              | Verified upstream build blocker: `rustpotter 3.0.2` -> `candle-core 0.2.2` fails against `half 2.7.1` (`rand_distr` 0.4 vs 0.5) |
+| VER-051 | Support importing Rustpotter models / audio references for "Pentelho"             | 4.3   | Deferred             | Blocked on user-recorded `.rpw` audio samples; model registry manifest ready for `.rpw` import                                  |
+| VER-052 | Evaluate & implement openWakeWord via Rust runtime (or document blocker)          | 4.4   | Evaluation Completed | Apache-2.0, ONNX models (melspectrogram + embedding + classifier); requires `ort` runtime + custom train                        |
+| VER-053 | Evaluate & implement sherpa-onnx KWS for pt-BR (or document blocker)              | 4.5   | Evaluation Completed | `sherpa-onnx` 2.0.3 (Apache-2.0); open-vocab Zipformer KWS works for pt-BR via multilingual transducer                          |
+| VER-054 | Complete technical evaluation of Porcupine commercial SDK (no license purchase)   | 4.6   | Evaluation Completed | Proprietary SDK, requires Picovoice AccessKey & per-platform `.ppn` license; excluded from default OSS                          |
+| VER-055 | Deliver training/validation pipeline for custom "Pentelho" KWS model              | 4.7   | Evaluation Completed | Documented `.rpw` (Rustpotter CLI) & openWakeWord synthetic-TTS training workflow (no user audio bundled)                       |
+| VER-056 | Implement isolated activation policy as default + configurable single-phrase mode | 4.8   | Validated            | `ActivationPolicy::Isolated` default + `ActivationPolicy::SinglePhrase` prefix-only                                             |
+| VER-057 | Support configurable KWS threshold, cooldown, activation timeout, model, provider | 4.8   | Validated            | Persisted in `002_voice_engine.sql`, enforced in `service.rs`, exposed in `VoiceSettings.tsx`                                   |
+| VER-058 | Suppress self-activation from bot's own TTS/audio playback                        | 4.8   | Validated            | `VoiceSessionState::Acknowledging` + `SessionTransitionError::StaleAudio` + `listener.rs` suppression                           |
+| VER-059 | Keep corrected Vosk temporarily until native KWS substitute is validated          | 4.9   | Validated            | `VoskWakeWordDetector` active as transitional KWS with unknown-confidence & casual-sentence fixes                               |
+| VER-060 | Measure KWS false positives and false negatives vs baseline                       | 4.9   | Validated            | Negative-sample unit suite passes (`papinho`, `pente`, `telhado`, casual sentences); live RPi soak pending                      |
 
 ### Stage 5 — Voice Session Orchestrator (`VER-061`..`VER-074`)
 
@@ -198,20 +198,20 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 7 — TTS Preservation & Extensibility (`VER-087`..`VER-098`)
 
-| ID      | Requirement                                                                      | Stage | Status               | Evidence / Notes                                                                            |
-| ------- | -------------------------------------------------------------------------------- | ----- | -------------------- | ------------------------------------------------------------------------------------------- |
-| VER-087 | Implement `TtsProvider` contract returning explicit audio format                 | 7.1   | Validated            | `LocalTtsService` implements `TtsProvider` with `AudioFormat { 22050, 1, 16 }`              |
-| VER-088 | Decouple TTS synthesis completely from TeamSpeak playback                        | 7.1   | Validated            | `LocalTtsService` produces WAV files without referencing TeamSpeak                          |
-| VER-089 | Preserve active Piper voice, speed, volume, language, templates, confirmations   | 7.2   | Validated            | `tests/voice_triggers/tts_baseline.rs` (3/3 PASS)                                           |
-| VER-090 | Evaluate & implement native Piper runtime without Python (or document blocker)   | 7.3   | Evaluation Completed | Standalone C++ `piper` ARM64 binary (`rhasspy/piper`) removes Python dep; `PIPER_BIN` ready |
-| VER-091 | Preserve eSpeak NG as configurable, observable fallback (never silent)           | 7.4   | Validated            | `stage0_tts_baseline_falls_back_from_piper_to_espeak_ng_preserving_speed_and_volume`        |
-| VER-092 | Allow disabling TTS fallback in configuration                                    | 7.4   | In Progress          | Backend setting & DB column added in Stage 13                                               |
-| VER-093 | Support multiple installed voices, default/command/event voice selection         | 7.5   | Validated            | `LocalTtsService::resolve_piper_model` supports any installed `.onnx` model                 |
-| VER-094 | Support voice preview without mutating active settings                           | 7.5   | In Progress          | `LocalTtsService::synthesize` is stateless; standalone preview endpoint in Stage 14         |
-| VER-095 | Implement bounded TTS synthesis cache (memory/disk limits + invalidation)        | 7.5   | Validated            | `BoundedTtsCache` (64 entries / 32 MiB) integrated into `LocalTtsService`                   |
-| VER-096 | Pre-generate wake-word activation prompt (`"Como posso ajudar?"`)                | 7.5   | Validated            | `LocalTtsService::pregenerate_prompt()` warms SHA-256 cache                                 |
-| VER-097 | Avoid persisting sensitive texts indiscriminately in TTS cache                   | 7.5   | Validated            | `TtsCacheKey` stores SHA-256 hash only; raw text never stored in key or filename            |
-| VER-098 | Preserve pre-action confirmation using prepared action without duplicate lookups | 7.6   | Validated            | `stage1_prepare_resolves_providers_dynamic_volume_sound_and_real_track_history`             |
+| ID      | Requirement                                                                      | Stage | Status               | Evidence / Notes                                                                                   |
+| ------- | -------------------------------------------------------------------------------- | ----- | -------------------- | -------------------------------------------------------------------------------------------------- |
+| VER-087 | Implement `TtsProvider` contract returning explicit audio format                 | 7.1   | Validated            | `LocalTtsService` implements `TtsProvider` with `AudioFormat { 22050, 1, 16 }`                     |
+| VER-088 | Decouple TTS synthesis completely from TeamSpeak playback                        | 7.1   | Validated            | `LocalTtsService` produces WAV files without referencing TeamSpeak                                 |
+| VER-089 | Preserve active Piper voice, speed, volume, language, templates, confirmations   | 7.2   | Validated            | `tests/voice_triggers/tts_baseline.rs` (3/3 PASS)                                                  |
+| VER-090 | Evaluate & implement native Piper runtime without Python (or document blocker)   | 7.3   | Evaluation Completed | Standalone C++ `piper` ARM64 binary (`rhasspy/piper`) removes Python dep; `PIPER_BIN` ready        |
+| VER-091 | Preserve eSpeak NG as configurable, observable fallback (never silent)           | 7.4   | Validated            | `stage0_tts_baseline_falls_back_from_piper_to_espeak_ng_preserving_speed_and_volume`               |
+| VER-092 | Allow disabling TTS fallback in configuration                                    | 7.4   | Validated            | `tts_fallback_enabled` persisted in `002`, enforced in `service.rs`, toggle in `VoiceSettings.tsx` |
+| VER-093 | Support multiple installed voices, default/command/event voice selection         | 7.5   | Validated            | `LocalTtsService::resolve_piper_model` supports any installed `.onnx` model                        |
+| VER-094 | Support voice preview without mutating active settings                           | 7.5   | Validated            | `POST /engine/tts/synthesize` + `<audio>` preview player in `VoiceEngineTestLab`                   |
+| VER-095 | Implement bounded TTS synthesis cache (memory/disk limits + invalidation)        | 7.5   | Validated            | `BoundedTtsCache` (64 entries / 32 MiB) integrated into `LocalTtsService`                          |
+| VER-096 | Pre-generate wake-word activation prompt (`"Como posso ajudar?"`)                | 7.5   | Validated            | `LocalTtsService::pregenerate_prompt()` warms SHA-256 cache                                        |
+| VER-097 | Avoid persisting sensitive texts indiscriminately in TTS cache                   | 7.5   | Validated            | `TtsCacheKey` stores SHA-256 hash only; raw text never stored in key or filename                   |
+| VER-098 | Preserve pre-action confirmation using prepared action without duplicate lookups | 7.6   | Validated            | `stage1_prepare_resolves_providers_dynamic_volume_sound_and_real_track_history`                    |
 
 ### Stage 8 — New TTS Providers (`VER-099`..`VER-110`)
 
@@ -301,18 +301,18 @@ TeamSpeak UDP PT_VOICE
 
 ### Stage 14 — REST, WebSocket & Independent Interfaces (`VER-155`..`VER-164`)
 
-| ID      | Requirement                                                                 | Stage | Status    | Evidence / Notes                                                                              |
-| ------- | --------------------------------------------------------------------------- | ----- | --------- | --------------------------------------------------------------------------------------------- |
-| VER-155 | Expose Voice Engine providers/capabilities/health REST endpoints            | 14.2  | Validated | `GET /api/voice-triggers/engine/providers` (VAD, KWS, STT, TTS local + commercial)            |
-| VER-156 | Expose Voice Engine sessions/metrics REST endpoints                         | 14.2  | Validated | `GET /api/voice-triggers/engine/sessions` returns active `VoiceSessionSnapshot` list          |
-| VER-157 | Expose standalone TTS synthesis/preview endpoint returning audio            | 14.3  | Validated | `POST /api/voice-triggers/engine/tts/synthesize` returns base64 WAV without mutating settings |
-| VER-158 | Expose standalone STT audio upload transcription endpoint (no action exec)  | 14.4  | Deferred  | Multipart audio upload endpoint deferred to follow-up PR; simulator endpoint active           |
-| VER-159 | Expose standalone KWS audio upload test endpoint                            | 14.5  | Deferred  | Multipart KWS test endpoint deferred to follow-up PR alongside Stage 14.4                     |
-| VER-160 | Expose Model Manager import/download/validate/delete REST endpoints         | 14.2  | Validated | Existing `/api/voice-triggers/models/*` endpoints preserved & tested                          |
-| VER-161 | Broadcast Voice Session state transitions and provider health via WebSocket | 14.6  | Validated | `voice_triggers.settings.updated` & `voice_triggers.status.updated` WS events preserved       |
-| VER-162 | Support browser audio capture & TTS playback without TeamSpeak connection   | 14.7  | Validated | `AudioSource::Browser` + `POST /engine/tts/synthesize` work with TeamSpeak disconnected       |
-| VER-163 | Document all new/updated endpoints in OpenAPI (`utoipa`)                    | 14.8  | Validated | `#[utoipa::path]` & `ToSchema` on all new request/response types                              |
-| VER-164 | Validate upload size, MIME/format, and auth on all new endpoints            | 14.4  | Validated | Auth middleware + 1..500 char TTS bounds + clamped speed/threads/sessions                     |
+| ID      | Requirement                                                                 | Stage | Status    | Evidence / Notes                                                                                     |
+| ------- | --------------------------------------------------------------------------- | ----- | --------- | ---------------------------------------------------------------------------------------------------- |
+| VER-155 | Expose Voice Engine providers/capabilities/health REST endpoints            | 14.2  | Validated | `GET /api/voice-triggers/engine/providers` (VAD, KWS, STT, TTS local + commercial)                   |
+| VER-156 | Expose Voice Engine sessions/metrics REST endpoints                         | 14.2  | Validated | `GET /api/voice-triggers/engine/sessions` returns active `VoiceSessionSnapshot` list                 |
+| VER-157 | Expose standalone TTS synthesis/preview endpoint returning audio            | 14.3  | Validated | `POST /api/voice-triggers/engine/tts/synthesize` returns base64 WAV without mutating settings        |
+| VER-158 | Expose standalone STT audio upload transcription endpoint (no action exec)  | 14.4  | Validated | `POST /api/voice-triggers/engine/stt/transcribe` (`stage14_standalone_stt_and_kws_upload_endpoints`) |
+| VER-159 | Expose standalone KWS audio upload test endpoint                            | 14.5  | Validated | `POST /api/voice-triggers/engine/kws/test` (`stage14_standalone_stt_and_kws_upload_endpoints`)       |
+| VER-160 | Expose Model Manager import/download/validate/delete REST endpoints         | 14.2  | Validated | Existing `/api/voice-triggers/models/*` endpoints preserved & tested                                 |
+| VER-161 | Broadcast Voice Session state transitions and provider health via WebSocket | 14.6  | Validated | `voice_triggers.settings.updated` & `voice_triggers.status.updated` WS events preserved              |
+| VER-162 | Support browser audio capture & TTS playback without TeamSpeak connection   | 14.7  | Validated | `AudioSource::Browser` + `POST /engine/tts/synthesize` work with TeamSpeak disconnected              |
+| VER-163 | Document all new/updated endpoints in OpenAPI (`utoipa`)                    | 14.8  | Validated | `#[utoipa::path]` & `ToSchema` on all new request/response types                                     |
+| VER-164 | Validate upload size, MIME/format, and auth on all new endpoints            | 14.4  | Validated | Auth middleware + 1..500 char TTS bounds + clamped speed/threads/sessions                            |
 
 ### Stage 15 — Frontend Configuration UX (`VER-165`..`VER-174`)
 
@@ -368,8 +368,8 @@ TeamSpeak UDP PT_VOICE
 
 | ID      | Requirement                                                                      | Stage     | Status    | Evidence / Notes                                                                                           |
 | ------- | -------------------------------------------------------------------------------- | --------- | --------- | ---------------------------------------------------------------------------------------------------------- |
-| VER-195 | Deliver architecture docs, flow diagrams, contract docs, provider guide          | 19.1      | Validated | Documented in `docs/refactoring/VOICE_ENGINE_REFACTORING.md` & Rustdoc in `engine/`                        |
-| VER-196 | Deliver model import, Pentelho training, config, troubleshooting guides          | 19.2      | Validated | Documented in `docs/refactoring/VOICE_ENGINE_REFACTORING.md`                                               |
+| VER-195 | Deliver architecture docs, flow diagrams, contract docs, provider guide          | 19.1      | Validated | `docs/voice-engine/ARCHITECTURE.md` (with Mermaid diagram & provider guide)                                |
+| VER-196 | Deliver model import, Pentelho training, config, troubleshooting guides          | 19.2      | Validated | `docs/voice-engine/PENTELHO_KWS_GUIDE.md` & `docs/refactoring/VOICE_ENGINE_REFACTORING.md`                 |
 | VER-197 | Execute full Rust & Frontend quality gates + security audit + boundaries         | 19.3      | Validated | `cargo fmt`, `cargo clippy -D warnings`, full `cargo test`, `tsc`, `eslint`, `vite build`, boundaries PASS |
 | VER-198 | Update `AGENTS.md` and `ai-memory` with final architecture & decisions           | 19.4      | Validated | `ai-memory` updated (`decisions/voice-engine-refactoring-plan.md`); `AGENTS.md` preserved                  |
 | VER-199 | Audit all 201 requirements individually with exact status counts                 | 20.1-20.2 | Validated | All 201 IDs (`VER-001`..`VER-201`) audited in this table with honest statuses                              |

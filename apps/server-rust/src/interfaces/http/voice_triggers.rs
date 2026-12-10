@@ -11,7 +11,10 @@ use base64::Engine as _;
 
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
-use crate::domain::voice::engine::{ProviderHealth, TtsProvider, VoiceSessionSnapshot};
+use crate::domain::voice::engine::{
+    ActivationPolicy, MAX_VOICE_AUDIO_UPLOAD_BYTES, ProviderHealth, TtsProvider,
+    VoiceSessionSnapshot, parse_wav_to_canonical_16k_mono,
+};
 use crate::domain::voice::models::{
     InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
     cancel_model_download, list_voice_models_with_runtime, remove_installed_model_checked,
@@ -97,6 +100,56 @@ pub struct StandaloneTtsResponse {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneSttRequest {
+    pub audio_base64: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneSttResponse {
+    pub provider: String,
+    pub model: String,
+    pub text: String,
+    pub confidence: Option<f64>,
+    pub latency_ms: i64,
+    pub input_sample_rate_hz: u32,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneKwsTestRequest {
+    pub audio_base64: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub wake_word: Option<String>,
+    #[serde(default)]
+    pub sensitivity: Option<f64>,
+    #[serde(default)]
+    pub activation_policy: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneKwsTestResponse {
+    pub detected: bool,
+    pub provider_id: String,
+    pub wake_word: String,
+    pub score: Option<f64>,
+    pub latency_ms: i64,
+    pub trailing_command_text: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum UpdateVoiceTriggerBody {
     Full(Box<VoiceTriggerInput>),
@@ -122,6 +175,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/voice-triggers/engine/tts/synthesize",
             post(synthesize_standalone_tts),
+        )
+        .route(
+            "/api/voice-triggers/engine/stt/transcribe",
+            post(transcribe_standalone_stt),
+        )
+        .route(
+            "/api/voice-triggers/engine/kws/test",
+            post(test_standalone_kws),
         )
         .route("/api/voice-triggers/templates", get(list_action_templates))
         .route(
@@ -304,6 +365,153 @@ pub async fn synthesize_standalone_tts(
         latency_ms: res.latency_ms,
         audio_base64,
         mime_type: "audio/wav".to_owned(),
+    }))
+}
+
+fn decode_base64_wav(audio_base64: &str) -> AppResult<(Vec<i16>, u32, u64)> {
+    // Base64 expands bytes by 4/3; cap encoded string length before allocating.
+    let max_b64_len = (MAX_VOICE_AUDIO_UPLOAD_BYTES * 4) / 3 + 64;
+    let trimmed = audio_base64.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad_request("Áudio WAV em base64 é obrigatório"));
+    }
+    if trimmed.len() > max_b64_len {
+        return Err(AppError::bad_request(
+            "Arquivo de áudio excede o limite de 10 MiB",
+        ));
+    }
+    let cleaned = trimmed
+        .split_once(',')
+        .map_or(trimmed, |(_, payload)| payload);
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(cleaned)
+        .map_err(|err| AppError::bad_request(format!("Base64 de áudio inválido: {err}")))?;
+    let (pcm_16k, input_fmt) =
+        parse_wav_to_canonical_16k_mono(&raw).map_err(|err| AppError::bad_request(err.message))?;
+    let duration_ms = (pcm_16k.len() as u64 * 1000) / 16_000;
+    Ok((pcm_16k, input_fmt.sample_rate_hz, duration_ms))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/stt/transcribe",
+    request_body = StandaloneSttRequest,
+    responses(
+        (status = 200, body = StandaloneSttResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn transcribe_standalone_stt(
+    State(state): State<AppState>,
+    Json(body): Json<StandaloneSttRequest>,
+) -> AppResult<Json<StandaloneSttResponse>> {
+    let (pcm_16k, input_sample_rate_hz, duration_ms) = decode_base64_wav(&body.audio_base64)?;
+    let settings = state.voice.repo().get_settings()?;
+    let provider = body
+        .provider
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.stt_provider.clone());
+    let model = body
+        .model
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.stt_model.clone());
+    let language = body
+        .language
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.language.clone());
+    let threads = settings.whisper_threads;
+
+    let voice_svc = state.voice.clone();
+    let provider_clone = provider.clone();
+    let model_clone = model.clone();
+    let hyp = tokio::task::spawn_blocking(move || {
+        voice_svc.transcribe_pcm_standalone(
+            &pcm_16k,
+            &provider_clone,
+            &model_clone,
+            &language,
+            threads,
+        )
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha no worker STT: {err}")))??;
+
+    let confidence = if provider.eq_ignore_ascii_case("whisper") || hyp.confidence <= 0.0 {
+        None
+    } else {
+        Some(hyp.confidence)
+    };
+
+    Ok(Json(StandaloneSttResponse {
+        provider,
+        model,
+        text: hyp.text,
+        confidence,
+        latency_ms: hyp.latency_ms,
+        input_sample_rate_hz,
+        duration_ms,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/kws/test",
+    request_body = StandaloneKwsTestRequest,
+    responses(
+        (status = 200, body = StandaloneKwsTestResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn test_standalone_kws(
+    State(state): State<AppState>,
+    Json(body): Json<StandaloneKwsTestRequest>,
+) -> AppResult<Json<StandaloneKwsTestResponse>> {
+    let (pcm_16k, _, duration_ms) = decode_base64_wav(&body.audio_base64)?;
+    let settings = state.voice.repo().get_settings()?;
+    let provider_id = body
+        .provider
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "vosk_kws".to_owned());
+    let wake_word = body
+        .wake_word
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.wake_word.clone());
+    let sensitivity = body
+        .sensitivity
+        .unwrap_or(settings.wake_word_sensitivity)
+        .clamp(0.0, 1.0);
+    let policy_str = body
+        .activation_policy
+        .unwrap_or_else(|| settings.activation_policy.clone());
+    let policy = if policy_str == "single_phrase" {
+        ActivationPolicy::SinglePhrase
+    } else {
+        ActivationPolicy::Isolated
+    };
+
+    let detector = state
+        .voice
+        .provider_registry()
+        .get_kws(&provider_id)
+        .ok_or_else(|| {
+            AppError::bad_request(format!("Provider KWS '{provider_id}' não encontrado"))
+        })?;
+
+    let detection = tokio::task::spawn_blocking(move || {
+        detector.detect(&pcm_16k, &wake_word, sensitivity, policy)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha no worker KWS: {err}")))?
+    .map_err(|err| AppError::service_unavailable(err.message))?;
+
+    Ok(Json(StandaloneKwsTestResponse {
+        detected: detection.detected,
+        provider_id: detection.provider_id,
+        wake_word: detection.wake_word,
+        score: detection.score,
+        latency_ms: detection.latency_ms,
+        trailing_command_text: detection.trailing_command_text,
+        duration_ms,
     }))
 }
 

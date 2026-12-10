@@ -1,6 +1,11 @@
 import { useState } from "react";
 
 import { PageHeader } from "../../components/ui";
+import {
+  VoiceEngineProviders,
+  VoiceEngineSessions,
+  VoiceEngineTestLab,
+} from "../../components/voiceTriggers/VoiceEnginePanel";
 import { VoiceHistory } from "../../components/voiceTriggers/VoiceHistory";
 import { VoiceProviders, VoiceStatus } from "../../components/voiceTriggers/VoiceOverview";
 import { VoiceSettings } from "../../components/voiceTriggers/VoiceSettings";
@@ -30,6 +35,9 @@ export function VoiceTriggers() {
         <div className="min-w-0">
           <VoiceStatus />
           <VoiceSimulator />
+          <VoiceEngineTestLab />
+          <VoiceEngineSessions />
+          <VoiceEngineProviders />
           <VoiceProviders />
         </div>
       </div>

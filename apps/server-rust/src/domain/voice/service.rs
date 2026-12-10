@@ -10,8 +10,8 @@ use utoipa::ToSchema;
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
 use crate::domain::voice::engine::{
-    ProviderCapabilities, ProviderCategory, ProviderHealth, ProviderLifecycleState,
-    VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot,
+    ActivationPolicy, ProviderCapabilities, ProviderCategory, ProviderHealth,
+    ProviderLifecycleState, VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot,
 };
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
@@ -35,7 +35,7 @@ use crate::infrastructure::repositories::voice_triggers::{
     NewVoiceHistoryEntry, VoiceActionParameters, VoiceHistoryStatus, VoiceMatchType,
     VoiceRecognitionMode, VoiceSettings, VoiceTriggersRepository,
 };
-use crate::shared::error::AppResult;
+use crate::shared::error::{AppError, AppResult};
 
 /// Spoken prompt played in `TeamSpeak` via local offline TTS when the wake word is detected.
 pub const WAKE_WORD_PROMPT_TEXT: &str = "Como posso ajudar?";
@@ -313,6 +313,36 @@ impl VoiceTriggerService {
         self.tts.synthesize(req)
     }
 
+    /// Runs standalone offline STT on canonical 16 kHz mono PCM without executing any trigger
+    /// or requiring an active `TeamSpeak` connection.
+    pub fn transcribe_pcm_standalone(
+        &self,
+        pcm_16k_mono: &[i16],
+        provider: &str,
+        model: &str,
+        language: &str,
+        threads: u8,
+    ) -> AppResult<crate::domain::voice::ports::RecognitionHypothesis> {
+        match provider.trim().to_ascii_lowercase().as_str() {
+            "whisper" => self.whisper.transcribe_pcm(
+                pcm_16k_mono,
+                &WhisperTranscribeOptions {
+                    model_id: model.to_owned(),
+                    language: language.to_owned(),
+                    threads: threads.clamp(1, 8),
+                    timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
+                    initial_prompt: Some(
+                        "tocar música, pausar, retomar, pular, parar, volume, vídeo".to_owned(),
+                    ),
+                },
+            ),
+            "vosk" => self.recognizer.recognize_free(pcm_16k_mono),
+            other => Err(AppError::bad_request(format!(
+                "Provider STT '{other}' não suportado (use 'whisper' ou 'vosk')"
+            ))),
+        }
+    }
+
     /// Synthesizes `text` using the configured local offline TTS provider, automatically
     /// falling back to `espeak-ng` if Piper is configured without a local `.onnx` voice model.
     pub fn synthesize_tts_with_fallback(
@@ -330,7 +360,17 @@ impl VoiceTriggerService {
         };
         match self.tts.synthesize(&primary) {
             Ok(res) => Ok(res),
-            Err(primary_err) if settings.tts_provider.eq_ignore_ascii_case("piper") => {
+            Err(primary_err)
+                if settings.tts_fallback_enabled
+                    && settings.tts_provider.eq_ignore_ascii_case("piper") =>
+            {
+                tracing::warn!(
+                    target: "soundbot::voice::tts",
+                    primary_provider = %settings.tts_provider,
+                    fallback_provider = "espeak-ng",
+                    error = %primary_err,
+                    "primary TTS provider failed; falling back to espeak-ng"
+                );
                 let fallback = TtsSynthesisRequest {
                     text: text.to_owned(),
                     provider: "espeak-ng".to_owned(),
@@ -712,18 +752,24 @@ impl VoiceTriggerService {
         }
 
         // Step 1: If no active wake-word window, check wake word via restricted recognition first.
+        let policy = if settings.activation_policy == "single_phrase" {
+            ActivationPolicy::SinglePhrase
+        } else {
+            ActivationPolicy::Isolated
+        };
         let wake_check = if !wake_already_active && !settings.wake_word.trim().is_empty() {
             let mut rt = self
                 .runtime
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Some(rt.wake_word.detect_in_pcm(
+            Some(rt.wake_word.detect_in_pcm_with_policy(
                 self.recognizer.as_ref(),
                 frame.speaker_id,
                 pcm,
                 &settings.wake_word,
                 settings.wake_word_sensitivity,
                 settings.wake_word_timeout_seconds,
+                policy,
             )?)
         } else {
             None

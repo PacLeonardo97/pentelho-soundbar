@@ -473,3 +473,68 @@ async fn stage13_and_14_voice_engine_migration_and_endpoints_work_without_teamsp
     assert_eq!(status, StatusCode::OK);
     assert!(sessions.is_array());
 }
+
+#[tokio::test]
+async fn stage14_standalone_stt_and_kws_upload_endpoints_validate_wav_and_work_without_teamspeak() {
+    use base64::Engine as _;
+
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. Corrupt WAV rejected with 400 Bad Request on both STT and KWS endpoints
+    let bad_b64 = base64::engine::general_purpose::STANDARD.encode(b"not-a-valid-wav");
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/stt/transcribe",
+        Some(&cookie),
+        Some(json!({ "audioBase64": bad_b64, "provider": "whisper" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/kws/test",
+        Some(&cookie),
+        Some(json!({ "audioBase64": bad_b64 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 2. Valid silent 16 kHz mono WAV returns 200 OK with empty transcription on Whisper without TeamSpeak
+    let num_samples = 1600u32;
+    let data_bytes = num_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(44 + data_bytes as usize, 0);
+    let good_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+
+    let (status, _, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/stt/transcribe",
+        Some(&cookie),
+        Some(json!({ "audioBase64": good_b64, "provider": "whisper" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["provider"], "whisper");
+    assert_eq!(body["text"], "");
+    assert_eq!(body["inputSampleRateHz"], 16_000);
+    assert_eq!(body["durationMs"], 100);
+}

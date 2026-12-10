@@ -5,6 +5,7 @@
 //! concrete infrastructure (`teamspeak`, `axum`, `rusqlite`, `whisper_rs`, `earshot`,
 //! `std::process::Command`, or commercial SDKs).
 
+pub mod audio_convert;
 pub mod cache;
 pub mod contracts;
 pub mod model_manager;
@@ -12,6 +13,10 @@ pub mod registry;
 pub mod session;
 pub mod supervisor;
 
+pub use audio_convert::{
+    MAX_VOICE_AUDIO_SAMPLES_16K, MAX_VOICE_AUDIO_UPLOAD_BYTES, convert_pcm_to_16k_mono,
+    parse_wav_to_canonical_16k_mono,
+};
 pub use cache::{BoundedTtsCache, CachedTtsEntry, TtsCacheKey};
 pub use contracts::{
     ActivationPolicy, AudioFormat, AudioFrame, AudioInputPort, AudioOutputPort, AudioSource,

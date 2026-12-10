@@ -629,3 +629,49 @@ fn stage11_worker_supervisor_classifies_native_signals_and_trips_circuit_breaker
     assert_eq!(sup.snapshot().state, WorkerLifecycleState::Ready);
     assert_eq!(sup.snapshot().consecutive_crashes, 0);
 }
+
+#[test]
+fn stage2_pcm_and_wav_converter_resamples_48k_stereo_to_16k_mono_and_rejects_corrupt_headers() {
+    use soundbot_server::domain::voice::engine::{
+        convert_pcm_to_16k_mono, parse_wav_to_canonical_16k_mono,
+    };
+
+    // 48 kHz stereo (0.5 s = 24000 frames = 48000 interleaved samples) -> 16 kHz mono (8000 samples)
+    let stereo_48k: Vec<i16> = (0..48_000)
+        .map(|i| if i % 2 == 0 { 1000i16 } else { 3000i16 })
+        .collect();
+    let mono_16k = convert_pcm_to_16k_mono(&stereo_48k, 48_000, 2).expect("convert 48k stereo");
+    assert_eq!(mono_16k.len(), 8_000);
+    assert_eq!(mono_16k[100], 2000);
+
+    // Rejects unsupported sample rates & channel counts
+    assert!(convert_pcm_to_16k_mono(&[0i16; 16], 4_000, 1).is_err());
+    assert!(convert_pcm_to_16k_mono(&[0i16; 16], 16_000, 6).is_err());
+
+    // Build a valid 16 kHz mono 16-bit PCM WAV in memory
+    let num_samples = 1600u32; // 100 ms
+    let data_bytes = num_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&16_000u32.to_le_bytes()); // 16 kHz
+    wav.extend_from_slice(&32_000u32.to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // 16 bits
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(44 + data_bytes as usize, 0);
+
+    let (parsed, fmt) = parse_wav_to_canonical_16k_mono(&wav).expect("valid wav");
+    assert_eq!(parsed.len(), 1600);
+    assert_eq!(fmt.sample_rate_hz, 16_000);
+    assert_eq!(fmt.channels, 1);
+
+    // Rejects corrupt/non-WAV bytes
+    assert!(parse_wav_to_canonical_16k_mono(b"not a wav file").is_err());
+}
