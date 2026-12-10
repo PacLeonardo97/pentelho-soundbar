@@ -1,5 +1,9 @@
 # Feature Parity Matrix — TypeScript vs Rust
 
+## Domain module decomposition — 2026-12-10
+
+Responsibility-based module extraction preserves public Rust paths, REST/WebSocket contracts and existing domain behavior. The hyphenated `auto-channel/` directory is mapped to the existing `auto_channel` module with `#[path]`. This is a structural refactor; no new feature or media capability is claimed.
+
 ## Streamforge ownership refactor — 2026-12-05
 
 This is an incomplete architectural migration. The authoritative inventory,

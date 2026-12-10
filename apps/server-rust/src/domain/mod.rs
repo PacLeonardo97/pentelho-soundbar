@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod auth;
+#[path = "auto-channel/mod.rs"]
 pub mod auto_channel;
 pub mod chat_handler;
 pub mod commands;

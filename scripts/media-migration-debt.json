@@ -7,16 +7,10 @@
     }
   },
   "sources": {
-    "src/domain/audio/playback.rs": {
-      "rules": ["media-process"],
-      "sha256": "17f10fcd8ab46b7224ff679564823e58b04fe8a4e1e15e6c29ad4d11480eac2d",
-      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step.",
-      "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
-    },
     "src/domain/torrent/engine.rs": {
       "rules": ["backend-api"],
-      "sha256": "11a48691c51aee5ad28ed09f650a44034e13c57ac2cecf17555c516eabf7a69f",
-      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks. Only torrent_sources.size_bytes column and UUID v7 ID changed in this reviewed step.",
+      "sha256": "a0f178a84fc6b1ddb6e1552d9bcd48b0d54d89340be24f8a0e31580558c71147",
+      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks. Only torrent_sources.size_bytes column and UUID v7 ID changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
       "remove_when": "Library generic progressive sessions replace this engine with enforced dynamic network policy and bounded large-file storage."
     },
     "src/domain/video/pipeline.rs": {
@@ -33,8 +27,26 @@
     },
     "src/infrastructure/hardware/capabilities.rs": {
       "rules": ["media-process"],
-      "sha256": "1a4e362cd440958f54b5afeabad855cd4b6fa5bc0efecbfc11b70905780c2441",
-      "reason": "Application capability snapshots still execute bounded FFmpeg runtime validation through a dynamic runner.",
+      "sha256": "9f3181b6f66a80f824456af43e8fd4138ae3adeacb249a6fada6b61e44cecd07",
+      "reason": "Application capability snapshots still execute bounded FFmpeg runtime validation through a dynamic runner. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
+      "remove_when": "Library exposes runtime validation and bounded executable capability operations; host facts remain application-owned."
+    },
+    "src/domain/audio/playback/streaming.rs": {
+      "rules": ["media-process"],
+      "sha256": "a36ffe1cc4a955ee8cc15d15f2decf71a2685638df7587c19a553ee3760f2303",
+      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
+      "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
+    },
+    "src/domain/torrent/engine/dht.rs": {
+      "rules": [],
+      "sha256": "402b564141d0071fecfef28c8c58e94e5cb8c80f246837eed341a201d809103a",
+      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks. Only torrent_sources.size_bytes column and UUID v7 ID changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
+      "remove_when": "Library generic progressive sessions replace this engine with enforced dynamic network policy and bounded large-file storage."
+    },
+    "src/infrastructure/hardware/capabilities/detection.rs": {
+      "rules": [],
+      "sha256": "0136683de6cd0c213126ed2ec643c7652d8843f5a456d93c41ddc7618fc12ef4",
+      "reason": "Application capability snapshots still execute bounded FFmpeg runtime validation through a dynamic runner. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
       "remove_when": "Library exposes runtime validation and bounded executable capability operations; host facts remain application-owned."
     }
   }
