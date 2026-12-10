@@ -167,7 +167,22 @@ function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: s
   if (type === "voice_triggers.executed") {
     refresh("/voice-triggers/history");
     refresh("/voice-triggers/status");
+    refresh("/voice-triggers/engine/sessions");
     refresh("/history");
+
+    return true;
+  }
+
+  if (type === "voice_engine.providers.updated") {
+    refresh("/voice-triggers/engine/providers");
+    refresh("/voice-triggers/providers");
+    refresh("/voice-triggers/status");
+
+    return true;
+  }
+
+  if (type === "voice_engine.session.updated") {
+    refresh("/voice-triggers/engine/sessions");
 
     return true;
   }

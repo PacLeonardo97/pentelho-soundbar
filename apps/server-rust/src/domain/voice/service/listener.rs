@@ -315,6 +315,13 @@ impl VoiceTriggerService {
                                     speaker_uid.as_deref(),
                                     settings.wake_word_timeout_seconds,
                                 );
+                                state.broadcast(
+                                    "voice_engine.session.updated",
+                                    serde_json::json!({
+                                        "clientId": client_id,
+                                        "state": "listening_command",
+                                    }),
+                                );
                             }
                         }
                         LiveVoiceOutcome::SpeakFallback { text } => {
