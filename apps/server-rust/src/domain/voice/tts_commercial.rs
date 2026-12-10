@@ -110,6 +110,17 @@ pub enum CommercialTtsKind {
 
 impl CommercialTtsKind {
     #[must_use]
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "elevenlabs" => Some(Self::ElevenLabs),
+            "azure_speech" => Some(Self::AzureSpeech),
+            "amazon_polly" => Some(Self::AmazonPolly),
+            "custom_remote_tts" => Some(Self::CustomRemote),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
             Self::ElevenLabs => "elevenlabs",
@@ -204,6 +215,21 @@ impl TtsProvider for CommercialTtsAdapter {
     }
 
     fn health(&self) -> ProviderHealth {
+        if !self.config.enabled {
+            return ProviderHealth {
+                provider_id: self.kind.id().to_owned(),
+                display_name: self.kind.display_name().to_owned(),
+                category: ProviderCategory::Tts,
+                state: ProviderLifecycleState::Unavailable,
+                capabilities: self.capabilities(),
+                latency_ms: None,
+                detail: Some(
+                    "Desativado por padrão — clique no ícone de edição para ativar e configurar"
+                        .to_owned(),
+                ),
+                last_error: None,
+            };
+        }
         let ready = self.is_ready();
         ProviderHealth {
             provider_id: self.kind.id().to_owned(),
@@ -211,14 +237,13 @@ impl TtsProvider for CommercialTtsAdapter {
             category: ProviderCategory::Tts,
             state: match &ready {
                 Ok(()) => ProviderLifecycleState::Configured,
-                Err(_) => ProviderLifecycleState::Unavailable,
+                Err(_) => ProviderLifecycleState::Failed,
             },
             capabilities: self.capabilities(),
             latency_ms: None,
-            detail: Some(if self.config.enabled {
-                "opt-in enabled (remote HTTPS)".to_owned()
-            } else {
-                "disabled by default (opt-in required)".to_owned()
+            detail: Some(match &ready {
+                Ok(()) => format!("Ativado e configurado ({})", self.config.endpoint_url),
+                Err(_) => "Ativado, mas faltam parâmetros obrigatórios".to_owned(),
             }),
             last_error: ready.err(),
         }

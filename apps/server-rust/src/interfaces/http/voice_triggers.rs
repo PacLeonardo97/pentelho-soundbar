@@ -26,9 +26,11 @@ use crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak;
 use crate::domain::voice::templates::{
     ActionTemplateSpec, all_action_template_specs, example_context_for_action, render_safe_template,
 };
-use crate::domain::voice::tts_commercial::{CommercialTtsAdapter, CommercialTtsKind};
+use crate::domain::voice::tts_commercial::{
+    CommercialTtsAdapter, CommercialTtsConfig, CommercialTtsKind, validate_remote_tts_endpoint,
+};
 use crate::infrastructure::repositories::voice_triggers::{
-    VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
+    StoredProviderConfigData, VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
 };
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
@@ -149,6 +151,42 @@ pub struct StandaloneKwsTestResponse {
     pub duration_ms: u64,
 }
 
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceProviderConfigResponse {
+    pub category: String,
+    pub provider_id: String,
+    pub enabled: bool,
+    pub endpoint_url: String,
+    pub region: Option<String>,
+    pub voice_id: Option<String>,
+    pub timeout_ms: u64,
+    pub has_api_key: bool,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateVoiceProviderConfigRequest {
+    pub enabled: bool,
+    #[serde(default)]
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub voice_id: Option<String>,
+    #[serde(default = "default_provider_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+const fn default_provider_timeout_ms() -> u64 {
+    8_000
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum UpdateVoiceTriggerBody {
@@ -167,6 +205,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/voice-triggers/engine/providers",
             get(get_voice_engine_providers),
+        )
+        .route(
+            "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+            get(get_voice_provider_config).put(update_voice_provider_config),
         )
         .route(
             "/api/voice-triggers/engine/sessions",
@@ -293,9 +335,168 @@ pub async fn get_voice_engine_providers(
         CommercialTtsKind::AmazonPolly,
         CommercialTtsKind::CustomRemote,
     ] {
-        list.push(CommercialTtsAdapter::disabled(kind).health());
+        let adapter = match state
+            .voice
+            .repo()
+            .get_provider_config("tts", kind.id())
+            .ok()
+            .flatten()
+        {
+            Some(stored) => CommercialTtsAdapter::new(
+                kind,
+                CommercialTtsConfig {
+                    enabled: stored.enabled,
+                    endpoint_url: stored.data.endpoint_url,
+                    api_key: stored.data.api_key,
+                    region: stored.data.region,
+                    voice_id: stored.data.voice_id,
+                    timeout_ms: stored.data.timeout_ms,
+                },
+            ),
+            None => CommercialTtsAdapter::disabled(kind),
+        };
+        list.push(adapter.health());
     }
     Json(list)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+    responses(
+        (status = 200, body = VoiceProviderConfigResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn get_voice_provider_config(
+    State(state): State<AppState>,
+    Path((category, provider_id)): Path<(String, String)>,
+) -> AppResult<Json<VoiceProviderConfigResponse>> {
+    let cat = category.trim().to_ascii_lowercase();
+    if !matches!(cat.as_str(), "vad" | "kws" | "stt" | "tts") {
+        return Err(AppError::bad_request(format!(
+            "Categoria de provider inválida: '{category}'"
+        )));
+    }
+    let default_endpoint = CommercialTtsKind::from_id(&provider_id)
+        .map_or_default(|k| k.default_endpoint().to_owned());
+
+    let stored = state.voice.repo().get_provider_config(&cat, &provider_id)?;
+    let resp = match stored {
+        Some(s) => VoiceProviderConfigResponse {
+            category: s.category,
+            provider_id: s.provider_id,
+            enabled: s.enabled,
+            endpoint_url: if s.data.endpoint_url.trim().is_empty() {
+                default_endpoint
+            } else {
+                s.data.endpoint_url
+            },
+            region: s.data.region,
+            voice_id: s.data.voice_id,
+            timeout_ms: s.data.timeout_ms,
+            has_api_key: s
+                .data
+                .api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
+            updated_at: Some(s.updated_at),
+        },
+        None => VoiceProviderConfigResponse {
+            category: cat,
+            provider_id,
+            enabled: false,
+            endpoint_url: default_endpoint,
+            region: None,
+            voice_id: None,
+            timeout_ms: default_provider_timeout_ms(),
+            has_api_key: false,
+            updated_at: None,
+        },
+    };
+    Ok(Json(resp))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+    request_body = UpdateVoiceProviderConfigRequest,
+    responses(
+        (status = 200, body = VoiceProviderConfigResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn update_voice_provider_config(
+    State(state): State<AppState>,
+    Path((category, provider_id)): Path<(String, String)>,
+    Json(body): Json<UpdateVoiceProviderConfigRequest>,
+) -> AppResult<Json<VoiceProviderConfigResponse>> {
+    let cat = category.trim().to_ascii_lowercase();
+    if !matches!(cat.as_str(), "vad" | "kws" | "stt" | "tts") {
+        return Err(AppError::bad_request(format!(
+            "Categoria de provider inválida: '{category}'"
+        )));
+    }
+    let existing = state.voice.repo().get_provider_config(&cat, &provider_id)?;
+    let next_api_key = if body.clear_api_key {
+        None
+    } else if let Some(key) = body.api_key.filter(|k| !k.trim().is_empty()) {
+        Some(key.trim().to_owned())
+    } else {
+        existing.and_then(|e| e.data.api_key)
+    };
+
+    let endpoint_url = if body.endpoint_url.trim().is_empty() {
+        CommercialTtsKind::from_id(&provider_id).map_or_default(|k| k.default_endpoint().to_owned())
+    } else {
+        body.endpoint_url.trim().to_owned()
+    };
+
+    if let Some(kind) = CommercialTtsKind::from_id(&provider_id)
+        && body.enabled
+    {
+        validate_remote_tts_endpoint(&endpoint_url).map_err(AppError::bad_request)?;
+        if kind != CommercialTtsKind::CustomRemote && next_api_key.is_none() {
+            return Err(AppError::bad_request(format!(
+                "Informe a API Key / Credencial para ativar '{}'",
+                kind.display_name()
+            )));
+        }
+    }
+
+    let data = StoredProviderConfigData {
+        endpoint_url,
+        api_key: next_api_key,
+        region: body
+            .region
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty()),
+        voice_id: body
+            .voice_id
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty()),
+        timeout_ms: body.timeout_ms.clamp(1_000, 60_000),
+    };
+    let saved = state
+        .voice
+        .repo()
+        .save_provider_config(&cat, &provider_id, body.enabled, &data)?;
+
+    Ok(Json(VoiceProviderConfigResponse {
+        category: saved.category,
+        provider_id: saved.provider_id,
+        enabled: saved.enabled,
+        endpoint_url: saved.data.endpoint_url,
+        region: saved.data.region,
+        voice_id: saved.data.voice_id,
+        timeout_ms: saved.data.timeout_ms,
+        has_api_key: saved
+            .data
+            .api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty()),
+        updated_at: Some(saved.updated_at),
+    }))
 }
 
 #[utoipa::path(

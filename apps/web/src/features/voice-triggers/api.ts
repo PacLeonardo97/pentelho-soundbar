@@ -6,12 +6,14 @@ import type {
   StandaloneKwsTestResponse,
   StandaloneSttResponse,
   StandaloneTtsResponse,
+  UpdateVoiceProviderConfigInput,
   VoiceEngineProviderHealth,
   VoiceEngineSessionSnapshot,
   VoiceHistoryPage,
   VoiceModelDownloadProgress,
   VoiceModelInfo,
   VoiceProvider,
+  VoiceProviderConfig,
   VoiceRecognitionStatus,
   VoiceSettings,
   VoiceSimulationResult,
@@ -32,6 +34,27 @@ export const voiceTriggerApi = {
     api<VoiceEngineProviderHealth[]>("/voice-triggers/engine/providers", "GET", undefined, {
       signal,
     }),
+  getProviderConfig: (
+    category: VoiceEngineProviderHealth["category"],
+    providerId: string,
+    signal?: AbortSignal,
+  ) =>
+    api<VoiceProviderConfig>(
+      `/voice-triggers/engine/providers/${encodeURIComponent(category)}/${encodeURIComponent(providerId)}/config`,
+      "GET",
+      undefined,
+      { signal },
+    ),
+  saveProviderConfig: (
+    category: VoiceEngineProviderHealth["category"],
+    providerId: string,
+    payload: UpdateVoiceProviderConfigInput,
+  ) =>
+    api<VoiceProviderConfig>(
+      `/voice-triggers/engine/providers/${encodeURIComponent(category)}/${encodeURIComponent(providerId)}/config`,
+      "PUT",
+      payload,
+    ),
   engineSessions: (signal?: AbortSignal) =>
     api<VoiceEngineSessionSnapshot[]>("/voice-triggers/engine/sessions", "GET", undefined, {
       signal,

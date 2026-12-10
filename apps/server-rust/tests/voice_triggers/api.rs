@@ -538,3 +538,69 @@ async fn stage14_standalone_stt_and_kws_upload_endpoints_validate_wav_and_work_w
     assert_eq!(body["inputSampleRateHz"], 16_000);
     assert_eq!(body["durationMs"], 100);
 }
+
+#[tokio::test]
+async fn stage14_provider_config_activation_redacts_api_key_and_updates_health() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. Enabling ElevenLabs without API key fails with 400
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/voice-triggers/engine/providers/tts/elevenlabs/config",
+        Some(&cookie),
+        Some(json!({ "enabled": true, "endpointUrl": "", "timeoutMs": 8000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 2. Enabling Custom Remote with SSRF localhost URL fails with 400
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/voice-triggers/engine/providers/tts/custom_remote_tts/config",
+        Some(&cookie),
+        Some(json!({ "enabled": true, "endpointUrl": "https://127.0.0.1/tts", "timeoutMs": 8000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 3. Enabling ElevenLabs with valid API key persists and never exposes raw key
+    let (status, _, saved) = send_json(
+        &app,
+        Method::PUT,
+        "/api/voice-triggers/engine/providers/tts/elevenlabs/config",
+        Some(&cookie),
+        Some(json!({
+            "enabled": true,
+            "endpointUrl": "https://api.elevenlabs.io/v1/text-to-speech",
+            "apiKey": "sk-secret-test-key",
+            "voiceId": "Rachel",
+            "timeoutMs": 10000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["enabled"], true);
+    assert_eq!(saved["hasApiKey"], true);
+    assert_eq!(saved["voiceId"], "Rachel");
+    assert!(saved.get("apiKey").is_none());
+
+    // 4. GET /engine/providers now reports ElevenLabs as `configured` (not `unavailable`)
+    let (status, _, providers) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/providers",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = providers.as_array().expect("providers array");
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "elevenlabs" && p["state"] == "configured")
+    );
+}

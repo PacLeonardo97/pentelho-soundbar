@@ -137,6 +137,28 @@ export type StandaloneKwsTestResponse = {
   durationMs: number;
 };
 
+export type VoiceProviderConfig = {
+  category: "vad" | "kws" | "stt" | "tts";
+  providerId: string;
+  enabled: boolean;
+  endpointUrl: string;
+  region: string | null;
+  voiceId: string | null;
+  timeoutMs: number;
+  hasApiKey: boolean;
+  updatedAt: string | null;
+};
+
+export type UpdateVoiceProviderConfigInput = {
+  enabled: boolean;
+  endpointUrl: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  region?: string;
+  voiceId?: string;
+  timeoutMs: number;
+};
+
 export type ActionTemplateSpec = {
   action: VoiceAction;
   defaultTemplate: string;

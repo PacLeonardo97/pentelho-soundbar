@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cpu, Play, Radio, RefreshCw, ShieldAlert, Upload } from "lucide-react";
+import { Cpu, Pencil, Play, Radio, RefreshCw, ShieldAlert, Upload } from "lucide-react";
 import { useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
@@ -11,6 +11,7 @@ import type {
 } from "../../types/voiceTriggers";
 import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
 import { field, labelText } from "../ui-styles";
+import { ProviderConfigModal } from "./ProviderConfigModal";
 
 const providerStateBadge: Record<
   VoiceEngineProviderHealth["state"],
@@ -21,107 +22,131 @@ const providerStateBadge: Record<
   configured: { label: "Configurado", className: "border-indigo-700 text-indigo-300" },
   registered: { label: "Registrado", className: "border-slate-600 text-slate-300" },
   recovering: { label: "Recuperando", className: "border-amber-700 text-amber-300" },
-  unavailable: { label: "Indisponível", className: "border-slate-600 text-slate-400" },
-  failed: { label: "Falha", className: "border-rose-700 text-rose-300" },
+  unavailable: { label: "Desativado", className: "border-slate-600 text-slate-400" },
+  failed: { label: "Requer atenção", className: "border-rose-700 text-rose-300" },
 };
 
 const categoryOrder: VoiceEngineProviderHealth["category"][] = ["vad", "kws", "stt", "tts"];
 
 const categoryTitle: Record<VoiceEngineProviderHealth["category"], string> = {
-  vad: "VAD",
-  kws: "Wake Word (KWS)",
-  stt: "Speech-to-Text (STT)",
-  tts: "Text-to-Speech (TTS)",
+  vad: "Detecção de Atividade Vocal (VAD)",
+  kws: "Palavra de Ativação (KWS)",
+  stt: "Reconhecimento de Fala (STT)",
+  tts: "Síntese de Voz (TTS)",
 };
 
 export function VoiceEngineProviders() {
   const client = useQueryClient();
+  const [editing, setEditing] = useState<VoiceEngineProviderHealth | null>(null);
   const { data, error, isFetching } = useQuery({
     ...resourceOptions<VoiceEngineProviderHealth[]>("/voice-triggers/engine/providers"),
     refetchInterval: 30_000,
   });
 
   return (
-    <Panel className="mt-4" aria-labelledby="voice-engine-providers-title">
-      <SectionHeading
-        id="voice-engine-providers-title"
-        title="Voice Engine — Providers"
-        description="Saúde real e capacidades por categoria (independente do TeamSpeak)."
-      >
-        <Button
-          variant="subtle"
-          icon
-          aria-label="Atualizar providers do Voice Engine"
-          disabled={isFetching}
-          onClick={() =>
-            void client.invalidateQueries({
-              queryKey: ["/voice-triggers/engine/providers"],
-              exact: true,
-            })
-          }
+    <>
+      <Panel aria-labelledby="voice-engine-providers-title">
+        <SectionHeading
+          id="voice-engine-providers-title"
+          title="Providers & Integrações do Voice Engine"
+          description="Clique no ícone de edição em qualquer provider para ver o que é necessário ou ativar e configurar credenciais."
         >
-          <RefreshCw size={16} className={cx(isFetching && "animate-spin")} />
-        </Button>
-      </SectionHeading>
-      {error && !data ? (
-        <Empty>Não foi possível consultar os providers do Voice Engine.</Empty>
-      ) : !data?.length ? (
-        <p className="text-sm text-slate-400">Consultando providers…</p>
-      ) : (
-        <div className="grid gap-4">
-          {categoryOrder.map((category) => {
-            const items = data.filter((p) => p.category === category);
-            if (items.length === 0) return null;
+          <Button
+            variant="subtle"
+            icon
+            aria-label="Atualizar providers do Voice Engine"
+            disabled={isFetching}
+            onClick={() =>
+              void client.invalidateQueries({
+                queryKey: ["/voice-triggers/engine/providers"],
+                exact: true,
+              })
+            }
+          >
+            <RefreshCw size={16} className={cx(isFetching && "animate-spin")} />
+          </Button>
+        </SectionHeading>
+        {error && !data ? (
+          <Empty>Não foi possível consultar os providers do Voice Engine.</Empty>
+        ) : !data?.length ? (
+          <p className="text-sm text-slate-400">Consultando providers…</p>
+        ) : (
+          <div className="grid gap-5 lg:grid-cols-2">
+            {categoryOrder.map((category) => {
+              const items = data.filter((p) => p.category === category);
+              if (items.length === 0) return null;
 
-            return (
-              <div key={category}>
-                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                  {categoryTitle[category]}
-                </h4>
-                <ul className="divide-y divide-[#2c3749] rounded-lg border border-[#2c3749] px-3">
-                  {items.map((item) => {
-                    const badge = providerStateBadge[item.state];
+              return (
+                <div key={category} className="rounded-xl border border-[#2c3749] bg-[#121823] p-4">
+                  <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
+                    {categoryTitle[category]}
+                  </h4>
+                  <ul className="divide-y divide-[#2c3749]">
+                    {items.map((item) => {
+                      const isCommercialDisabled =
+                        item.capabilities.commercialOptIn && item.state === "unavailable";
+                      const badge = isCommercialDisabled
+                        ? { label: "Desativado", className: "border-slate-600 text-slate-400" }
+                        : item.state === "unavailable"
+                          ? { label: "Indisponível", className: "border-amber-700 text-amber-300" }
+                          : providerStateBadge[item.state];
 
-                    return (
-                      <li key={`${item.category}-${item.providerId}`} className="py-2.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Cpu size={15} className="shrink-0 text-indigo-300" />
-                          <strong className="min-w-0 flex-1 truncate text-sm text-slate-100">
-                            {item.displayName}
-                          </strong>
-                          {item.capabilities.commercialOptIn && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-700/70 px-2 py-0.5 text-[11px] text-amber-300">
-                              <ShieldAlert size={11} />
-                              Opt-in comercial
-                            </span>
-                          )}
-                          <span
-                            className={cx(
-                              "rounded-full border px-2 py-0.5 text-xs",
-                              badge.className,
+                      return (
+                        <li
+                          key={`${item.category}-${item.providerId}`}
+                          className="py-3 first:pt-0 last:pb-0"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Cpu size={15} className="shrink-0 text-indigo-300" />
+                            <strong className="min-w-0 flex-1 truncate text-sm text-slate-100">
+                              {item.displayName}
+                            </strong>
+                            {item.capabilities.commercialOptIn && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-700/70 px-2 py-0.5 text-[11px] text-amber-300">
+                                <ShieldAlert size={11} />
+                                Opt-in
+                              </span>
                             )}
-                          >
-                            {badge.label}
-                          </span>
-                        </div>
-                        <div className="mt-1 pl-6 text-xs text-slate-400">
-                          <span>{item.capabilities.offline ? "Offline" : "Remoto HTTPS"}</span>
-                          {item.latencyMs !== null && (
-                            <span className="ml-2 tabular-nums">· {item.latencyMs} ms</span>
-                          )}
-                          {item.detail && <span className="ml-2">· {item.detail}</span>}
-                          {item.lastError && <p className="mt-1 text-rose-300">{item.lastError}</p>}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </Panel>
+                            <span
+                              className={cx(
+                                "rounded-full border px-2 py-0.5 text-xs",
+                                badge.className,
+                              )}
+                            >
+                              {badge.label}
+                            </span>
+                            <Button
+                              variant="subtle"
+                              icon
+                              aria-label={`Configurar ${item.displayName}`}
+                              title={`Ativar ou configurar ${item.displayName}`}
+                              onClick={() => setEditing(item)}
+                            >
+                              <Pencil size={14} />
+                            </Button>
+                          </div>
+                          <div className="mt-1.5 pl-6 text-xs text-slate-400">
+                            <span>{item.capabilities.offline ? "Offline" : "Remoto HTTPS"}</span>
+                            {item.latencyMs !== null && (
+                              <span className="ml-2 tabular-nums">· {item.latencyMs} ms</span>
+                            )}
+                            {item.detail && <p className="mt-1 text-slate-400">{item.detail}</p>}
+                            {item.lastError && (
+                              <p className="mt-1 text-rose-300">{item.lastError}</p>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
+      {editing && <ProviderConfigModal provider={editing} onClose={() => setEditing(null)} />}
+    </>
   );
 }
 
@@ -132,7 +157,7 @@ export function VoiceEngineSessions() {
   });
 
   return (
-    <Panel className="mt-4" aria-labelledby="voice-engine-sessions-title">
+    <Panel aria-labelledby="voice-engine-sessions-title">
       <SectionHeading
         id="voice-engine-sessions-title"
         title="Sessões de voz ativas"
@@ -204,11 +229,11 @@ export function VoiceEngineTestLab() {
   });
 
   return (
-    <Panel className="mt-4" aria-labelledby="voice-test-lab-title">
+    <Panel aria-labelledby="voice-test-lab-title">
       <SectionHeading
         id="voice-test-lab-title"
         title="Laboratório do Voice Engine"
-        description="Teste TTS no navegador e STT/KWS com arquivo WAV sem depender do TeamSpeak."
+        description="Teste síntese TTS no navegador e STT/KWS com arquivo WAV sem depender do TeamSpeak."
       />
 
       <div className="grid gap-5">

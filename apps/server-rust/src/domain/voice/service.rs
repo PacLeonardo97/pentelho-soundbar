@@ -197,7 +197,7 @@ impl VoiceTriggerService {
         );
         registry.register_metadata(
             ProviderCategory::Tts,
-            "espeak_ng",
+            "espeak-ng",
             "eSpeak NG (Offline Fallback)",
             ProviderCapabilities {
                 offline: true,

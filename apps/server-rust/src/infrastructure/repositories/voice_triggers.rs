@@ -297,6 +297,34 @@ pub struct NewVoiceHistoryEntry {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredProviderConfigData {
+    #[serde(default)]
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub voice_id: Option<String>,
+    #[serde(default = "default_provider_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+const fn default_provider_timeout_ms() -> u64 {
+    8_000
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredProviderConfig {
+    pub category: String,
+    pub provider_id: String,
+    pub enabled: bool,
+    pub data: StoredProviderConfigData,
+    pub updated_at: String,
+}
+
 #[derive(Clone)]
 pub struct VoiceTriggersRepository {
     db: Database,
@@ -723,6 +751,64 @@ impl VoiceTriggersRepository {
                 |r| r.get(0),
             )
             .optional()
+        })
+    }
+
+    pub fn get_provider_config(
+        &self,
+        category: &str,
+        provider_id: &str,
+    ) -> AppResult<Option<StoredProviderConfig>> {
+        self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT category, provider_id, enabled, config_json, updated_at \
+                 FROM voice_provider_configs WHERE category = ?1 AND provider_id = ?2",
+                params![category, provider_id],
+                |r| {
+                    let config_json: String = r.get(3)?;
+                    let data: StoredProviderConfigData =
+                        serde_json::from_str(&config_json).unwrap_or_default();
+                    Ok(StoredProviderConfig {
+                        category: r.get(0)?,
+                        provider_id: r.get(1)?,
+                        enabled: r.get::<_, i64>(2)? != 0,
+                        data,
+                        updated_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    pub fn save_provider_config(
+        &self,
+        category: &str,
+        provider_id: &str,
+        enabled: bool,
+        data: &StoredProviderConfigData,
+    ) -> AppResult<StoredProviderConfig> {
+        let now = Utc::now().to_rfc3339();
+        let config_json = serde_json::to_string(data)
+            .map_err(|err| AppError::internal(format!("Falha ao serializar config: {err}")))?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO voice_provider_configs (category, provider_id, enabled, config_json, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(category, provider_id) DO UPDATE SET \
+                    enabled = excluded.enabled, \
+                    config_json = excluded.config_json, \
+                    updated_at = excluded.updated_at",
+                params![category, provider_id, i64::from(enabled), config_json, now],
+            )?;
+            Ok(())
+        })?;
+        Ok(StoredProviderConfig {
+            category: category.to_owned(),
+            provider_id: provider_id.to_owned(),
+            enabled,
+            data: data.clone(),
+            updated_at: now,
         })
     }
 }
