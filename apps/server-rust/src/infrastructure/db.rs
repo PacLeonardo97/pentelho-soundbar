@@ -159,10 +159,13 @@ mod tests {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            assert_eq!(count, 1);
+            assert_eq!(
+                count,
+                1 + i64::try_from(INCREMENTAL_MIGRATIONS.len()).unwrap_or(0)
+            );
             assert_eq!(baseline, BASELINE_ID);
 
-            // Verify all 17 definitive tables exist.
+            // Verify all definitive tables exist (baseline + incremental voice engine table).
             let expected_tables = [
                 "schema_migrations",
                 "settings",
@@ -178,6 +181,7 @@ mod tests {
                 "event_triggers",
                 "voice_triggers",
                 "voice_settings",
+                "voice_provider_configs",
                 "media_queue",
                 "history",
                 "dht_nodes",
