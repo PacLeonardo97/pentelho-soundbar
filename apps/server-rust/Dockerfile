@@ -80,19 +80,11 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
         https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
         -o /usr/local/bin/yt-dlp \
     && chmod a+rx /usr/local/bin/yt-dlp \
-    && python3 -m venv /opt/voice-venv \
-    && /opt/voice-venv/bin/pip install --no-cache-dir --disable-pip-version-check \
-        vosk \
+    && python3 -m venv /opt/piper-venv \
+    && /opt/piper-venv/bin/pip install --no-cache-dir --disable-pip-version-check \
         piper-tts \
-    && /opt/voice-venv/bin/python3 -c "import vosk; print('vosk ok')" \
-    && /opt/voice-venv/bin/piper --help > /dev/null \
-    && mkdir -p /opt/voice-models \
-    && curl -fsSL \
-        https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip \
-        -o /tmp/vosk-model-small-pt-0.3.zip \
-    && unzip -q /tmp/vosk-model-small-pt-0.3.zip -d /opt/voice-models \
-    && rm -f /tmp/vosk-model-small-pt-0.3.zip \
-    && chmod -R a+rX /opt/voice-venv /opt/voice-models
+    && /opt/piper-venv/bin/piper --help > /dev/null \
+    && chmod -R a+rX /opt/piper-venv
 
 RUN groupadd --system soundbot \
     && useradd --system \
@@ -107,7 +99,7 @@ WORKDIR /app
 
 COPY --from=builder /out/soundbot-server /usr/local/bin/soundbot-server
 
-RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdir -p "$DATA/models"\nif [ ! -d "$DATA/models/vosk-model-small-pt-0.3" ] && [ -d /opt/voice-models/vosk-model-small-pt-0.3 ]; then\n  cp -r /opt/voice-models/vosk-model-small-pt-0.3 "$DATA/models/"\nfi\nchown -R soundbot:soundbot "$DATA"\nexec gosu soundbot /usr/local/bin/soundbot-server "$@"\n' > /usr/local/bin/docker-entrypoint.sh \
+RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdir -p "$DATA/models/whisper" "$DATA/models/piper" "$DATA/models/kws"\nchown -R soundbot:soundbot "$DATA"\nexec gosu soundbot /usr/local/bin/soundbot-server "$@"\n' > /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV NODE_ENV=production \
@@ -116,9 +108,7 @@ ENV NODE_ENV=production \
     SERVER_PORT=3030 \
     DATA_PATH=/app/data \
     DATA_DIR=/app/data \
-    VOSK_PYTHON_BIN=/opt/voice-venv/bin/python3 \
-    VOSK_MODEL_PATH=/opt/voice-models/vosk-model-small-pt-0.3 \
-    PIPER_BIN=/opt/voice-venv/bin/piper \
+    PIPER_BIN=/opt/piper-venv/bin/piper \
     ESPEAK_BIN=/usr/bin/espeak-ng
 
 EXPOSE 3030

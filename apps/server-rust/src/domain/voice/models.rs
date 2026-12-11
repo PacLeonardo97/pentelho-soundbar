@@ -74,6 +74,85 @@ pub struct VoiceModelInfo {
     pub download: Option<VoiceModelDownloadProgress>,
 }
 
+/// Maximum size for an imported KWS model file (`.rpw` / `.onnx`): 50 MiB.
+pub const MAX_KWS_MODEL_BYTES: usize = 50 * 1024 * 1024;
+
+/// Validates and atomically imports a custom KWS wake-word model (`.rpw` for Rustpotter
+/// or `.onnx` for openWakeWord/sherpa-onnx) into `data/models/kws/`.
+pub fn import_kws_model_bytes(
+    data_root: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> AppResult<VoiceModelInfo> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(AppError::bad_request(
+            "Nome de arquivo KWS inválido (use apenas letras, números, '-', '_' e '.')",
+        ));
+    }
+    let ext = Path::new(trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let provider = match ext.as_deref() {
+        Some("wav") => "native_kws",
+        Some("rpw") => "rustpotter",
+        Some("onnx") => "kws_onnx",
+        _ => {
+            return Err(AppError::bad_request(
+                "Formato de modelo KWS não suportado (use .wav, .rpw ou .onnx)",
+            ));
+        }
+    };
+    if bytes.is_empty() {
+        return Err(AppError::bad_request("Arquivo de modelo KWS vazio"));
+    }
+    if bytes.len() > MAX_KWS_MODEL_BYTES {
+        return Err(AppError::bad_request(
+            "Arquivo de modelo KWS excede o limite de 50 MiB",
+        ));
+    }
+
+    let kws_dir = data_root.join("models").join("kws");
+    std::fs::create_dir_all(&kws_dir)?;
+    let target = assert_scoped_path(&kws_dir, &kws_dir.join(trimmed))?;
+    let tmp = assert_scoped_path(&kws_dir, &kws_dir.join(format!("{trimmed}.part")))?;
+    std::fs::write(&tmp, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+
+    let kb = u32::try_from((bytes.len() as u64).div_ceil(1024)).unwrap_or(u32::MAX);
+    let size_label = if kb >= 1024 {
+        format!("{:.1} MB", f64::from(kb) / 1024.0)
+    } else {
+        format!("{kb} KB")
+    };
+
+    Ok(VoiceModelInfo {
+        id: trimmed.to_owned(),
+        name: format!("KWS Custom ({trimmed})"),
+        provider: provider.to_owned(),
+        kind: "kws".to_owned(),
+        language: "pt-BR".to_owned(),
+        description: "Modelo customizado de Wake Word importado localmente.".to_owned(),
+        size_label,
+        installed: true,
+        removable: true,
+        active: false,
+        loaded: false,
+        download: None,
+    })
+}
+
 struct CatalogEntry {
     id: &'static str,
     name: &'static str,

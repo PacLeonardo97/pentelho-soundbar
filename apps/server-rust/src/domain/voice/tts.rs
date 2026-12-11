@@ -1,18 +1,25 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use uuid::Uuid;
 
 use crate::domain::voice::bootstrap::{resolve_piper_bin, resolve_venv_dir};
+use crate::domain::voice::engine::{
+    AudioFormat, BoundedTtsCache, CachedTtsEntry, ProviderCapabilities, ProviderCategory,
+    ProviderHealth, ProviderLifecycleState, SynthesisRequest, SynthesisResult, TtsCacheKey,
+    TtsProvider, VoiceError,
+};
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, TtsSynthesisRequest, TtsSynthesisResult, VoiceProvider,
 };
 use crate::shared::error::{AppError, AppResult};
 
 /// Offline, local-only Text-to-Speech service compatible with Raspberry Pi 5 and Linux ARM64.
-/// Supports `piper` (neural offline ONNX TTS) and `espeak-ng` (lightweight formant TTS).
+/// Supports `piper` (neural offline ONNX TTS) and `espeak-ng` (lightweight formant TTS)
+/// with a bounded SHA-256 synthesis cache for instant wake-word prompts and confirmations.
 /// Never contacts external APIs or cloud services.
 #[derive(Debug, Clone)]
 pub struct LocalTtsService {
@@ -21,6 +28,7 @@ pub struct LocalTtsService {
     venv_dir: PathBuf,
     piper_models_dir: PathBuf,
     espeak_bin: String,
+    cache: Arc<Mutex<BoundedTtsCache>>,
 }
 
 impl LocalTtsService {
@@ -41,12 +49,111 @@ impl LocalTtsService {
             venv_dir,
             piper_models_dir,
             espeak_bin,
+            cache: Arc::new(Mutex::new(BoundedTtsCache::default())),
         }
     }
 
     #[must_use]
     pub fn piper_bin(&self) -> String {
         resolve_piper_bin(self.explicit_piper_bin.as_deref(), &self.venv_dir)
+    }
+
+    /// Returns `(cached_entries, total_cached_bytes)` for observability.
+    #[must_use]
+    pub fn cache_stats(&self) -> (usize, u64) {
+        let guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (guard.len(), guard.total_bytes())
+    }
+
+    /// Pre-generates and caches a deterministic prompt (e.g. `"Como posso ajudar?"`) so
+    /// wake-word acknowledgments play with zero synthesis latency.
+    pub fn pregenerate_prompt(&self, req: &TtsSynthesisRequest) -> AppResult<TtsSynthesisResult> {
+        LocalTtsSynthesizer::synthesize(self, req)
+    }
+
+    fn synthesize_with_cache(
+        &self,
+        req: &TtsSynthesisRequest,
+    ) -> AppResult<(TtsSynthesisResult, bool)> {
+        let text = req.text.trim();
+        if text.is_empty() {
+            return Err(AppError::bad_request("Texto TTS não pode ser vazio"));
+        }
+
+        let cache_key = TtsCacheKey::from_request(&SynthesisRequest {
+            text: text.to_owned(),
+            provider_id: req.provider.clone(),
+            model_id: req.model.clone(),
+            voice: req.voice.clone(),
+            language: "pt-BR".to_owned(),
+            speaker_id: None,
+            speed: req.speed,
+            volume: req.volume,
+        });
+
+        {
+            let guard = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(hit) = guard.get(&cache_key) {
+                return Ok((
+                    TtsSynthesisResult {
+                        wav_path: hit.wav_path.clone(),
+                        latency_ms: 0,
+                    },
+                    true,
+                ));
+            }
+        }
+
+        std::fs::create_dir_all(&self.output_dir)?;
+        let out_wav = self.output_dir.join(format!(
+            "tts-{}-{}.wav",
+            &cache_key.text_sha256[..12],
+            Uuid::new_v4()
+        ));
+
+        let latency_ms = match req.provider.trim().to_ascii_lowercase().as_str() {
+            "piper" => self.synthesize_piper(req, &out_wav)?,
+            "espeak" | "espeak-ng" => self.synthesize_espeak(req, &out_wav)?,
+            other => {
+                return Err(AppError::bad_request(format!(
+                    "Provider TTS local não suportado: '{other}' (use 'piper' ou 'espeak-ng')"
+                )));
+            }
+        };
+
+        let size_bytes = std::fs::metadata(&out_wav).map_or(0, |m| m.len());
+        if size_bytes > 0 {
+            let mut guard = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.insert(
+                cache_key,
+                CachedTtsEntry {
+                    wav_path: out_wav.clone(),
+                    format: AudioFormat {
+                        sample_rate_hz: 22_050,
+                        channels: 1,
+                        bits_per_sample: 16,
+                    },
+                    size_bytes,
+                },
+            );
+        }
+
+        Ok((
+            TtsSynthesisResult {
+                wav_path: out_wav,
+                latency_ms,
+            },
+            false,
+        ))
     }
 
     fn synthesize_piper(&self, req: &TtsSynthesisRequest, out_wav: &Path) -> AppResult<i64> {
@@ -174,27 +281,7 @@ impl LocalTtsService {
 
 impl LocalTtsSynthesizer for LocalTtsService {
     fn synthesize(&self, req: &TtsSynthesisRequest) -> AppResult<TtsSynthesisResult> {
-        let text = req.text.trim();
-        if text.is_empty() {
-            return Err(AppError::bad_request("Texto TTS não pode ser vazio"));
-        }
-        std::fs::create_dir_all(&self.output_dir)?;
-        let out_wav = self.output_dir.join(format!("tts-{}.wav", Uuid::new_v4()));
-
-        let latency_ms = match req.provider.trim().to_ascii_lowercase().as_str() {
-            "piper" => self.synthesize_piper(req, &out_wav)?,
-            "espeak" | "espeak-ng" => self.synthesize_espeak(req, &out_wav)?,
-            other => {
-                return Err(AppError::bad_request(format!(
-                    "Provider TTS local não suportado: '{other}' (use 'piper' ou 'espeak-ng')"
-                )));
-            }
-        };
-
-        Ok(TtsSynthesisResult {
-            wav_path: out_wav,
-            latency_ms,
-        })
+        self.synthesize_with_cache(req).map(|(res, _)| res)
     }
 
     fn probe_providers(&self) -> Vec<VoiceProvider> {
@@ -233,5 +320,69 @@ impl LocalTtsSynthesizer for LocalTtsService {
                 },
             },
         ]
+    }
+}
+
+impl TtsProvider for LocalTtsService {
+    fn id(&self) -> &'static str {
+        "piper"
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            offline: true,
+            streaming: false,
+            supports_custom_models: true,
+            commercial_opt_in: false,
+            languages: vec!["pt-BR".to_owned(), "en".to_owned()],
+            sample_rates_hz: vec![22_050],
+        }
+    }
+
+    fn health(&self) -> ProviderHealth {
+        let probes = self.probe_providers();
+        let piper = probes.into_iter().find(|p| p.id == "piper");
+        let (available, latency_ms, error) = piper.map_or((false, None, None), |p| {
+            (p.available, p.latency_ms, p.error)
+        });
+        ProviderHealth {
+            provider_id: "piper".to_owned(),
+            display_name: "Piper Neural TTS (Offline)".to_owned(),
+            category: ProviderCategory::Tts,
+            state: if available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            capabilities: self.capabilities(),
+            latency_ms,
+            detail: Some(format!("binary={}", self.piper_bin())),
+            last_error: error,
+        }
+    }
+
+    fn synthesize(&self, req: &SynthesisRequest) -> Result<SynthesisResult, VoiceError> {
+        let legacy = TtsSynthesisRequest {
+            text: req.text.clone(),
+            provider: req.provider_id.clone(),
+            model: req.model_id.clone(),
+            voice: req.voice.clone(),
+            speed: req.speed,
+            volume: req.volume,
+        };
+        let (res, cache_hit) = self
+            .synthesize_with_cache(&legacy)
+            .map_err(|err| VoiceError::recoverable(req.provider_id.clone(), err.to_string()))?;
+        Ok(SynthesisResult {
+            provider_id: req.provider_id.clone(),
+            wav_path: res.wav_path,
+            format: AudioFormat {
+                sample_rate_hz: 22_050,
+                channels: 1,
+                bits_per_sample: 16,
+            },
+            latency_ms: res.latency_ms,
+            cache_hit,
+        })
     }
 }

@@ -7,12 +7,19 @@ use serde::Deserialize;
 use serde_json::json;
 use utoipa::ToSchema;
 
+use base64::Engine as _;
+
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, ActionRegistry};
+use crate::domain::voice::engine::{
+    ActivationPolicy, MAX_VOICE_AUDIO_UPLOAD_BYTES, ManagedModelRecord, ModelStorageSummary,
+    ProviderCategory, ProviderHealth, TtsProvider, VoiceSessionSnapshot,
+    parse_wav_to_canonical_16k_mono,
+};
 use crate::domain::voice::models::{
-    InstallExternalVoiceModelRequest, VoiceModelDownloadProgress, VoiceModelInfo,
-    cancel_model_download, list_voice_models_with_runtime, remove_installed_model_checked,
-    start_catalog_model_install, start_external_model_install,
+    InstallExternalVoiceModelRequest, MAX_KWS_MODEL_BYTES, VoiceModelDownloadProgress,
+    VoiceModelInfo, cancel_model_download, import_kws_model_bytes, list_voice_models_with_runtime,
+    remove_installed_model_checked, start_catalog_model_install, start_external_model_install,
 };
 use crate::domain::voice::ports::VoiceProvider;
 use crate::domain::voice::service::{VoiceRecognitionStatus, VoiceSimulationResult};
@@ -20,8 +27,11 @@ use crate::domain::voice::streamforge_adapter::play_tts_wav_to_teamspeak;
 use crate::domain::voice::templates::{
     ActionTemplateSpec, all_action_template_specs, example_context_for_action, render_safe_template,
 };
+use crate::domain::voice::tts_commercial::{
+    CommercialTtsAdapter, CommercialTtsConfig, CommercialTtsKind, validate_remote_tts_endpoint,
+};
 use crate::infrastructure::repositories::voice_triggers::{
-    VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
+    StoredProviderConfigData, VoiceHistoryEntry, VoiceSettings, VoiceTrigger, VoiceTriggerInput,
 };
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
@@ -54,6 +64,20 @@ pub struct CancelVoiceModelRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ImportKwsModelRequest {
+    pub filename: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchVoiceModelRequest {
+    pub category: ProviderCategory,
+    pub model_id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct PreviewTtsTemplateRequest {
     pub action: String,
     pub template: String,
@@ -67,6 +91,115 @@ pub struct PreviewTtsTemplateResponse {
     pub rendered_text: String,
     pub spoken: bool,
     pub message: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneTtsRequest {
+    pub text: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub voice: Option<String>,
+    #[serde(default)]
+    pub speed: Option<f64>,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneTtsResponse {
+    pub provider: String,
+    pub latency_ms: i64,
+    pub audio_base64: String,
+    pub mime_type: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneSttRequest {
+    pub audio_base64: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneSttResponse {
+    pub provider: String,
+    pub model: String,
+    pub text: String,
+    pub confidence: Option<f64>,
+    pub latency_ms: i64,
+    pub input_sample_rate_hz: u32,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneKwsTestRequest {
+    pub audio_base64: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub wake_word: Option<String>,
+    #[serde(default)]
+    pub sensitivity: Option<f64>,
+    #[serde(default)]
+    pub activation_policy: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneKwsTestResponse {
+    pub detected: bool,
+    pub provider_id: String,
+    pub wake_word: String,
+    pub score: Option<f64>,
+    pub latency_ms: i64,
+    pub trailing_command_text: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceProviderConfigResponse {
+    pub category: String,
+    pub provider_id: String,
+    pub enabled: bool,
+    pub endpoint_url: String,
+    pub region: Option<String>,
+    pub voice_id: Option<String>,
+    pub timeout_ms: u64,
+    pub has_api_key: bool,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateVoiceProviderConfigRequest {
+    pub enabled: bool,
+    #[serde(default)]
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub voice_id: Option<String>,
+    #[serde(default = "default_provider_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+const fn default_provider_timeout_ms() -> u64 {
+    8_000
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -84,6 +217,30 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/voice-triggers/status", get(get_voice_status))
         .route("/api/voice-triggers/providers", get(get_voice_providers))
+        .route(
+            "/api/voice-triggers/engine/providers",
+            get(get_voice_engine_providers),
+        )
+        .route(
+            "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+            get(get_voice_provider_config).put(update_voice_provider_config),
+        )
+        .route(
+            "/api/voice-triggers/engine/sessions",
+            get(get_voice_engine_sessions),
+        )
+        .route(
+            "/api/voice-triggers/engine/tts/synthesize",
+            post(synthesize_standalone_tts),
+        )
+        .route(
+            "/api/voice-triggers/engine/stt/transcribe",
+            post(transcribe_standalone_stt),
+        )
+        .route(
+            "/api/voice-triggers/engine/kws/test",
+            post(test_standalone_kws),
+        )
         .route("/api/voice-triggers/templates", get(list_action_templates))
         .route(
             "/api/voice-triggers/tts/preview",
@@ -94,6 +251,18 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/voice-triggers/models/install-external",
             post(install_external_model),
+        )
+        .route(
+            "/api/voice-triggers/models/import-kws",
+            post(import_kws_model),
+        )
+        .route(
+            "/api/voice-triggers/engine/models/summary",
+            get(get_model_storage_summary),
+        )
+        .route(
+            "/api/voice-triggers/engine/models/switch",
+            post(switch_active_voice_model),
         )
         .route("/api/voice-triggers/models/cancel", post(cancel_model))
         .route(
@@ -141,6 +310,7 @@ pub async fn patch_voice_settings(
     validate_voice_settings(&mut settings)?;
     let previous = state.voice.repo().get_settings().ok();
     let saved = state.voice.repo().save_settings(&settings)?;
+    state.voice.apply_settings_live(&saved);
     if let Some(prev) = previous
         && (prev.stt_provider != saved.stt_provider || prev.stt_model != saved.stt_model)
     {
@@ -176,6 +346,402 @@ pub async fn get_voice_status(
 )]
 pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<VoiceProvider>> {
     Json(state.voice.providers())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/providers",
+    responses((status = 200, body = Vec<ProviderHealth>))
+)]
+pub async fn get_voice_engine_providers(
+    State(state): State<AppState>,
+) -> Json<Vec<ProviderHealth>> {
+    let mut list = state.voice.refresh_provider_health();
+    for kind in [
+        CommercialTtsKind::ElevenLabs,
+        CommercialTtsKind::AzureSpeech,
+        CommercialTtsKind::AmazonPolly,
+        CommercialTtsKind::CustomRemote,
+    ] {
+        let adapter = match state
+            .voice
+            .repo()
+            .get_provider_config("tts", kind.id())
+            .ok()
+            .flatten()
+        {
+            Some(stored) => CommercialTtsAdapter::new(
+                kind,
+                CommercialTtsConfig {
+                    enabled: stored.enabled,
+                    endpoint_url: stored.data.endpoint_url,
+                    api_key: stored.data.api_key,
+                    region: stored.data.region,
+                    voice_id: stored.data.voice_id,
+                    timeout_ms: stored.data.timeout_ms,
+                },
+            ),
+            None => CommercialTtsAdapter::disabled(kind),
+        };
+        list.push(adapter.health());
+    }
+    Json(list)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+    responses(
+        (status = 200, body = VoiceProviderConfigResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn get_voice_provider_config(
+    State(state): State<AppState>,
+    Path((category, provider_id)): Path<(String, String)>,
+) -> AppResult<Json<VoiceProviderConfigResponse>> {
+    let cat = category.trim().to_ascii_lowercase();
+    if !matches!(cat.as_str(), "vad" | "kws" | "stt" | "tts") {
+        return Err(AppError::bad_request(format!(
+            "Categoria de provider inválida: '{category}'"
+        )));
+    }
+    let default_endpoint = CommercialTtsKind::from_id(&provider_id)
+        .map_or_default(|k| k.default_endpoint().to_owned());
+
+    let stored = state.voice.repo().get_provider_config(&cat, &provider_id)?;
+    let resp = match stored {
+        Some(s) => VoiceProviderConfigResponse {
+            category: s.category,
+            provider_id: s.provider_id,
+            enabled: s.enabled,
+            endpoint_url: if s.data.endpoint_url.trim().is_empty() {
+                default_endpoint
+            } else {
+                s.data.endpoint_url
+            },
+            region: s.data.region,
+            voice_id: s.data.voice_id,
+            timeout_ms: s.data.timeout_ms,
+            has_api_key: s
+                .data
+                .api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
+            updated_at: Some(s.updated_at),
+        },
+        None => VoiceProviderConfigResponse {
+            category: cat,
+            provider_id,
+            enabled: false,
+            endpoint_url: default_endpoint,
+            region: None,
+            voice_id: None,
+            timeout_ms: default_provider_timeout_ms(),
+            has_api_key: false,
+            updated_at: None,
+        },
+    };
+    Ok(Json(resp))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+    request_body = UpdateVoiceProviderConfigRequest,
+    responses(
+        (status = 200, body = VoiceProviderConfigResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn update_voice_provider_config(
+    State(state): State<AppState>,
+    Path((category, provider_id)): Path<(String, String)>,
+    Json(body): Json<UpdateVoiceProviderConfigRequest>,
+) -> AppResult<Json<VoiceProviderConfigResponse>> {
+    let cat = category.trim().to_ascii_lowercase();
+    if !matches!(cat.as_str(), "vad" | "kws" | "stt" | "tts") {
+        return Err(AppError::bad_request(format!(
+            "Categoria de provider inválida: '{category}'"
+        )));
+    }
+    let existing = state.voice.repo().get_provider_config(&cat, &provider_id)?;
+    let next_api_key = if body.clear_api_key {
+        None
+    } else if let Some(key) = body.api_key.filter(|k| !k.trim().is_empty()) {
+        Some(key.trim().to_owned())
+    } else {
+        existing.and_then(|e| e.data.api_key)
+    };
+
+    let endpoint_url = if body.endpoint_url.trim().is_empty() {
+        CommercialTtsKind::from_id(&provider_id).map_or_default(|k| k.default_endpoint().to_owned())
+    } else {
+        body.endpoint_url.trim().to_owned()
+    };
+
+    if let Some(kind) = CommercialTtsKind::from_id(&provider_id)
+        && body.enabled
+    {
+        validate_remote_tts_endpoint(&endpoint_url).map_err(AppError::bad_request)?;
+        if kind != CommercialTtsKind::CustomRemote && next_api_key.is_none() {
+            return Err(AppError::bad_request(format!(
+                "Informe a API Key / Credencial para ativar '{}'",
+                kind.display_name()
+            )));
+        }
+    }
+
+    let data = StoredProviderConfigData {
+        endpoint_url,
+        api_key: next_api_key,
+        region: body
+            .region
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty()),
+        voice_id: body
+            .voice_id
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty()),
+        timeout_ms: body.timeout_ms.clamp(1_000, 60_000),
+    };
+    let saved = state
+        .voice
+        .repo()
+        .save_provider_config(&cat, &provider_id, body.enabled, &data)?;
+
+    Ok(Json(VoiceProviderConfigResponse {
+        category: saved.category,
+        provider_id: saved.provider_id,
+        enabled: saved.enabled,
+        endpoint_url: saved.data.endpoint_url,
+        region: saved.data.region,
+        voice_id: saved.data.voice_id,
+        timeout_ms: saved.data.timeout_ms,
+        has_api_key: saved
+            .data
+            .api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty()),
+        updated_at: Some(saved.updated_at),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/sessions",
+    responses((status = 200, body = Vec<VoiceSessionSnapshot>))
+)]
+pub async fn get_voice_engine_sessions(
+    State(state): State<AppState>,
+) -> Json<Vec<VoiceSessionSnapshot>> {
+    Json(state.voice.active_sessions())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/tts/synthesize",
+    request_body = StandaloneTtsRequest,
+    responses(
+        (status = 200, body = StandaloneTtsResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn synthesize_standalone_tts(
+    State(state): State<AppState>,
+    Json(body): Json<StandaloneTtsRequest>,
+) -> AppResult<Json<StandaloneTtsResponse>> {
+    let text = body.text.trim();
+    if text.is_empty() || text.len() > 500 {
+        return Err(AppError::bad_request(
+            "Texto TTS deve ter entre 1 e 500 caracteres",
+        ));
+    }
+    let mut settings = state.voice.repo().get_settings()?;
+    settings.tts_enabled = true;
+    if let Some(p) = body.provider.filter(|s| !s.trim().is_empty()) {
+        settings.tts_provider = p;
+    }
+    if let Some(m) = body.model.filter(|s| !s.trim().is_empty()) {
+        settings.tts_model = m;
+    }
+    if let Some(v) = body.voice.filter(|s| !s.trim().is_empty()) {
+        settings.tts_voice = v;
+    }
+    if let Some(s) = body.speed {
+        settings.tts_speed = s.clamp(0.25, 4.0);
+    }
+
+    let provider_used = settings.tts_provider.clone();
+    let req = crate::domain::voice::ports::TtsSynthesisRequest {
+        text: text.to_owned(),
+        provider: settings.tts_provider,
+        model: settings.tts_model,
+        voice: settings.tts_voice,
+        speed: settings.tts_speed,
+        volume: settings.tts_volume,
+    };
+    let voice_svc = state.voice.clone();
+    let res = tokio::task::spawn_blocking(move || voice_svc.synthesize_tts(&req))
+        .await
+        .map_err(|err| AppError::internal(format!("Falha no worker TTS: {err}")))??;
+
+    let bytes = std::fs::read(&res.wav_path)
+        .map_err(|err| AppError::internal(format!("Falha ao ler WAV sintetizado: {err}")))?;
+    let audio_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(Json(StandaloneTtsResponse {
+        provider: provider_used,
+        latency_ms: res.latency_ms,
+        audio_base64,
+        mime_type: "audio/wav".to_owned(),
+    }))
+}
+
+fn decode_base64_wav(audio_base64: &str) -> AppResult<(Vec<i16>, u32, u64)> {
+    // Base64 expands bytes by 4/3; cap encoded string length before allocating.
+    let max_b64_len = (MAX_VOICE_AUDIO_UPLOAD_BYTES * 4) / 3 + 64;
+    let trimmed = audio_base64.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad_request("Áudio WAV em base64 é obrigatório"));
+    }
+    if trimmed.len() > max_b64_len {
+        return Err(AppError::bad_request(
+            "Arquivo de áudio excede o limite de 10 MiB",
+        ));
+    }
+    let cleaned = trimmed
+        .split_once(',')
+        .map_or(trimmed, |(_, payload)| payload);
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(cleaned)
+        .map_err(|err| AppError::bad_request(format!("Base64 de áudio inválido: {err}")))?;
+    let (pcm_16k, input_fmt) =
+        parse_wav_to_canonical_16k_mono(&raw).map_err(|err| AppError::bad_request(err.message))?;
+    let duration_ms = (pcm_16k.len() as u64 * 1000) / 16_000;
+    Ok((pcm_16k, input_fmt.sample_rate_hz, duration_ms))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/stt/transcribe",
+    request_body = StandaloneSttRequest,
+    responses(
+        (status = 200, body = StandaloneSttResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn transcribe_standalone_stt(
+    State(state): State<AppState>,
+    Json(body): Json<StandaloneSttRequest>,
+) -> AppResult<Json<StandaloneSttResponse>> {
+    let (pcm_16k, input_sample_rate_hz, duration_ms) = decode_base64_wav(&body.audio_base64)?;
+    let settings = state.voice.repo().get_settings()?;
+    let provider = body
+        .provider
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.stt_provider.clone());
+    let model = body
+        .model
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.stt_model.clone());
+    let language = body
+        .language
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.language.clone());
+    let threads = settings.whisper_threads;
+
+    let voice_svc = state.voice.clone();
+    let provider_clone = provider.clone();
+    let model_clone = model.clone();
+    let hyp = tokio::task::spawn_blocking(move || {
+        voice_svc.transcribe_pcm_standalone(
+            &pcm_16k,
+            &provider_clone,
+            &model_clone,
+            &language,
+            threads,
+        )
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha no worker STT: {err}")))??;
+
+    let confidence = if provider.eq_ignore_ascii_case("whisper") || hyp.confidence <= 0.0 {
+        None
+    } else {
+        Some(hyp.confidence)
+    };
+
+    Ok(Json(StandaloneSttResponse {
+        provider,
+        model,
+        text: hyp.text,
+        confidence,
+        latency_ms: hyp.latency_ms,
+        input_sample_rate_hz,
+        duration_ms,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/kws/test",
+    request_body = StandaloneKwsTestRequest,
+    responses(
+        (status = 200, body = StandaloneKwsTestResponse),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn test_standalone_kws(
+    State(state): State<AppState>,
+    Json(body): Json<StandaloneKwsTestRequest>,
+) -> AppResult<Json<StandaloneKwsTestResponse>> {
+    let (pcm_16k, _, duration_ms) = decode_base64_wav(&body.audio_base64)?;
+    let settings = state.voice.repo().get_settings()?;
+    let provider_id = body
+        .provider
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "vosk_kws".to_owned());
+    let wake_word = body
+        .wake_word
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings.wake_word.clone());
+    let sensitivity = body
+        .sensitivity
+        .unwrap_or(settings.wake_word_sensitivity)
+        .clamp(0.0, 1.0);
+    let policy_str = body
+        .activation_policy
+        .unwrap_or_else(|| settings.activation_policy.clone());
+    let policy = if policy_str == "single_phrase" {
+        ActivationPolicy::SinglePhrase
+    } else {
+        ActivationPolicy::Isolated
+    };
+
+    let detector = state
+        .voice
+        .provider_registry()
+        .get_kws(&provider_id)
+        .ok_or_else(|| {
+            AppError::bad_request(format!("Provider KWS '{provider_id}' não encontrado"))
+        })?;
+
+    let detection = tokio::task::spawn_blocking(move || {
+        detector.detect(&pcm_16k, &wake_word, sensitivity, policy)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha no worker KWS: {err}")))?
+    .map_err(|err| AppError::service_unavailable(err.message))?;
+
+    Ok(Json(StandaloneKwsTestResponse {
+        detected: detection.detected,
+        provider_id: detection.provider_id,
+        wake_word: detection.wake_word,
+        score: detection.score,
+        latency_ms: detection.latency_ms,
+        trailing_command_text: detection.trailing_command_text,
+        duration_ms,
+    }))
 }
 
 #[utoipa::path(
@@ -325,6 +891,86 @@ pub async fn install_external_model(
 ) -> AppResult<Json<VoiceModelDownloadProgress>> {
     let progress = start_external_model_install(state, &body)?;
     Ok(Json(progress))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/models/import-kws",
+    request_body = ImportKwsModelRequest,
+    responses(
+        (status = 200, body = VoiceModelInfo),
+        (status = 400, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn import_kws_model(
+    State(state): State<AppState>,
+    Json(body): Json<ImportKwsModelRequest>,
+) -> AppResult<Json<VoiceModelInfo>> {
+    let max_b64 = (MAX_KWS_MODEL_BYTES * 4) / 3 + 64;
+    let trimmed = body.data_base64.trim();
+    if trimmed.is_empty() || trimmed.len() > max_b64 {
+        return Err(AppError::bad_request(
+            "Conteúdo base64 do modelo KWS inválido ou acima de 50 MiB",
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|err| AppError::bad_request(format!("Base64 inválido: {err}")))?;
+    let info = import_kws_model_bytes(&state.env.storage.data_root, &body.filename, &bytes)?;
+    state.voice.reload_kws_templates();
+    state.broadcast(
+        "voice_triggers.models.updated",
+        json!({ "provider": info.provider, "id": info.id }),
+    );
+    Ok(Json(info))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/voice-triggers/engine/models/summary",
+    responses((status = 200, body = ModelStorageSummary))
+)]
+pub async fn get_model_storage_summary(
+    State(state): State<AppState>,
+) -> AppResult<Json<ModelStorageSummary>> {
+    let summary = state
+        .voice
+        .sync_model_manager(&state.env.storage.data_root)?;
+    Ok(Json(summary))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/voice-triggers/engine/models/switch",
+    request_body = SwitchVoiceModelRequest,
+    responses(
+        (status = 200, body = ManagedModelRecord),
+        (status = 503, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn switch_active_voice_model(
+    State(state): State<AppState>,
+    Json(body): Json<SwitchVoiceModelRequest>,
+) -> AppResult<Json<ManagedModelRecord>> {
+    let voice = state.voice.clone();
+    let data_root = state.env.storage.data_root.clone();
+    let category = body.category;
+    let model_id = body.model_id.clone();
+    let record = tokio::task::spawn_blocking(move || {
+        voice.switch_active_model(&data_root, category, &model_id)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha ao trocar modelo de voz: {err}")))??;
+
+    state.broadcast(
+        "voice_triggers.models.updated",
+        json!({ "provider": record.manifest.provider, "id": record.manifest.id }),
+    );
+    state.broadcast(
+        "voice_engine.providers.updated",
+        json!({ "category": category, "modelId": record.manifest.id }),
+    );
+    Ok(Json(record))
 }
 
 #[utoipa::path(

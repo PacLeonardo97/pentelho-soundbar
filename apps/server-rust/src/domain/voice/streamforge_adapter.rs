@@ -12,8 +12,44 @@ use streamforge_rs::ffmpeg::{Config as FfmpegConfig, Ffmpeg};
 use crate::app::AppState;
 use crate::domain::audio::clock::AudioFrameClock;
 use crate::domain::audio::playback::PlaybackManager;
+use crate::domain::voice::engine::{AudioInputPort, AudioOutputPort};
 use crate::domain::voice::ports::{RawTeamspeakVoicePacket, VoiceAudioDecoder};
+use crate::infrastructure::teamspeak::client::TeamSpeakManager;
 use crate::shared::error::{AppError, AppResult};
+
+/// Explicit infrastructure adapter exposing `TeamSpeak` behind the pure-domain
+/// [`AudioInputPort`] and [`AudioOutputPort`] traits.
+#[derive(Clone)]
+pub struct TeamSpeakAudioPort {
+    teamspeak: TeamSpeakManager,
+}
+
+impl TeamSpeakAudioPort {
+    #[must_use]
+    pub const fn new(teamspeak: TeamSpeakManager) -> Self {
+        Self { teamspeak }
+    }
+}
+
+impl AudioInputPort for TeamSpeakAudioPort {
+    fn source_kind(&self) -> &'static str {
+        "teamspeak"
+    }
+
+    fn is_connected(&self) -> bool {
+        self.teamspeak.status().connected
+    }
+}
+
+impl AudioOutputPort for TeamSpeakAudioPort {
+    fn sink_kind(&self) -> &'static str {
+        "teamspeak"
+    }
+
+    fn is_ready(&self) -> bool {
+        self.teamspeak.status().connected
+    }
+}
 
 /// `TeamSpeak` 3 / 6 Opus Voice (mono 48 kHz) codec ID.
 pub const TS_CODEC_OPUS_VOICE: u8 = 4;

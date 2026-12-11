@@ -14,6 +14,29 @@ import { Button, Panel, SectionHeading } from "./ui";
 const focusableSelector =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+let openModalCount = 0;
+let previousBodyOverflow = "";
+let previousHtmlOverflow = "";
+
+function lockPageScroll() {
+  if (openModalCount === 0) {
+    previousBodyOverflow = document.body.style.overflow;
+    previousHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+  }
+
+  openModalCount += 1;
+
+  return () => {
+    openModalCount = Math.max(0, openModalCount - 1);
+    if (openModalCount === 0) {
+      document.body.style.overflow = previousBodyOverflow;
+      document.documentElement.style.overflow = previousHtmlOverflow;
+    }
+  };
+}
+
 function focusableWithin(container: HTMLElement) {
   return [...container.querySelectorAll(focusableSelector)].filter(
     (element): element is HTMLElement =>
@@ -48,9 +71,13 @@ export function Modal({
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const unlockScroll = lockPageScroll();
     panel.current?.focus();
 
-    return () => previous?.focus();
+    return () => {
+      unlockScroll();
+      previous?.focus();
+    };
   }, []);
 
   useEffect(() => {

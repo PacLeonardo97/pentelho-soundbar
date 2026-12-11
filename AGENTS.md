@@ -780,3 +780,24 @@ Existing gaps are migration debt, not authorization to add parallel implementati
   environment propagation. `make` starts both services; `npm run dev` starts the web app.
 - Keep OS media libraries and application dependencies in their existing ownership.
   Do not update dependencies as a side effect of toolchain maintenance.
+
+## Documentation policy
+
+- Do not create Markdown files without explicit user authorization.
+- Keep user-facing instructions in existing README files and permanent engineering rules in AGENTS.md or existing skills.
+- Use ai-memory for temporary plans, handoffs and progress when available; report unavailable access rather than inventing records.
+- Track unresolved work in GitHub Issues or the existing authorized active tracker; do not discard unresolved requirements.
+- Prefer automated tests, CI and generated OpenAPI over duplicated reports. Preserve required license notices and security documentation.
+- Update existing documentation and remove obsolete references; do not recreate retired historical reports.
+- Preserve REFACTOR_TTS_VOICE.md and docs/refactoring/VOICE_ENGINE_REFACTORING.md until the active voice refactor is accepted.
+-
+
+## Voice Engine Architecture
+
+- The Voice Engine follows a modular, trait-driven architecture under `apps/server-rust/src/domain/voice/engine/` with zero direct infrastructure imports in the pure domain layer (enforced by `stage1_domain_engine_has_zero_direct_infrastructure_dependencies`).
+- All live KWS, STT, and TTS providers must be resolved through `VoiceProviderRegistry` rather than instantiating concrete engines in handlers or listeners.
+- Active voice interactions must be driven by `VoiceSessionOrchestrator` (`Idle -> Acknowledging -> ListeningCommand -> Transcribing -> Executing -> Cooldown -> Idle`), rejecting stale audio captured before the listening window opens.
+- Risky native FFI engines (`whisper-rs` / `whisper.cpp`) run inside an isolated persistent subprocess (`soundbot-server --whisper-worker`) supervised by `SupervisedIpcWorker` with POSIX signal classification, backoff, and circuit breaking so native faults never terminate the backend.
+- The native voice recognition runtime (Earshot/Energy VAD, pure-Rust `native_kws` MFCC+DTW, isolated Whisper) and `espeak-ng` must remain free of Python dependencies (`vosk` is removed from Docker). `python3` in Docker is preserved for `yt-dlp` and `/opt/piper-venv` (`piper-tts` / `OHF-Voice/piper1-gpl`) so modern PiperHub multi-codepoint voices (`cadu`, `razo`) work without regression.
+- Commercial/remote TTS providers are strictly opt-in, disabled by default, enforce HTTPS + SSRF validation, redact API keys in logs/responses/process args, and fall back to local offline TTS on failure.
+- Model storage accounting and safe model switching with automatic rollback are managed through `ModelManager` (`GET /api/voice-triggers/engine/models/summary`, `POST /api/voice-triggers/engine/models/switch`).

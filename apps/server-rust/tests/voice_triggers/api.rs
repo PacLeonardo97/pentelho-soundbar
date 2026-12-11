@@ -389,3 +389,277 @@ async fn simulator_and_action_dispatcher_enforce_privacy_and_reuse_app_services(
         "non-wake-word ignored utterances must never leak spokenText"
     );
 }
+
+#[tokio::test]
+async fn stage13_and_14_voice_engine_migration_and_endpoints_work_without_teamspeak() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. Settings include new Stage 13 modular Voice Engine columns with safe defaults
+    let (status, _, settings) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings["vadProvider"], "earshot");
+    assert_eq!(settings["activationPolicy"], "isolated");
+    assert_eq!(settings["ttsFallbackEnabled"], true);
+    assert_eq!(settings["maxConcurrentSessions"], 4);
+
+    // 2. Patching modular engine settings persists cleanly without breaking existing fields
+    let mut updated = settings.clone();
+    updated["activationPolicy"] = json!("single_phrase");
+    updated["ttsFallbackEnabled"] = json!(false);
+    updated["maxConcurrentSessions"] = json!(8);
+    let (status, _, saved) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(updated),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["activationPolicy"], "single_phrase");
+    assert_eq!(saved["ttsFallbackEnabled"], false);
+    assert_eq!(saved["maxConcurrentSessions"], 8);
+
+    // 3. Engine providers endpoint works independently of TeamSpeak connection
+    let (status, _, providers) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/providers",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = providers.as_array().expect("providers array");
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "earshot" && p["category"] == "vad")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "vosk_kws" && p["category"] == "kws")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "whisper" && p["category"] == "stt")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "piper" && p["category"] == "tts")
+    );
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "elevenlabs" && p["state"] == "unavailable")
+    );
+
+    // 4. Engine sessions endpoint returns active sessions list
+    let (status, _, sessions) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/sessions",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(sessions.is_array());
+}
+
+#[tokio::test]
+async fn stage14_standalone_stt_and_kws_upload_endpoints_validate_wav_and_work_without_teamspeak() {
+    use base64::Engine as _;
+
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. Corrupt WAV rejected with 400 Bad Request on both STT and KWS endpoints
+    let bad_b64 = base64::engine::general_purpose::STANDARD.encode(b"not-a-valid-wav");
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/stt/transcribe",
+        Some(&cookie),
+        Some(json!({ "audioBase64": bad_b64, "provider": "whisper" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/kws/test",
+        Some(&cookie),
+        Some(json!({ "audioBase64": bad_b64 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 2. Valid silent 16 kHz mono WAV returns 200 OK with empty transcription on Whisper without TeamSpeak
+    let num_samples = 1600u32;
+    let data_bytes = num_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(44 + data_bytes as usize, 0);
+    let good_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+
+    let (status, _, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/stt/transcribe",
+        Some(&cookie),
+        Some(json!({ "audioBase64": good_b64, "provider": "whisper" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["provider"], "whisper");
+    assert_eq!(body["text"], "");
+    assert_eq!(body["inputSampleRateHz"], 16_000);
+    assert_eq!(body["durationMs"], 100);
+}
+
+#[tokio::test]
+async fn stage14_provider_config_activation_redacts_api_key_and_updates_health() {
+    let (state, _dir) = test_state();
+    let app = build_router(state);
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. Enabling ElevenLabs without API key fails with 400
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/voice-triggers/engine/providers/tts/elevenlabs/config",
+        Some(&cookie),
+        Some(json!({ "enabled": true, "endpointUrl": "", "timeoutMs": 8000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 2. Enabling Custom Remote with SSRF localhost URL fails with 400
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/voice-triggers/engine/providers/tts/custom_remote_tts/config",
+        Some(&cookie),
+        Some(json!({ "enabled": true, "endpointUrl": "https://127.0.0.1/tts", "timeoutMs": 8000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 3. Enabling ElevenLabs with valid API key persists and never exposes raw key
+    let (status, _, saved) = send_json(
+        &app,
+        Method::PUT,
+        "/api/voice-triggers/engine/providers/tts/elevenlabs/config",
+        Some(&cookie),
+        Some(json!({
+            "enabled": true,
+            "endpointUrl": "https://api.elevenlabs.io/v1/text-to-speech",
+            "apiKey": "sk-secret-test-key",
+            "voiceId": "Rachel",
+            "timeoutMs": 10000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["enabled"], true);
+    assert_eq!(saved["hasApiKey"], true);
+    assert_eq!(saved["voiceId"], "Rachel");
+    assert!(saved.get("apiKey").is_none());
+
+    // 4. GET /engine/providers now reports ElevenLabs as `configured` (not `unavailable`)
+    let (status, _, providers) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/providers",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = providers.as_array().expect("providers array");
+    assert!(
+        arr.iter()
+            .any(|p| p["providerId"] == "elevenlabs" && p["state"] == "configured")
+    );
+}
+
+#[tokio::test]
+async fn stage9_live_model_manager_summary_and_safe_switch_rollback() {
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // Seed a local Piper model file so storage summary reports real bytes > 0.
+    let piper_dir = state.env.storage.data_root.join("models").join("piper");
+    std::fs::create_dir_all(&piper_dir).expect("mkdir piper");
+    std::fs::write(piper_dir.join("pt_BR-faber-medium.onnx"), vec![1u8; 4096]).expect("write onnx");
+
+    // 1. GET /engine/models/summary returns live ModelManager disk accounting.
+    let (status, _, summary) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/engine/models/summary",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(summary["totalBytes"].as_u64().unwrap_or(0) >= 4096);
+    assert!(summary["installedCount"].as_u64().unwrap_or(0) >= 1);
+
+    // 2. Switching to a corrupt/missing Whisper model fails validation and rolls back settings.
+    let before = state.voice.repo().get_settings().expect("before");
+    let (status, _, _err) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/models/switch",
+        Some(&cookie),
+        Some(json!({
+            "category": "stt",
+            "modelId": "ggml-tiny.bin"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let after = state.voice.repo().get_settings().expect("after");
+    assert_eq!(after.stt_model, before.stt_model);
+
+    // 3. Switching TTS to installed Piper model succeeds and persists.
+    let (status, _, switched) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/models/switch",
+        Some(&cookie),
+        Some(json!({
+            "category": "tts",
+            "modelId": "pt_BR-faber-medium"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(switched["status"], "active");
+    let final_settings = state.voice.repo().get_settings().expect("final");
+    assert_eq!(final_settings.tts_model, "pt_BR-faber-medium");
+}

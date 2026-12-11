@@ -64,6 +64,99 @@ export type VoiceSettings = {
   ttsSpeed: number;
   ttsVolume: number;
   unrecognizedResponseTts: string;
+  vadProvider?: string;
+  activationPolicy?: "isolated" | "single_phrase";
+  ttsFallbackEnabled?: boolean;
+  maxConcurrentSessions?: number;
+};
+
+export type VoiceEngineProviderHealth = {
+  providerId: string;
+  displayName: string;
+  category: "vad" | "kws" | "stt" | "tts";
+  state:
+    | "registered"
+    | "configured"
+    | "initialized"
+    | "operational"
+    | "unavailable"
+    | "recovering"
+    | "failed";
+  capabilities: {
+    offline: boolean;
+    streaming: boolean;
+    supportsCustomModels: boolean;
+    commercialOptIn: boolean;
+    languages: string[];
+    sampleRatesHz: number[];
+  };
+  latencyMs: number | null;
+  detail: string | null;
+  lastError: string | null;
+};
+
+export type VoiceEngineSessionSnapshot = {
+  sessionId: string;
+  correlationId: string;
+  state:
+    | "idle"
+    | "wake_detected"
+    | "acknowledging"
+    | "listening_command"
+    | "transcribing"
+    | "executing"
+    | "cooldown";
+  selectedSttProvider: string;
+  executedCommands: number;
+};
+
+export type StandaloneTtsResponse = {
+  provider: string;
+  latencyMs: number;
+  audioBase64: string;
+  mimeType: string;
+};
+
+export type StandaloneSttResponse = {
+  provider: string;
+  model: string;
+  text: string;
+  confidence: number | null;
+  latencyMs: number;
+  inputSampleRateHz: number;
+  durationMs: number;
+};
+
+export type StandaloneKwsTestResponse = {
+  detected: boolean;
+  providerId: string;
+  wakeWord: string;
+  score: number | null;
+  latencyMs: number;
+  trailingCommandText: string | null;
+  durationMs: number;
+};
+
+export type VoiceProviderConfig = {
+  category: "vad" | "kws" | "stt" | "tts";
+  providerId: string;
+  enabled: boolean;
+  endpointUrl: string;
+  region: string | null;
+  voiceId: string | null;
+  timeoutMs: number;
+  hasApiKey: boolean;
+  updatedAt: string | null;
+};
+
+export type UpdateVoiceProviderConfigInput = {
+  enabled: boolean;
+  endpointUrl: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  region?: string;
+  voiceId?: string;
+  timeoutMs: number;
 };
 
 export type ActionTemplateSpec = {

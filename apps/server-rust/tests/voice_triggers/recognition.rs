@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
     // 1. WebRTC VAD ignores pure silence and segments speech + trailing silence.
-    let mut vad = WebRtcVadSegmenter::default();
+    let mut vad = EarshotVadSegmenter::default();
     let silence = vec![0i16; VOICE_FRAME_SAMPLES_20MS * 10];
     assert_eq!(vad.push_pcm(&silence).len(), 0);
 
@@ -23,6 +23,7 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
 
     let mut cfg = service_degraded.repo().get_settings().expect("settings");
     cfg.enabled = true;
+    cfg.activation_policy = "single_phrase".to_owned();
     service_degraded.repo().save_settings(&cfg).expect("save");
 
     // Honest status: even with Vosk available, UnavailableAudioDecoder MUST report `degraded`, never `listening`.
@@ -101,11 +102,14 @@ fn webrtc_vad_vosk_grammar_wake_word_and_honest_status_work_end_to_end() {
         )]
     ));
 
-    // Switch to optional free recognition mode -> invokes `recognize_free`.
+    // Switch to optional free recognition mode -> invokes `recognize_free` (use speaker 8 to avoid speaker 7's active session cooldown).
     cfg.recognition_mode = VoiceRecognitionMode::Free;
     service_ready.repo().save_settings(&cfg).expect("save free");
+    let mut free_frame = frame;
+    free_frame.speaker_id = 8;
+    free_frame.speaker_uid = Some("uid-8".to_owned());
     let _ = service_ready
-        .process_pcm_frame(&frame)
+        .process_pcm_frame(&free_frame)
         .expect("process free");
     assert_eq!(*recognizer.free_calls.lock().expect("lock"), 1);
 }
@@ -305,6 +309,7 @@ async fn restricted_mode_falls_back_to_free_for_pattern_query_and_flushes_on_end
     );
     let mut settings = svc.repo().get_settings().expect("settings");
     settings.enabled = true;
+    settings.activation_policy = "single_phrase".to_owned();
     svc.repo().save_settings(&settings).expect("save settings");
 
     // Feed speech PCM WITHOUT trailing silence (simulating TeamSpeak stopping UDP packets on release).
@@ -406,6 +411,7 @@ async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
     );
     let mut settings = svc.repo().get_settings().expect("settings");
     settings.enabled = true;
+    settings.activation_policy = "single_phrase".to_owned();
     svc.repo().save_settings(&settings).expect("save settings");
 
     #[allow(clippy::cast_possible_truncation)]
@@ -450,4 +456,247 @@ async fn empty_utterances_are_never_persisted_in_voice_or_unified_history() {
         unified_hist_count, 0,
         "fala_vazia must not be inserted into unified history"
     );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn registry_and_orchestrator_drive_live_pipeline_with_stale_audio_rejection() {
+    use soundbot_server::domain::voice::engine::{
+        ActivationPolicy, AudioFormat, KwsDetection, ProviderCapabilities, ProviderCategory,
+        ProviderHealth, ProviderLifecycleState, SttProvider, SynthesisRequest, SynthesisResult,
+        TranscriptionRequest, TranscriptionResult, TtsProvider, VoiceError, VoiceSessionState,
+        WakeWordDetector,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_caps() -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: false,
+            offline: true,
+            supports_custom_models: false,
+            commercial_opt_in: false,
+            languages: vec!["pt-BR".to_owned()],
+            sample_rates_hz: vec![16_000],
+        }
+    }
+
+    struct CustomKws {
+        calls: Arc<AtomicUsize>,
+    }
+    impl WakeWordDetector for CustomKws {
+        fn id(&self) -> &'static str {
+            "vosk_kws"
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            test_caps()
+        }
+        fn health(&self) -> ProviderHealth {
+            ProviderHealth {
+                provider_id: "vosk_kws".to_owned(),
+                display_name: "Custom KWS".to_owned(),
+                category: ProviderCategory::Kws,
+                state: ProviderLifecycleState::Operational,
+                capabilities: self.capabilities(),
+                latency_ms: Some(1),
+                detail: None,
+                last_error: None,
+            }
+        }
+        fn detect(
+            &self,
+            _pcm_16k_mono: &[i16],
+            _wake_word: &str,
+            _sensitivity: f64,
+            _policy: ActivationPolicy,
+        ) -> Result<KwsDetection, VoiceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(KwsDetection {
+                detected: true,
+                provider_id: "vosk_kws".to_owned(),
+                wake_word: "pentelho".to_owned(),
+                score: Some(0.97),
+                latency_ms: 1,
+                trailing_command_text: None,
+            })
+        }
+        fn reset(&self) {}
+    }
+
+    struct CustomStt {
+        calls: Arc<AtomicUsize>,
+    }
+    impl SttProvider for CustomStt {
+        fn id(&self) -> &'static str {
+            "whisper"
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            test_caps()
+        }
+        fn health(&self) -> ProviderHealth {
+            ProviderHealth {
+                provider_id: "whisper".to_owned(),
+                display_name: "Custom STT".to_owned(),
+                category: ProviderCategory::Stt,
+                state: ProviderLifecycleState::Operational,
+                capabilities: self.capabilities(),
+                latency_ms: Some(2),
+                detail: None,
+                last_error: None,
+            }
+        }
+        fn transcribe(
+            &self,
+            _req: &TranscriptionRequest,
+        ) -> Result<TranscriptionResult, VoiceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(TranscriptionResult {
+                text: "pausar música".to_owned(),
+                confidence: Some(0.95),
+                language_detected: Some("pt".to_owned()),
+                latency_ms: 2,
+                provider_id: "whisper".to_owned(),
+            })
+        }
+    }
+
+    struct CustomTts {
+        calls: Arc<AtomicUsize>,
+    }
+    impl TtsProvider for CustomTts {
+        fn id(&self) -> &'static str {
+            "piper"
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            test_caps()
+        }
+        fn health(&self) -> ProviderHealth {
+            ProviderHealth {
+                provider_id: "piper".to_owned(),
+                display_name: "Custom TTS".to_owned(),
+                category: ProviderCategory::Tts,
+                state: ProviderLifecycleState::Operational,
+                capabilities: self.capabilities(),
+                latency_ms: Some(3),
+                detail: None,
+                last_error: None,
+            }
+        }
+        fn synthesize(&self, _req: &SynthesisRequest) -> Result<SynthesisResult, VoiceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(SynthesisResult {
+                provider_id: "piper".to_owned(),
+                wav_path: std::path::PathBuf::from("/tmp/custom-tts.wav"),
+                format: AudioFormat {
+                    sample_rate_hz: 22_050,
+                    channels: 1,
+                    bits_per_sample: 16,
+                },
+                latency_ms: 3,
+                cache_hit: false,
+            })
+        }
+    }
+
+    let db = Database::open_in_memory().expect("db");
+    let svc = VoiceTriggerService::with_adapters(
+        db,
+        Arc::new(MockVoskRecognizer::new("", 0.0)),
+        Arc::new(MockTts),
+        Arc::new(MockReadyDecoder),
+    );
+
+    let kws_calls = Arc::new(AtomicUsize::new(0));
+    let stt_calls = Arc::new(AtomicUsize::new(0));
+    let tts_calls = Arc::new(AtomicUsize::new(0));
+    svc.provider_registry().register_kws(Arc::new(CustomKws {
+        calls: kws_calls.clone(),
+    }));
+    svc.provider_registry().register_stt(Arc::new(CustomStt {
+        calls: stt_calls.clone(),
+    }));
+    svc.provider_registry().register_tts(Arc::new(CustomTts {
+        calls: tts_calls.clone(),
+    }));
+
+    let mut cfg = svc.repo().get_settings().expect("settings");
+    cfg.enabled = true;
+    cfg.activation_policy = "isolated".to_owned();
+    cfg.wake_word_provider = "vosk".to_owned();
+    cfg.stt_provider = "whisper".to_owned();
+    cfg.tts_provider = "piper".to_owned();
+    svc.repo().save_settings(&cfg).expect("save settings");
+
+    let speech_pcm = generate_speech_and_silence_pcm();
+
+    // 1. Isolated wake word: invokes CustomKws, transitions Orchestrator to Acknowledging, does NOT call STT yet.
+    let wake_outcomes = svc
+        .evaluate_segmented_utterance_at(
+            42,
+            Some("uid-42".to_owned()),
+            Some("Tester".to_owned()),
+            vec!["todos".to_owned()],
+            &speech_pcm,
+            std::time::Instant::now(),
+        )
+        .expect("wake utterance");
+    assert!(matches!(
+        wake_outcomes.as_slice(),
+        [LiveVoiceOutcome::WakeWordDetected { .. }]
+    ));
+    assert_eq!(kws_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stt_calls.load(Ordering::SeqCst), 0);
+    let sessions = svc.active_sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, VoiceSessionState::Acknowledging);
+
+    // 2. Capture stale timestamp BEFORE acknowledgement finishes, then open listening window.
+    let stale_captured_at = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    svc.on_acknowledgement_finished(42, Some("uid-42"), 10);
+    let sessions_listening = svc.active_sessions();
+    assert_eq!(
+        sessions_listening[0].state,
+        VoiceSessionState::ListeningCommand
+    );
+
+    // 3. Stale utterance captured before listening window opened MUST be discarded without calling STT.
+    let stale_outcomes = svc
+        .evaluate_segmented_utterance_at(
+            42,
+            Some("uid-42".to_owned()),
+            Some("Tester".to_owned()),
+            vec!["todos".to_owned()],
+            &speech_pcm,
+            stale_captured_at,
+        )
+        .expect("stale utterance");
+    assert_eq!(stale_outcomes.len(), 0);
+    assert_eq!(stt_calls.load(Ordering::SeqCst), 0);
+
+    // 4. Fresh utterance captured AFTER listening window opened invokes CustomStt and matches music.pause.
+    let fresh_outcomes = svc
+        .evaluate_segmented_utterance_at(
+            42,
+            Some("uid-42".to_owned()),
+            Some("Tester".to_owned()),
+            vec!["todos".to_owned()],
+            &speech_pcm,
+            std::time::Instant::now(),
+        )
+        .expect("fresh utterance");
+    assert!(matches!(
+        fresh_outcomes.as_slice(),
+        [LiveVoiceOutcome::Matched(m)] if m.trigger.action == "music.pause"
+    ));
+    assert_eq!(stt_calls.load(Ordering::SeqCst), 1);
+
+    // 5. TTS synthesis routes through CustomTts registered in VoiceProviderRegistry.
+    let tts_res = svc
+        .synthesize_tts_with_fallback("Pausando a música.", &cfg)
+        .expect("custom tts");
+    assert_eq!(
+        tts_res.wav_path,
+        std::path::PathBuf::from("/tmp/custom-tts.wav")
+    );
+    assert_eq!(tts_calls.load(Ordering::SeqCst), 1);
 }

@@ -12,7 +12,7 @@ use soundbot_server::domain::voice::ports::{
 };
 use soundbot_server::domain::voice::service::{LiveVoiceOutcome, VoiceTriggerService};
 use soundbot_server::domain::voice::trigger_engine::{TriggerRejection, normalize_text};
-use soundbot_server::domain::voice::vad::WebRtcVadSegmenter;
+use soundbot_server::domain::voice::vad::EarshotVadSegmenter;
 use soundbot_server::domain::voice::vosk::{build_restricted_grammar, build_wake_word_grammar};
 use soundbot_server::infrastructure::db::Database;
 use soundbot_server::infrastructure::repositories::soundboard::{NewSound, SoundboardRepository};
@@ -155,3 +155,9 @@ mod models;
 
 #[path = "voice_triggers/observability.rs"]
 mod observability;
+
+#[path = "voice_triggers/tts_baseline.rs"]
+mod tts_baseline;
+
+#[path = "voice_triggers/engine_core.rs"]
+mod engine_core;

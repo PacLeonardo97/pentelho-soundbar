@@ -3,10 +3,17 @@ import type {
   ActionTemplateSpec,
   InstallExternalVoiceModelInput,
   PreviewTtsTemplateResponse,
+  StandaloneKwsTestResponse,
+  StandaloneSttResponse,
+  StandaloneTtsResponse,
+  UpdateVoiceProviderConfigInput,
+  VoiceEngineProviderHealth,
+  VoiceEngineSessionSnapshot,
   VoiceHistoryPage,
   VoiceModelDownloadProgress,
   VoiceModelInfo,
   VoiceProvider,
+  VoiceProviderConfig,
   VoiceRecognitionStatus,
   VoiceSettings,
   VoiceSimulationResult,
@@ -23,6 +30,55 @@ export const voiceTriggerApi = {
     api<VoiceRecognitionStatus>("/voice-triggers/status", "GET", undefined, { signal }),
   providers: (signal?: AbortSignal) =>
     api<VoiceProvider[]>("/voice-triggers/providers", "GET", undefined, { signal }),
+  engineProviders: (signal?: AbortSignal) =>
+    api<VoiceEngineProviderHealth[]>("/voice-triggers/engine/providers", "GET", undefined, {
+      signal,
+    }),
+  getProviderConfig: (
+    category: VoiceEngineProviderHealth["category"],
+    providerId: string,
+    signal?: AbortSignal,
+  ) =>
+    api<VoiceProviderConfig>(
+      `/voice-triggers/engine/providers/${encodeURIComponent(category)}/${encodeURIComponent(providerId)}/config`,
+      "GET",
+      undefined,
+      { signal },
+    ),
+  saveProviderConfig: (
+    category: VoiceEngineProviderHealth["category"],
+    providerId: string,
+    payload: UpdateVoiceProviderConfigInput,
+  ) =>
+    api<VoiceProviderConfig>(
+      `/voice-triggers/engine/providers/${encodeURIComponent(category)}/${encodeURIComponent(providerId)}/config`,
+      "PUT",
+      payload,
+    ),
+  engineSessions: (signal?: AbortSignal) =>
+    api<VoiceEngineSessionSnapshot[]>("/voice-triggers/engine/sessions", "GET", undefined, {
+      signal,
+    }),
+  synthesizeStandaloneTts: (payload: {
+    text: string;
+    provider?: string;
+    model?: string;
+    voice?: string;
+    speed?: number;
+  }) => api<StandaloneTtsResponse>("/voice-triggers/engine/tts/synthesize", "POST", payload),
+  transcribeStandaloneStt: (payload: {
+    audioBase64: string;
+    provider?: string;
+    model?: string;
+    language?: string;
+  }) => api<StandaloneSttResponse>("/voice-triggers/engine/stt/transcribe", "POST", payload),
+  testStandaloneKws: (payload: {
+    audioBase64: string;
+    provider?: string;
+    wakeWord?: string;
+    sensitivity?: number;
+    activationPolicy?: "isolated" | "single_phrase";
+  }) => api<StandaloneKwsTestResponse>("/voice-triggers/engine/kws/test", "POST", payload),
   templates: (signal?: AbortSignal) =>
     api<ActionTemplateSpec[]>("/voice-triggers/templates", "GET", undefined, { signal }),
   previewTts: (payload: { action: string; template: string; speak: boolean }) =>

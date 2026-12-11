@@ -1,24 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  CheckCircle2,
-  Download,
-  Globe,
-  Mic,
-  SlidersHorizontal,
-  Trash2,
-  Volume2,
-  X,
-} from "lucide-react";
+import { CheckCircle2, Download, Globe, Mic, Trash2, Volume2, X } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
 
-import { Alert, Button, Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
-import { ExternalModelModal } from "../../components/voiceTriggers/ExternalModelModal";
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { useApi } from "../../hooks/useApi";
 import { cx } from "../../lib/class-names";
 import { useVoiceModelDownloads, voiceModelDownloadKey } from "../../state/voice-model-downloads";
 import type { VoiceModelDownloadProgress, VoiceModelInfo } from "../../types/voiceTriggers";
+import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
+import { ExternalModelModal } from "./ExternalModelModal";
 
 type KindFilter = "all" | "tts" | "stt";
 
@@ -28,7 +18,7 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function VoiceModels() {
+export function VoiceModelsSection() {
   const client = useQueryClient();
   const [filter, setFilter] = useState<KindFilter>("all");
   const [modalOpen, setModalOpen] = useState(false);
@@ -41,6 +31,10 @@ export function VoiceModels() {
   const refreshModels = () => {
     void client.invalidateQueries({ queryKey: ["/voice-triggers/models"], exact: true });
     void client.invalidateQueries({ queryKey: ["/voice-triggers/providers"], exact: true });
+    void client.invalidateQueries({
+      queryKey: ["/voice-triggers/engine/providers"],
+      exact: true,
+    });
     void client.invalidateQueries({ queryKey: ["/voice-triggers/status"], exact: true });
   };
 
@@ -72,7 +66,6 @@ export function VoiceModels() {
     },
   });
 
-  // Merge API models with live WebSocket download progress (including brand-new external models).
   const mergedModels: VoiceModelInfo[] = (() => {
     const base = (models ?? []).map((model) => {
       const key = voiceModelDownloadKey(model.provider, model.id);
@@ -104,11 +97,6 @@ export function VoiceModels() {
 
   return (
     <>
-      <PageHeader
-        title="Modelos de Voz"
-        description="Instale e gerencie modelos offline de reconhecimento (Vosk e Whisper multilíngue) e síntese de fala (Piper / eSpeak NG), incluindo vozes externas do PiperHub e HuggingFace."
-      />
-
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar modelos de voz">
           {(
@@ -138,13 +126,6 @@ export function VoiceModels() {
             <Globe size={16} />
             Baixar modelo externo
           </Button>
-          <Link
-            to="/voice-triggers"
-            className="inline-flex items-center gap-2 rounded-lg border border-[#30405a] bg-[#1a2438] px-3.5 py-2 text-sm font-medium text-slate-200 transition-colors hover:bg-[#223252]"
-          >
-            <SlidersHorizontal size={16} />
-            Configurar Voice Triggers
-          </Link>
         </div>
       </div>
 

@@ -68,7 +68,7 @@ Application protocol, queue, SQLite, controls, hardware and secure discovery sta
 in SoundBot. Native Rust validation passed 93 tests; 7 existing live tests remain
 opt-in. The library passed 46 tests and all 32 feature subsets. Security audits
 and existing frontend lint findings still block release; real TeamSpeak and Docker
-execution are not claimed. See [the complete local validation report](STREAMFORGE_LOCAL.md)
+execution are not claimed. See [the complete local validation report (historical)](https://github.com/PacLeonardo97/pentelho-soundbar/blob/39578f2b153c00f36e2c43b0cdd67025f8889fa5/apps/server-rust/docs/STREAMFORGE_LOCAL.md)
 for compatibility, measured resource use, exact commands and manual checks.
 
 ## 2026-12-05 local stage8 validation
@@ -78,7 +78,7 @@ Range/seek and cleanup scenarios passed against the local library. Application
 queue/history, provider resolution and TeamSpeak signaling remain application-owned.
 No feature-parity claim is made for newly added library hardware/controller/Opus
 APIs until their production adapters replace the corresponding legacy paths.
-See [the current validation record](STREAMFORGE_STAGE8_LOCAL.md).
+See [the current validation record (historical)](https://github.com/PacLeonardo97/pentelho-soundbar/blob/39578f2b153c00f36e2c43b0cdd67025f8889fa5/apps/server-rust/docs/STREAMFORGE_STAGE8_LOCAL.md).
 
 ## Security upgrade compatibility — 2026-12-08
 

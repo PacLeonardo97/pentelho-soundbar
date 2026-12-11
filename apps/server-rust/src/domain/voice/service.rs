@@ -9,6 +9,18 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
+use crate::domain::voice::engine::{
+    ActivationPolicy, AudioFormat, AudioFrame, AudioSource, ManagedModelRecord,
+    ModelLifecycleStatus, ModelManager, ModelManifest, ModelStorageSummary, ProviderCapabilities,
+    ProviderCategory, ProviderHealth, ProviderLifecycleState, SessionCloseReason,
+    SessionTransitionError, SynthesisRequest, SynthesisResult, TranscriptionRequest, TtsProvider,
+    VoiceError, VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot,
+    VoiceSessionState, WakeWordDetector,
+};
+use crate::domain::voice::kws_native::NativeAcousticKwsDetector;
+use crate::domain::voice::models::{
+    list_voice_models_with_runtime, models_root_dir, piper_models_dir, whisper_models_dir,
+};
 use crate::domain::voice::ports::{
     LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
     TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
@@ -20,18 +32,19 @@ use crate::domain::voice::trigger_engine::{
     TriggerEngine, TriggerEvaluationContext, TriggerMatch, TriggerRejection,
 };
 use crate::domain::voice::tts::LocalTtsService;
-use crate::domain::voice::vad::WebRtcVadSegmenter;
-use crate::domain::voice::vosk::{VoskRecognizer, build_restricted_grammar};
-use crate::domain::voice::wake_word::WakeWordState;
+use crate::domain::voice::vad::EarshotVadSegmenter;
+use crate::domain::voice::vosk::{VoskRecognizer, VoskSttProvider, build_restricted_grammar};
+use crate::domain::voice::wake_word::{VoskWakeWordDetector, WakeWordState};
 use crate::domain::voice::whisper::{
-    DEFAULT_WHISPER_TIMEOUT_MS, WhisperRecognizer, WhisperTranscribeOptions,
+    DEFAULT_WHISPER_MODEL, DEFAULT_WHISPER_TIMEOUT_MS, WhisperRecognizer, WhisperSttProvider,
+    WhisperTranscribeOptions,
 };
 use crate::infrastructure::db::Database;
 use crate::infrastructure::repositories::voice_triggers::{
     NewVoiceHistoryEntry, VoiceActionParameters, VoiceHistoryStatus, VoiceMatchType,
     VoiceRecognitionMode, VoiceSettings, VoiceTriggersRepository,
 };
-use crate::shared::error::AppResult;
+use crate::shared::error::{AppError, AppResult};
 
 /// Spoken prompt played in `TeamSpeak` via local offline TTS when the wake word is detected.
 pub const WAKE_WORD_PROMPT_TEXT: &str = "Como posso ajudar?";
@@ -74,34 +87,116 @@ pub enum LiveVoiceOutcome {
     Rejected(TriggerRejection),
 }
 
-struct VoiceRuntime {
-    vad_by_speaker: HashMap<u16, WebRtcVadSegmenter>,
-    wake_word: WakeWordState,
-    engine: TriggerEngine,
+struct LocalTtsProviderAdapter {
+    provider_id: &'static str,
+    display_name: &'static str,
+    supports_custom_models: bool,
+    tts: Arc<dyn LocalTtsSynthesizer>,
 }
 
-/// Central orchestrator for offline Voice Triggers (WebRTC VAD + Wake Word Vosk +
+impl TtsProvider for LocalTtsProviderAdapter {
+    fn id(&self) -> &'static str {
+        self.provider_id
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            offline: true,
+            streaming: false,
+            supports_custom_models: self.supports_custom_models,
+            commercial_opt_in: false,
+            languages: vec!["pt-BR".to_owned(), "en".to_owned()],
+            sample_rates_hz: vec![22_050],
+        }
+    }
+
+    fn health(&self) -> ProviderHealth {
+        let probe = self
+            .tts
+            .probe_providers()
+            .into_iter()
+            .find(|p| p.id == self.provider_id);
+        let (available, latency_ms, error) = probe.map_or((false, None, None), |p| {
+            (p.available, p.latency_ms, p.error)
+        });
+        ProviderHealth {
+            provider_id: self.provider_id.to_owned(),
+            display_name: self.display_name.to_owned(),
+            category: ProviderCategory::Tts,
+            state: if available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            capabilities: self.capabilities(),
+            latency_ms,
+            detail: None,
+            last_error: error,
+        }
+    }
+
+    fn synthesize(&self, req: &SynthesisRequest) -> Result<SynthesisResult, VoiceError> {
+        let res = self
+            .tts
+            .synthesize(&TtsSynthesisRequest {
+                text: req.text.clone(),
+                provider: self.provider_id.to_owned(),
+                model: req.model_id.clone(),
+                voice: req.voice.clone(),
+                speed: req.speed,
+                volume: req.volume,
+            })
+            .map_err(|err| VoiceError::recoverable(self.provider_id, err.to_string()))?;
+        Ok(SynthesisResult {
+            provider_id: self.provider_id.to_owned(),
+            wav_path: res.wav_path,
+            format: AudioFormat {
+                sample_rate_hz: 22_050,
+                channels: 1,
+                bits_per_sample: 16,
+            },
+            latency_ms: res.latency_ms,
+            cache_hit: false,
+        })
+    }
+}
+
+struct VoiceRuntime {
+    vad_by_speaker: HashMap<u16, EarshotVadSegmenter>,
+    wake_word: WakeWordState,
+    engine: TriggerEngine,
+    orchestrator: VoiceSessionOrchestrator,
+}
+
+/// Central orchestrator for offline Voice Triggers (Earshot VAD + Wake Word KWS +
 /// Command STT Vosk/Whisper + Trigger Engine + Local TTS + SQLite persistence).
 #[derive(Clone)]
 pub struct VoiceTriggerService {
     repo: VoiceTriggersRepository,
     recognizer: Arc<dyn SpeechRecognizer>,
     whisper: Arc<WhisperRecognizer>,
+    native_kws: Arc<NativeAcousticKwsDetector>,
     tts: Arc<dyn LocalTtsSynthesizer>,
     decoder: Arc<dyn VoiceAudioDecoder>,
+    registry: VoiceProviderRegistry,
+    model_manager: Arc<Mutex<ModelManager>>,
     runtime: Arc<Mutex<VoiceRuntime>>,
 }
 
 impl VoiceTriggerService {
     #[must_use]
     pub fn new(db: Database, data_root: &Path) -> Self {
-        Self::with_whisper_and_adapters(
+        let mut svc = Self::with_whisper_and_adapters(
             db,
             Arc::new(VoskRecognizer::from_env(data_root)),
             Arc::new(WhisperRecognizer::from_env(data_root)),
             Arc::new(LocalTtsService::from_env(data_root)),
             Arc::new(StreamforgeVoiceAudioDecoder::new()),
-        )
+        );
+        let native_kws = Arc::new(NativeAcousticKwsDetector::from_env(data_root));
+        svc.registry.register_kws(native_kws.clone());
+        svc.native_kws = native_kws;
+        svc
     }
 
     #[must_use]
@@ -128,18 +223,304 @@ impl VoiceTriggerService {
         tts: Arc<dyn LocalTtsSynthesizer>,
         decoder: Arc<dyn VoiceAudioDecoder>,
     ) -> Self {
+        let registry = VoiceProviderRegistry::new();
+        registry.register_metadata(
+            ProviderCategory::Vad,
+            "earshot",
+            "Earshot 2.x Neural VAD",
+            ProviderCapabilities {
+                offline: true,
+                streaming: true,
+                supports_custom_models: false,
+                commercial_opt_in: false,
+                languages: vec!["multilingual".to_owned()],
+                sample_rates_hz: vec![16_000],
+            },
+        );
+        registry.set_state(
+            ProviderCategory::Vad,
+            "earshot",
+            ProviderLifecycleState::Operational,
+            Some("Pure-Rust 8-bit quantized RNN VAD".to_owned()),
+            None,
+        );
+        registry.register_metadata(
+            ProviderCategory::Vad,
+            "energy_vad",
+            "Adaptive Energy/RMS VAD (Ultra-Low CPU)",
+            ProviderCapabilities {
+                offline: true,
+                streaming: true,
+                supports_custom_models: false,
+                commercial_opt_in: false,
+                languages: vec!["multilingual".to_owned()],
+                sample_rates_hz: vec![16_000],
+            },
+        );
+        registry.set_state(
+            ProviderCategory::Vad,
+            "energy_vad",
+            ProviderLifecycleState::Operational,
+            Some("Pure-Rust RMS energy VAD fallback".to_owned()),
+            None,
+        );
+        let native_kws = Arc::new(NativeAcousticKwsDetector::with_templates(Vec::new()));
+        registry.register_kws(native_kws.clone());
+        registry.register_kws(Arc::new(VoskWakeWordDetector::new(recognizer.clone())));
+        registry.register_stt(Arc::new(WhisperSttProvider::new(
+            whisper.clone(),
+            DEFAULT_WHISPER_MODEL,
+        )));
+        registry.register_stt(Arc::new(VoskSttProvider::new(recognizer.clone())));
+        registry.register_tts(Arc::new(LocalTtsProviderAdapter {
+            provider_id: "piper",
+            display_name: "Piper Neural TTS (Offline)",
+            supports_custom_models: true,
+            tts: tts.clone(),
+        }));
+        registry.register_tts(Arc::new(LocalTtsProviderAdapter {
+            provider_id: "espeak-ng",
+            display_name: "eSpeak NG (Offline Fallback)",
+            supports_custom_models: false,
+            tts: tts.clone(),
+        }));
+
         Self {
             repo: VoiceTriggersRepository::new(db),
             recognizer,
             whisper,
+            native_kws,
             tts,
             decoder,
+            registry,
+            model_manager: Arc::new(Mutex::new(ModelManager::new())),
             runtime: Arc::new(Mutex::new(VoiceRuntime {
                 vad_by_speaker: HashMap::new(),
                 wake_word: WakeWordState::new(),
                 engine: TriggerEngine::new(),
+                orchestrator: VoiceSessionOrchestrator::default(),
             })),
         }
+    }
+
+    /// Applies updated `VoiceSettings` immediately to live runtime components (session concurrency
+    /// limits, command listening window, etc.).
+    pub fn apply_settings_live(&self, settings: &VoiceSettings) {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rt.orchestrator
+            .set_command_window(Duration::from_secs(u64::from(
+                settings.wake_word_timeout_seconds.max(1),
+            )));
+    }
+
+    /// Synchronizes the pure-domain `ModelManager` with live disk models and active SQLite settings.
+    pub fn sync_model_manager(&self, data_root: &Path) -> AppResult<ModelStorageSummary> {
+        let settings = self.repo.get_settings()?;
+        let live_models = list_voice_models_with_runtime(data_root, &settings, &self.whisper);
+        let mut mgr = self
+            .model_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *mgr = ModelManager::new();
+        for item in live_models {
+            let category = match item.kind.as_str() {
+                "tts" => ProviderCategory::Tts,
+                "kws" => ProviderCategory::Kws,
+                "vad" => ProviderCategory::Vad,
+                _ => ProviderCategory::Stt,
+            };
+            let disk_bytes = if item.installed {
+                match item.provider.as_str() {
+                    "whisper" => std::fs::metadata(whisper_models_dir(data_root).join(&item.id))
+                        .map_or(0, |m| m.len()),
+                    "piper" => std::fs::metadata(
+                        piper_models_dir(data_root).join(format!("{}.onnx", item.id)),
+                    )
+                    .map_or(0, |m| m.len()),
+                    "vosk" => dir_size_bytes(&models_root_dir(data_root).join(&item.id)),
+                    "native_kws" | "rustpotter" | "kws_onnx" => {
+                        std::fs::metadata(models_root_dir(data_root).join("kws").join(&item.id))
+                            .map_or(0, |m| m.len())
+                    }
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            let status = if item.active {
+                ModelLifecycleStatus::Active
+            } else if item.installed {
+                ModelLifecycleStatus::Installed
+            } else {
+                ModelLifecycleStatus::NotInstalled
+            };
+            let manifest = ModelManifest {
+                schema_version: 1,
+                id: item.id,
+                name: item.name,
+                description: item.description,
+                category,
+                provider: item.provider,
+                architecture: "offline".to_owned(),
+                version: "1.0".to_owned(),
+                format: "local".to_owned(),
+                languages: vec![item.language],
+                sample_rate_hz: Some(if category == ProviderCategory::Tts {
+                    22_050
+                } else {
+                    16_000
+                }),
+                quantization: None,
+                required_files: Vec::new(),
+                optional_files: Vec::new(),
+                sha256: None,
+                disk_bytes,
+                estimated_ram_mb: None,
+                license: "open".to_owned(),
+                commercial_restrictions: None,
+                supported_arches: vec!["aarch64".to_owned(), "x86_64".to_owned()],
+            };
+            mgr.register_manifest(manifest, status, None);
+        }
+        Ok(mgr.storage_summary())
+    }
+
+    /// Safely switches the active model for `category` through `ModelManager` with real validation
+    /// (including Whisper GGML preload) and automatic rollback on failure.
+    pub fn switch_active_model(
+        &self,
+        data_root: &Path,
+        category: ProviderCategory,
+        model_id: &str,
+    ) -> AppResult<ManagedModelRecord> {
+        let _ = self.sync_model_manager(data_root)?;
+        let mut settings = self.repo.get_settings()?;
+
+        let mut mgr = self
+            .model_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = mgr
+            .switch_active_model(category, model_id, |manifest| {
+                if manifest.provider == "whisper" {
+                    self.whisper
+                        .preload_model(&manifest.id)
+                        .map_err(|err| err.to_string())?;
+                }
+                Ok(())
+            })
+            .map_err(|err| AppError::service_unavailable(err.message))?;
+
+        match category {
+            ProviderCategory::Stt => {
+                settings.stt_provider.clone_from(&record.manifest.provider);
+                settings.stt_model.clone_from(&record.manifest.id);
+            }
+            ProviderCategory::Tts => {
+                settings.tts_provider.clone_from(&record.manifest.provider);
+                settings.tts_model.clone_from(&record.manifest.id);
+                settings.tts_voice.clone_from(&record.manifest.id);
+            }
+            ProviderCategory::Kws => {
+                settings.wake_word_model.clone_from(&record.manifest.id);
+            }
+            ProviderCategory::Vad => {
+                settings.vad_provider.clone_from(&record.manifest.provider);
+            }
+        }
+        self.repo.save_settings(&settings)?;
+        Ok(record)
+    }
+
+    /// Reloads custom `.wav` wake-word templates from `data/models/kws/` into `native_kws`.
+    pub fn reload_kws_templates(&self) -> usize {
+        let count = self.native_kws.reload_templates();
+        let health = self.native_kws.health();
+        self.registry.set_state(
+            ProviderCategory::Kws,
+            "native_kws",
+            health.state,
+            health.detail,
+            health.last_error,
+        );
+        count
+    }
+
+    #[must_use]
+    pub const fn provider_registry(&self) -> &VoiceProviderRegistry {
+        &self.registry
+    }
+
+    /// Probes all registered voice providers and returns their honest lifecycle health snapshots.
+    #[must_use]
+    pub fn refresh_provider_health(&self) -> Vec<ProviderHealth> {
+        let settings = self.repo.get_settings().unwrap_or_default();
+        let whisper_probe = self.whisper.probe(&settings.stt_model);
+        self.registry.set_state(
+            ProviderCategory::Stt,
+            "whisper",
+            if whisper_probe.available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            Some(format!("model={}", settings.stt_model)),
+            whisper_probe.error,
+        );
+
+        let vosk_probe = self.recognizer.probe();
+        self.registry.set_state(
+            ProviderCategory::Stt,
+            "vosk",
+            if vosk_probe.available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            None,
+            vosk_probe.error.clone(),
+        );
+        self.registry.set_state(
+            ProviderCategory::Kws,
+            "vosk_kws",
+            if vosk_probe.available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            Some("Restricted grammar [wake_word, [unk]]".to_owned()),
+            vosk_probe.error,
+        );
+
+        for tts_probe in self.tts.probe_providers() {
+            self.registry.set_state(
+                ProviderCategory::Tts,
+                &tts_probe.id,
+                if tts_probe.available {
+                    ProviderLifecycleState::Operational
+                } else {
+                    ProviderLifecycleState::Unavailable
+                },
+                None,
+                tts_probe.error,
+            );
+        }
+
+        self.registry.health_snapshot()
+    }
+
+    /// Returns active Voice Session Orchestrator snapshots (sweeping expired sessions first).
+    #[must_use]
+    pub fn active_sessions(&self) -> Vec<VoiceSessionSnapshot> {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rt.orchestrator.sweep_expired(std::time::Instant::now());
+        rt.orchestrator.active_snapshots()
     }
 
     #[must_use]
@@ -156,6 +537,36 @@ impl VoiceTriggerService {
         self.tts.synthesize(req)
     }
 
+    /// Runs standalone offline STT on canonical 16 kHz mono PCM without executing any trigger
+    /// or requiring an active `TeamSpeak` connection.
+    pub fn transcribe_pcm_standalone(
+        &self,
+        pcm_16k_mono: &[i16],
+        provider: &str,
+        model: &str,
+        language: &str,
+        threads: u8,
+    ) -> AppResult<crate::domain::voice::ports::RecognitionHypothesis> {
+        match provider.trim().to_ascii_lowercase().as_str() {
+            "whisper" => self.whisper.transcribe_pcm(
+                pcm_16k_mono,
+                &WhisperTranscribeOptions {
+                    model_id: model.to_owned(),
+                    language: language.to_owned(),
+                    threads: threads.clamp(1, 8),
+                    timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
+                    initial_prompt: Some(
+                        "tocar música, pausar, retomar, pular, parar, volume, vídeo".to_owned(),
+                    ),
+                },
+            ),
+            "vosk" => self.recognizer.recognize_free(pcm_16k_mono),
+            other => Err(AppError::bad_request(format!(
+                "Provider STT '{other}' não suportado (use 'whisper' ou 'vosk')"
+            ))),
+        }
+    }
+
     /// Synthesizes `text` using the configured local offline TTS provider, automatically
     /// falling back to `espeak-ng` if Piper is configured without a local `.onnx` voice model.
     pub fn synthesize_tts_with_fallback(
@@ -163,42 +574,119 @@ impl VoiceTriggerService {
         text: &str,
         settings: &VoiceSettings,
     ) -> AppResult<TtsSynthesisResult> {
-        let primary = TtsSynthesisRequest {
+        let primary_req = SynthesisRequest {
             text: text.to_owned(),
-            provider: settings.tts_provider.clone(),
-            model: settings.tts_model.clone(),
+            provider_id: settings.tts_provider.clone(),
+            model_id: settings.tts_model.clone(),
             voice: settings.tts_voice.clone(),
+            language: settings.language.clone(),
             speed: settings.tts_speed,
             volume: settings.tts_volume,
+            speaker_id: None,
         };
-        match self.tts.synthesize(&primary) {
+        let primary_result = if let Some(provider) = self.registry.get_tts(&settings.tts_provider) {
+            provider
+                .synthesize(&primary_req)
+                .map(|res| TtsSynthesisResult {
+                    wav_path: res.wav_path,
+                    latency_ms: res.latency_ms,
+                })
+                .map_err(|err| AppError::service_unavailable(err.message))
+        } else {
+            self.tts.synthesize(&TtsSynthesisRequest {
+                text: text.to_owned(),
+                provider: settings.tts_provider.clone(),
+                model: settings.tts_model.clone(),
+                voice: settings.tts_voice.clone(),
+                speed: settings.tts_speed,
+                volume: settings.tts_volume,
+            })
+        };
+
+        match primary_result {
             Ok(res) => Ok(res),
-            Err(primary_err) if settings.tts_provider.eq_ignore_ascii_case("piper") => {
-                let fallback = TtsSynthesisRequest {
-                    text: text.to_owned(),
-                    provider: "espeak-ng".to_owned(),
-                    model: "espeak-ng".to_owned(),
-                    voice: "pt-br".to_owned(),
-                    speed: settings.tts_speed,
-                    volume: settings.tts_volume,
-                };
-                self.tts.synthesize(&fallback).map_err(|_| primary_err)
+            Err(primary_err)
+                if settings.tts_fallback_enabled
+                    && !settings.tts_provider.eq_ignore_ascii_case("espeak-ng") =>
+            {
+                tracing::warn!(
+                    target: "soundbot::voice::tts",
+                    primary_provider = %settings.tts_provider,
+                    fallback_provider = "espeak-ng",
+                    error = %primary_err,
+                    "primary TTS provider failed; falling back to espeak-ng"
+                );
+                if let Some(fallback_provider) = self.registry.get_tts("espeak-ng") {
+                    fallback_provider
+                        .synthesize(&SynthesisRequest {
+                            text: text.to_owned(),
+                            provider_id: "espeak-ng".to_owned(),
+                            model_id: "espeak-ng".to_owned(),
+                            voice: "pt-br".to_owned(),
+                            language: settings.language.clone(),
+                            speed: settings.tts_speed,
+                            volume: settings.tts_volume,
+                            speaker_id: None,
+                        })
+                        .map(|res| TtsSynthesisResult {
+                            wav_path: res.wav_path,
+                            latency_ms: res.latency_ms,
+                        })
+                        .map_err(|_| primary_err)
+                } else {
+                    Err(primary_err)
+                }
             }
             Err(err) => Err(err),
         }
     }
 
-    /// Extends the active wake-word command window for `client_id` (e.g., right after
-    /// finishing the spoken `"Como posso ajudar?"` prompt).
-    pub fn renew_wake_word_window(&self, client_id: u16, timeout_seconds: u32) {
+    /// Transitions the speaker's `VoiceSessionOrchestrator` session from `Acknowledging`
+    /// into `ListeningCommand` right after `"Como posso ajudar?"` finishes playing, opening
+    /// the command capture window at `Instant::now()` so older buffered audio is rejected as stale.
+    pub fn on_acknowledgement_finished(
+        &self,
+        client_id: u16,
+        speaker_uid: Option<&str>,
+        timeout_seconds: u32,
+    ) {
+        let now = std::time::Instant::now();
+        let source = AudioSource::TeamSpeak {
+            client_id,
+            user_uid: speaker_uid.map(str::to_owned),
+            channel_id: None,
+        };
         let mut rt = self
             .runtime
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rt.orchestrator
+            .set_command_window(Duration::from_secs(u64::from(timeout_seconds.max(1))));
+        if rt
+            .orchestrator
+            .on_acknowledgement_finished(&source, now)
+            .is_err()
+        {
+            // Legacy fallback if called without an Acknowledging session.
+            let _ = rt.orchestrator.on_wake_detected(
+                source,
+                uuid::Uuid::new_v4(),
+                "whisper".to_owned(),
+                ActivationPolicy::SinglePhrase,
+                false,
+                now,
+            );
+        }
         rt.wake_word.activate(
             client_id,
             Duration::from_secs(u64::from(timeout_seconds.max(1))),
         );
+    }
+
+    /// Extends the active wake-word command window for `client_id` (e.g., right after
+    /// finishing the spoken `"Como posso ajudar?"` prompt).
+    pub fn renew_wake_word_window(&self, client_id: u16, timeout_seconds: u32) {
+        self.on_acknowledgement_finished(client_id, None, timeout_seconds);
     }
 
     /// Resets per-speaker VAD buffers (called after the bot finishes speaking TTS so no
@@ -431,7 +919,13 @@ impl VoiceTriggerService {
         let mut outcomes = Vec::with_capacity(utterances.len());
 
         for pcm in utterances {
-            outcomes.extend(self.process_utterance(&settings, &triggers, frame, &pcm)?);
+            outcomes.extend(self.process_utterance_at(
+                &settings,
+                &triggers,
+                frame,
+                &pcm,
+                std::time::Instant::now(),
+            )?);
         }
         Ok(outcomes)
     }
@@ -455,11 +949,11 @@ impl VoiceTriggerService {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         rt.vad_by_speaker
             .get_mut(&speaker_id)
-            .and_then(WebRtcVadSegmenter::flush)
+            .and_then(EarshotVadSegmenter::flush)
     }
 
     /// Evaluates a completed VAD-segmented 16 kHz mono PCM utterance through Wake Word,
-    /// Vosk/Whisper STT, and `TriggerEngine`. Must run on a blocking worker thread.
+    /// `VoiceSessionOrchestrator`, `VoiceProviderRegistry` STT, and `TriggerEngine`.
     pub fn evaluate_segmented_utterance(
         &self,
         client_id: u16,
@@ -467,6 +961,28 @@ impl VoiceTriggerService {
         speaker_name: Option<String>,
         speaker_roles: Vec<String>,
         pcm: &[i16],
+    ) -> AppResult<Vec<LiveVoiceOutcome>> {
+        self.evaluate_segmented_utterance_at(
+            client_id,
+            speaker_uid,
+            speaker_name,
+            speaker_roles,
+            pcm,
+            std::time::Instant::now(),
+        )
+    }
+
+    /// Evaluates a completed VAD-segmented utterance with an explicit capture timestamp
+    /// (`captured_at`) so [`VoiceSessionOrchestrator`] can reject stale audio captured before
+    /// the listening window opened.
+    pub fn evaluate_segmented_utterance_at(
+        &self,
+        client_id: u16,
+        speaker_uid: Option<String>,
+        speaker_name: Option<String>,
+        speaker_roles: Vec<String>,
+        pcm: &[i16],
+        captured_at: std::time::Instant,
     ) -> AppResult<Vec<LiveVoiceOutcome>> {
         let settings = self.repo.get_settings()?;
         if !settings.enabled {
@@ -481,7 +997,7 @@ impl VoiceTriggerService {
             sample_rate: VOICE_SAMPLE_RATE_HZ,
             samples: Vec::new(),
         };
-        self.process_utterance(&settings, &triggers, &frame, pcm)
+        self.process_utterance_at(&settings, &triggers, &frame, pcm, captured_at)
     }
 
     /// Flushes any buffered speech segment for `client_id` when `TeamSpeak` signals
@@ -505,7 +1021,7 @@ impl VoiceTriggerService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             rt.vad_by_speaker
                 .get_mut(&client_id)
-                .and_then(WebRtcVadSegmenter::flush)
+                .and_then(EarshotVadSegmenter::flush)
         };
 
         let Some(pcm) = utterance else {
@@ -521,32 +1037,60 @@ impl VoiceTriggerService {
             sample_rate: VOICE_SAMPLE_RATE_HZ,
             samples: Vec::new(),
         };
-        self.process_utterance(&settings, &triggers, &frame, &pcm)
+        self.process_utterance_at(
+            &settings,
+            &triggers,
+            &frame,
+            &pcm,
+            std::time::Instant::now(),
+        )
     }
 
     #[allow(clippy::too_many_lines)]
-    fn process_utterance(
+    fn process_utterance_at(
         &self,
         settings: &VoiceSettings,
         triggers: &[crate::infrastructure::repositories::voice_triggers::VoiceTrigger],
         frame: &VoicePcmFrame,
         pcm: &[i16],
+        captured_at: std::time::Instant,
     ) -> AppResult<Vec<LiveVoiceOutcome>> {
+        let now = std::time::Instant::now();
         let dev_log = is_dev_voice_logging();
         let utterance_ms =
             (pcm.len() * 1000) / usize::try_from(VOICE_SAMPLE_RATE_HZ).unwrap_or(16_000);
-        let wake_already_active = {
-            let rt = self
+        let source = AudioSource::TeamSpeak {
+            client_id: frame.speaker_id,
+            user_uid: frame.speaker_uid.clone(),
+            channel_id: None,
+        };
+        let audio_frame = AudioFrame::canonical_16k(source.clone(), captured_at, pcm.to_vec());
+
+        // Sync orchestrator command window and check session state for this speaker/origin.
+        let session_state = {
+            let mut rt = self
                 .runtime
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            rt.wake_word.is_active(frame.speaker_id)
+            rt.orchestrator
+                .set_command_window(Duration::from_secs(u64::from(
+                    settings.wake_word_timeout_seconds.max(1),
+                )));
+            rt.orchestrator.sweep_expired(now);
+            rt.orchestrator.state_for(&source)
         };
+
+        if session_state == VoiceSessionState::Acknowledging {
+            // Bot is currently speaking "Como posso ajudar?" — ignore audio until ack completes.
+            return Ok(Vec::new());
+        }
+
+        let wake_already_active = session_state == VoiceSessionState::ListeningCommand;
         if dev_log {
             tracing::info!(
                 speaker_id = frame.speaker_id,
                 utterance_ms,
-                wake_already_active,
+                ?session_state,
                 stt_provider = %settings.stt_provider,
                 stt_model = %settings.stt_model,
                 timeout_s = settings.wake_word_timeout_seconds,
@@ -554,81 +1098,190 @@ impl VoiceTriggerService {
             );
         }
 
-        // Step 1: If no active wake-word window, check wake word via restricted recognition first.
-        let wake_check = if !wake_already_active && !settings.wake_word.trim().is_empty() {
+        // Step 1: If no active ListeningCommand session, run KWS through VoiceProviderRegistry.
+        let policy = if settings.activation_policy == "single_phrase" {
+            ActivationPolicy::SinglePhrase
+        } else {
+            ActivationPolicy::Isolated
+        };
+        let mut wake_confidence: Option<f64> = None;
+
+        if wake_already_active {
+            // Active ListeningCommand session: validate freshness (reject stale audio captured
+            // before acknowledgement finished!) and transition ListeningCommand -> Transcribing.
             let mut rt = self
                 .runtime
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Some(rt.wake_word.detect_in_pcm(
-                self.recognizer.as_ref(),
-                frame.speaker_id,
-                pcm,
-                &settings.wake_word,
-                settings.wake_word_sensitivity,
-                settings.wake_word_timeout_seconds,
-            )?)
+            match rt.orchestrator.begin_transcribing(&audio_frame, now) {
+                Ok(_) => {}
+                Err(SessionTransitionError::StaleAudio) => {
+                    tracing::debug!(
+                        target: "soundbot::voice::session",
+                        speaker_id = frame.speaker_id,
+                        "discarding stale audio captured before listening window opened"
+                    );
+                    return Ok(Vec::new());
+                }
+                Err(SessionTransitionError::SessionExpired) => {
+                    return Ok(vec![LiveVoiceOutcome::Rejected(
+                        TriggerRejection::WakeWordMissing,
+                    )]);
+                }
+                Err(_) => return Ok(Vec::new()),
+            }
         } else {
-            None
-        };
+            if settings.wake_word.trim().is_empty() {
+                return Ok(vec![LiveVoiceOutcome::Rejected(
+                    TriggerRejection::WakeWordMissing,
+                )]);
+            }
+            let kws_id = if settings.wake_word_provider.eq_ignore_ascii_case("vosk")
+                || settings.wake_word_provider.trim().is_empty()
+            {
+                "vosk_kws"
+            } else {
+                settings.wake_word_provider.as_str()
+            };
+            let detector = self.registry.get_kws(kws_id).ok_or_else(|| {
+                AppError::service_unavailable(format!(
+                    "Provider KWS '{kws_id}' não registrado no VoiceProviderRegistry"
+                ))
+            })?;
+            let kws_res = detector
+                .detect(
+                    pcm,
+                    &settings.wake_word,
+                    settings.wake_word_sensitivity,
+                    policy,
+                )
+                .map_err(|err| AppError::service_unavailable(err.message))?;
+            if !kws_res.detected {
+                return Ok(vec![LiveVoiceOutcome::Rejected(
+                    TriggerRejection::WakeWordMissing,
+                )]);
+            }
+            let conf = kws_res.score.unwrap_or(0.0);
+            wake_confidence = Some(conf);
 
-        let wake_just_detected = wake_check.as_ref().is_some_and(|w| w.detected);
-        let wake_active = wake_already_active || wake_just_detected;
-        if !wake_active {
-            // Never execute commands or persist casual channel speech without wake word activation.
-            return Ok(vec![LiveVoiceOutcome::Rejected(
-                TriggerRejection::WakeWordMissing,
-            )]);
+            let isolated_only = policy == ActivationPolicy::Isolated;
+            let wake_at = if isolated_only {
+                now
+            } else {
+                captured_at.min(now)
+            };
+            let mut rt = self
+                .runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let wake_transition = rt.orchestrator.on_wake_detected(
+                source.clone(),
+                uuid::Uuid::new_v4(),
+                settings.stt_provider.clone(),
+                if isolated_only {
+                    ActivationPolicy::Isolated
+                } else {
+                    ActivationPolicy::SinglePhrase
+                },
+                isolated_only,
+                wake_at,
+            );
+            if let Err(err) = wake_transition {
+                tracing::debug!(
+                    target: "soundbot::voice::session",
+                    speaker_id = frame.speaker_id,
+                    ?err,
+                    "wake word activation rejected by session orchestrator"
+                );
+                let rejection = match err {
+                    SessionTransitionError::InCooldown => TriggerRejection::CooldownActive {
+                        trigger_name: "voice_session".to_owned(),
+                    },
+                    _ => TriggerRejection::WakeWordMissing,
+                };
+                return Ok(vec![LiveVoiceOutcome::Rejected(rejection)]);
+            }
+            if isolated_only {
+                // Isolated wake word: enter Acknowledging, speak "Como posso ajudar?", do NOT run STT yet.
+                return Ok(vec![LiveVoiceOutcome::WakeWordDetected {
+                    confidence: conf,
+                }]);
+            }
+            // Single-phrase with command text: immediately transition ListeningCommand -> Transcribing.
+            if let Err(err) = rt.orchestrator.begin_transcribing(&audio_frame, now) {
+                tracing::debug!(
+                    target: "soundbot::voice::session",
+                    speaker_id = frame.speaker_id,
+                    ?err,
+                    "single-phrase transition to Transcribing rejected"
+                );
+                return Ok(Vec::new());
+            }
         }
+
         let has_enabled_pattern_trigger = triggers
             .iter()
             .any(|t| t.enabled && t.match_type == VoiceMatchType::Pattern);
 
-        // Step 2: Run command recognition via Whisper (on-demand after wake word only)
-        // or Vosk (restricted default / free optional).
-        let mut hyp = if settings.stt_provider == "whisper" {
-            self.whisper.transcribe_pcm(
-                pcm,
-                &WhisperTranscribeOptions {
+        // Step 2: Dispatch command STT through VoiceProviderRegistry (no direct concrete coupling).
+        let hyp = if settings.stt_provider == "vosk"
+            && settings.recognition_mode == VoiceRecognitionMode::Restricted
+        {
+            let grammar = build_restricted_grammar(&settings.wake_word, triggers);
+            let mut res = self.recognizer.recognize_restricted(pcm, &grammar)?;
+            if has_enabled_pattern_trigger
+                && res.text.contains("[unk]")
+                && let Some(vosk_stt) = self.registry.get_stt("vosk")
+                && let Ok(free_res) = vosk_stt.transcribe(&TranscriptionRequest {
                     model_id: settings.stt_model.clone(),
                     language: settings.language.clone(),
                     threads: settings.whisper_threads,
                     timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
-                    initial_prompt: Some(format!(
-                        "{}, tocar música, pausar, pular, volume, vídeo",
-                        settings.wake_word
-                    )),
-                },
-            )?
+                    initial_prompt: None,
+                    audio: audio_frame.clone(),
+                })
+                && !free_res.text.trim().is_empty()
+            {
+                res = crate::domain::voice::ports::RecognitionHypothesis {
+                    text: free_res.text,
+                    confidence: free_res.confidence.unwrap_or(0.9),
+                    latency_ms: free_res.latency_ms,
+                };
+            }
+            res
         } else {
-            match settings.recognition_mode {
-                VoiceRecognitionMode::Restricted => {
-                    let grammar = build_restricted_grammar(&settings.wake_word, triggers);
-                    self.recognizer.recognize_restricted(pcm, &grammar)?
-                }
-                VoiceRecognitionMode::Free => self.recognizer.recognize_free(pcm)?,
+            let stt = self
+                .registry
+                .get_stt(&settings.stt_provider)
+                .ok_or_else(|| {
+                    AppError::service_unavailable(format!(
+                        "Provider STT '{}' não registrado no VoiceProviderRegistry",
+                        settings.stt_provider
+                    ))
+                })?;
+            let tr = stt
+                .transcribe(&TranscriptionRequest {
+                    model_id: settings.stt_model.clone(),
+                    language: settings.language.clone(),
+                    threads: settings.whisper_threads,
+                    timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
+                    // Hardened prompt: NEVER include the wake word so Whisper never hallucinates it.
+                    initial_prompt: Some(
+                        "tocar música, pausar, retomar, pular, parar, volume, vídeo".to_owned(),
+                    ),
+                    audio: audio_frame.clone(),
+                })
+                .map_err(|err| AppError::service_unavailable(err.message))?;
+            crate::domain::voice::ports::RecognitionHypothesis {
+                text: tr.text,
+                confidence: tr.confidence.unwrap_or(0.95),
+                latency_ms: tr.latency_ms,
             }
         };
-
-        // When Vosk restricted grammar encounters out-of-vocabulary tokens (e.g. open-ended `{query}`
-        // like "Daft Punk") after a confirmed wake word and a pattern trigger is enabled,
-        // run a targeted offline Vosk free-recognition pass on this utterance.
-        if settings.stt_provider == "vosk"
-            && settings.recognition_mode == VoiceRecognitionMode::Restricted
-            && wake_active
-            && has_enabled_pattern_trigger
-            && hyp.text.contains("[unk]")
-            && let Ok(free_hyp) = self.recognizer.recognize_free(pcm)
-            && !free_hyp.text.trim().is_empty()
-        {
-            hyp = free_hyp;
-        }
 
         if dev_log {
             tracing::info!(
                 speaker_id = frame.speaker_id,
-                wake_active,
-                wake_just_detected,
                 stt_provider = %settings.stt_provider,
                 latency_ms = hyp.latency_ms,
                 confidence = hyp.confidence,
@@ -637,26 +1290,10 @@ impl VoiceTriggerService {
             );
         }
 
-        // If the speaker only said the wake word, speak "Como posso ajudar?" and keep the
-        // window open for the follow-up command.
-        if let Some(ref wake) = wake_check
-            && wake.detected
-        {
-            let (_, after_wake) = crate::domain::voice::wake_word::strip_wake_word_prefix(
-                &hyp.text,
-                &settings.wake_word,
-            );
-            if after_wake.is_empty() {
-                return Ok(vec![LiveVoiceOutcome::WakeWordDetected {
-                    confidence: wake.confidence,
-                }]);
-            }
-        }
-
         let ctx = TriggerEvaluationContext {
             raw_text: hyp.text.clone(),
             confidence: hyp.confidence,
-            wake_word_active: wake_active,
+            wake_word_active: true,
             speaker_roles: frame.speaker_roles.clone(),
             dry_run: false,
         };
@@ -668,6 +1305,14 @@ impl VoiceTriggerService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let res = rt.engine.evaluate(settings, triggers, &ctx);
             if res.is_ok() {
+                if rt.orchestrator.begin_executing(&source).is_err() {
+                    return Ok(Vec::new());
+                }
+                rt.orchestrator.finish_session(
+                    &source,
+                    SessionCloseReason::Completed,
+                    std::time::Instant::now(),
+                );
                 rt.wake_word.consume(frame.speaker_id);
             }
             res
@@ -676,45 +1321,52 @@ impl VoiceTriggerService {
         match eval {
             Ok(matched) => {
                 let mut outcomes = Vec::with_capacity(2);
-                if let Some(ref wake) = wake_check
-                    && wake.detected
-                {
-                    outcomes.push(LiveVoiceOutcome::WakeWordDetected {
-                        confidence: wake.confidence,
-                    });
+                if let Some(conf) = wake_confidence {
+                    outcomes.push(LiveVoiceOutcome::WakeWordDetected { confidence: conf });
                 }
                 outcomes.push(LiveVoiceOutcome::Matched(Box::new(matched)));
                 Ok(outcomes)
             }
             Err(TriggerRejection::EmptyUtterance) => {
-                // Do not flood unified history with empty noise frames.
+                let mut rt = self
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                rt.orchestrator.finish_session(
+                    &source,
+                    SessionCloseReason::NoCommandMatched,
+                    std::time::Instant::now(),
+                );
                 Ok(vec![LiveVoiceOutcome::Rejected(
                     TriggerRejection::EmptyUtterance,
                 )])
             }
             Err(rejection) => {
-                let fallback_text = if wake_active {
-                    match &rejection {
-                        TriggerRejection::PermissionDenied { .. } if settings.tts_enabled => {
-                            Some("Você não possui permissão para executar esse comando.".to_owned())
-                        }
-                        TriggerRejection::NoMatch | TriggerRejection::LowConfidence { .. }
-                            if !settings.unrecognized_response_tts.trim().is_empty() =>
-                        {
-                            Some(settings.unrecognized_response_tts.trim().to_owned())
-                        }
-                        _ => None,
+                let fallback_text = match &rejection {
+                    TriggerRejection::PermissionDenied { .. } if settings.tts_enabled => {
+                        Some("Você não possui permissão para executar esse comando.".to_owned())
                     }
-                } else {
-                    None
+                    TriggerRejection::NoMatch | TriggerRejection::LowConfidence { .. }
+                        if !settings.unrecognized_response_tts.trim().is_empty() =>
+                    {
+                        Some(settings.unrecognized_response_tts.trim().to_owned())
+                    }
+                    _ => None,
                 };
 
-                if fallback_text.is_some() {
+                {
                     let mut rt = self
                         .runtime
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    rt.wake_word.consume(frame.speaker_id);
+                    rt.orchestrator.finish_session(
+                        &source,
+                        SessionCloseReason::NoCommandMatched,
+                        std::time::Instant::now(),
+                    );
+                    if fallback_text.is_some() {
+                        rt.wake_word.consume(frame.speaker_id);
+                    }
                 }
 
                 let intercepted = hyp.text.trim();
@@ -805,6 +1457,22 @@ where
         );
     }
     execute().await
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            total = total.saturating_add(std::fs::metadata(&p).map_or(0, |m| m.len()));
+        } else if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        }
+    }
+    total
 }
 
 mod listener;

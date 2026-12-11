@@ -1,5 +1,7 @@
 pub mod actions;
 pub mod bootstrap;
+pub mod engine;
+pub mod kws_native;
 pub mod models;
 pub mod ports;
 pub mod service;
@@ -7,7 +9,9 @@ pub mod streamforge_adapter;
 pub mod templates;
 pub mod trigger_engine;
 pub mod tts;
+pub mod tts_commercial;
 pub mod vad;
 pub mod vosk;
 pub mod wake_word;
 pub mod whisper;
+pub mod worker_ipc;

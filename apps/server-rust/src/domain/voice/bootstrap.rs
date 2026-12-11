@@ -70,11 +70,24 @@ pub fn resolve_vosk_python_bin(explicit: Option<&str>, venv_dir: &Path) -> Strin
     "python3".to_owned()
 }
 
-/// Resolves the Piper binary for local TTS: explicit override -> local `.venv` -> `piper`.
+/// Resolves the Piper binary for local TTS:
+/// 1. Explicit `PIPER_BIN` override
+/// 2. Standalone native C++ Piper binaries (zero Python dependency: `/opt/piper/piper`, `/usr/local/bin/piper`, `/opt/homebrew/bin/piper`)
+/// 3. Legacy `.venv/bin/piper` fallback
+/// 4. `"piper"` on `PATH`
 #[must_use]
 pub fn resolve_piper_bin(explicit: Option<&str>, venv_dir: &Path) -> String {
     if let Some(bin) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return bin.to_owned();
+    }
+    for native_candidate in [
+        "/opt/piper/piper",
+        "/usr/local/bin/piper",
+        "/opt/homebrew/bin/piper",
+    ] {
+        if Path::new(native_candidate).is_file() {
+            return native_candidate.to_owned();
+        }
     }
     let venv_piper = venv_piper_path(venv_dir);
     if venv_piper.is_file() {
@@ -83,15 +96,17 @@ pub fn resolve_piper_bin(explicit: Option<&str>, venv_dir: &Path) -> String {
     "piper".to_owned()
 }
 
-/// Spawns non-blocking `.venv` setup on startup in development mode (`NODE_ENV=development`).
-/// Never runs in `test` or `production`, and can be opted out via `VOICE_AUTO_SETUP=0`.
+/// Spawns optional legacy `.venv` setup on startup ONLY when explicitly requested via
+/// `VOICE_LEGACY_PYTHON_BOOTSTRAP=1` in development mode (`NODE_ENV=development`).
+/// The modern native voice stack (Earshot/Energy VAD + Native KWS + Whisper + native C++ Piper)
+/// has ZERO Python runtime dependencies (`python3` is kept exclusively for `yt-dlp`).
 pub fn spawn_dev_voice_bootstrap(node_env: &NodeEnv, base_dir: &Path) {
     if *node_env != NodeEnv::Development {
         return;
     }
-    if std::env::var("VOICE_AUTO_SETUP")
-        .is_ok_and(|v| v.trim() == "0" || v.eq_ignore_ascii_case("false"))
-    {
+    let legacy_opt_in = std::env::var("VOICE_LEGACY_PYTHON_BOOTSTRAP")
+        .is_ok_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
+    if !legacy_opt_in {
         return;
     }
 
