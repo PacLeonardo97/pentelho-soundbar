@@ -18,6 +18,15 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function compareVoiceModels(a: VoiceModelInfo, b: VoiceModelInfo) {
+  if (a.installed !== b.installed) return a.installed ? -1 : 1;
+
+  const byName = a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" });
+  if (byName !== 0) return byName;
+
+  return a.id.localeCompare(b.id, "pt-BR", { sensitivity: "base" });
+}
+
 export function VoiceModelsSection() {
   const client = useQueryClient();
   const [filter, setFilter] = useState<KindFilter>("all");
@@ -92,7 +101,9 @@ export function VoiceModelsSection() {
     return [...extraInstalling, ...base];
   })();
 
-  const items = mergedModels.filter((item) => filter === "all" || item.kind === filter);
+  const items = mergedModels
+    .filter((item) => filter === "all" || item.kind === filter)
+    .sort(compareVoiceModels);
   const installedCount = mergedModels.filter((item) => item.installed).length;
 
   return (
