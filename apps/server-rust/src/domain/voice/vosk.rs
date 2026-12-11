@@ -8,7 +8,10 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::voice::bootstrap::{resolve_venv_dir, resolve_vosk_python_bin};
-use crate::domain::voice::engine::WorkerSupervisorPolicy;
+use crate::domain::voice::engine::{
+    ProviderCapabilities, ProviderCategory, ProviderHealth, ProviderLifecycleState, SttProvider,
+    TranscriptionRequest, TranscriptionResult, VoiceError, WorkerSupervisorPolicy,
+};
 use crate::domain::voice::ports::{
     RecognitionHypothesis, SpeechRecognizer, VOICE_SAMPLE_RATE_HZ, VoiceProvider,
 };
@@ -224,6 +227,69 @@ impl VoskRecognizer {
             text: parsed.text,
             confidence,
             latency_ms,
+        })
+    }
+}
+
+/// Pure-domain [`SttProvider`] adapter backed by [`SpeechRecognizer`] (Vosk offline STT).
+pub struct VoskSttProvider {
+    recognizer: Arc<dyn SpeechRecognizer>,
+}
+
+impl VoskSttProvider {
+    #[must_use]
+    pub fn new(recognizer: Arc<dyn SpeechRecognizer>) -> Self {
+        Self { recognizer }
+    }
+}
+
+impl SttProvider for VoskSttProvider {
+    fn id(&self) -> &'static str {
+        "vosk"
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            offline: true,
+            streaming: false,
+            supports_custom_models: true,
+            commercial_opt_in: false,
+            languages: vec!["pt-BR".to_owned()],
+            sample_rates_hz: vec![16_000],
+        }
+    }
+
+    fn health(&self) -> ProviderHealth {
+        let probe = self.recognizer.probe();
+        ProviderHealth {
+            provider_id: "vosk".to_owned(),
+            display_name: "Vosk Offline STT".to_owned(),
+            category: ProviderCategory::Stt,
+            state: if probe.available {
+                ProviderLifecycleState::Operational
+            } else {
+                ProviderLifecycleState::Unavailable
+            },
+            capabilities: self.capabilities(),
+            latency_ms: probe.latency_ms,
+            detail: Some("Persistent supervised IPC worker (pt-BR)".to_owned()),
+            last_error: probe.error,
+        }
+    }
+
+    fn transcribe(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, VoiceError> {
+        let hyp = self
+            .recognizer
+            .recognize_free(&req.audio.samples_i16)
+            .map_err(|err| VoiceError::recoverable("vosk", err.to_string()))?;
+        let confidence = (hyp.confidence > 0.0 && hyp.confidence.is_finite())
+            .then_some(hyp.confidence.clamp(0.0, 1.0));
+        Ok(TranscriptionResult {
+            provider_id: "vosk".to_owned(),
+            text: hyp.text,
+            confidence,
+            language_detected: Some("pt-BR".to_owned()),
+            latency_ms: hyp.latency_ms,
         })
     }
 }

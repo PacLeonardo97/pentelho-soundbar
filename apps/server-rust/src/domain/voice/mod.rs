@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod bootstrap;
 pub mod engine;
+pub mod kws_native;
 pub mod models;
 pub mod ports;
 pub mod service;

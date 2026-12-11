@@ -1,8 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cpu, Pencil, Play, Radio, RefreshCw, ShieldAlert, Upload } from "lucide-react";
-import { useState } from "react";
+import {
+  Cpu,
+  Mic,
+  Pencil,
+  Play,
+  Radio,
+  RefreshCw,
+  ShieldAlert,
+  Square,
+  Upload,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
+import { type MicRecordingHandle, startBrowserMicRecording } from "../../lib/audio-recorder";
 import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import type {
@@ -199,18 +210,18 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-export function VoiceEngineTestLab() {
-  const [ttsText, setTtsText] = useState("Como posso ajudar?");
-  const [audioDataUrl, setAudioDataUrl] = useState<string | null>(null);
+function VoiceEngineAudioTester() {
   const [wavBase64, setWavBase64] = useState<string | null>(null);
   const [wavName, setWavName] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const recorderRef = useRef<MicRecordingHandle | null>(null);
 
-  const ttsPreview = useMutation({
-    mutationFn: () => voiceTriggerApi.synthesizeStandaloneTts({ text: ttsText }),
-    onSuccess: (res) => {
-      setAudioDataUrl(`data:${res.mimeType};base64,${res.audioBase64}`);
-    },
-  });
+  useEffect(() => {
+    return () => {
+      recorderRef.current?.cancel();
+    };
+  }, []);
 
   const sttTest = useMutation({
     mutationFn: () => {
@@ -228,12 +239,133 @@ export function VoiceEngineTestLab() {
     },
   });
 
+  const toggleMicRecording = async () => {
+    setMicError(null);
+    if (recording && recorderRef.current) {
+      const handle = recorderRef.current;
+      recorderRef.current = null;
+      setRecording(false);
+      try {
+        const result = await handle.stop();
+        setWavBase64(result.base64);
+        setWavName(`microfone (${result.durationMs} ms)`);
+      } catch (err) {
+        setMicError(err instanceof Error ? err.message : "Falha ao finalizar gravação.");
+      }
+
+      return;
+    }
+
+    try {
+      const handle = await startBrowserMicRecording();
+      recorderRef.current = handle;
+      setRecording(true);
+    } catch (err) {
+      setMicError(err instanceof Error ? err.message : "Permissão de microfone negada.");
+    }
+  };
+
+  return (
+    <div className="grid gap-2 border-t border-[#2c3749] pt-4">
+      <label className={labelText} htmlFor="engine-wav-upload">
+        Testar STT e Wake Word com microfone ou arquivo WAV (PCM 16-bit)
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <label
+          htmlFor="engine-wav-upload"
+          className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#3a4860] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#232d3f]"
+        >
+          <Upload size={14} />
+          {wavName ? wavName : "Selecionar arquivo .wav"}
+        </label>
+        <input
+          id="engine-wav-upload"
+          type="file"
+          accept=".wav,audio/wav"
+          className="sr-only"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            setWavName(file.name);
+            void readFileAsBase64(file).then(setWavBase64);
+          }}
+        />
+        <Button
+          type="button"
+          variant={recording ? "danger" : "subtle"}
+          onClick={() => void toggleMicRecording()}
+        >
+          {recording ? <Square size={14} /> : <Mic size={14} />}
+          {recording ? "Parar gravação" : "Gravar microfone"}
+        </Button>
+        <Button
+          type="button"
+          variant="subtle"
+          disabled={!wavBase64 || sttTest.isPending}
+          onClick={() => sttTest.mutate()}
+        >
+          {sttTest.isPending ? "Transcrevendo…" : "Testar STT"}
+        </Button>
+        <Button
+          type="button"
+          variant="subtle"
+          disabled={!wavBase64 || kwsTest.isPending}
+          onClick={() => kwsTest.mutate()}
+        >
+          {kwsTest.isPending ? "Testando KWS…" : "Testar KWS"}
+        </Button>
+      </div>
+      {micError && <Alert>{micError}</Alert>}
+      {sttTest.isError && <Alert>{sttTest.error.message}</Alert>}
+      {sttTest.data && (
+        <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
+          <strong className="block text-indigo-300">
+            STT ({sttTest.data.provider} · {sttTest.data.model})
+          </strong>
+          <p className="mt-1">{sttTest.data.text || "(vazio / silêncio)"}</p>
+          <span className="mt-1 block text-slate-400 tabular-nums">
+            Entrada: {sttTest.data.inputSampleRateHz} Hz · {sttTest.data.durationMs} ms ·{" "}
+            {sttTest.data.latencyMs} ms
+          </span>
+        </div>
+      )}
+      {kwsTest.isError && <Alert>{kwsTest.error.message}</Alert>}
+      {kwsTest.data && (
+        <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
+          <strong className="block text-indigo-300">
+            KWS ({kwsTest.data.providerId}) —{" "}
+            {kwsTest.data.detected ? "Wake word detectada" : "Não detectada"}
+          </strong>
+          <span className="mt-1 block text-slate-400 tabular-nums">
+            Score:{" "}
+            {kwsTest.data.score === null
+              ? "desconhecido (rejeitado)"
+              : `${Math.round(kwsTest.data.score * 100)}%`}{" "}
+            · {kwsTest.data.latencyMs} ms
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function VoiceEngineTestLab() {
+  const [ttsText, setTtsText] = useState("Como posso ajudar?");
+  const [audioDataUrl, setAudioDataUrl] = useState<string | null>(null);
+
+  const ttsPreview = useMutation({
+    mutationFn: () => voiceTriggerApi.synthesizeStandaloneTts({ text: ttsText }),
+    onSuccess: (res) => {
+      setAudioDataUrl(`data:${res.mimeType};base64,${res.audioBase64}`);
+    },
+  });
+
   return (
     <Panel aria-labelledby="voice-test-lab-title">
       <SectionHeading
         id="voice-test-lab-title"
         title="Laboratório do Voice Engine"
-        description="Teste síntese TTS no navegador e STT/KWS com arquivo WAV sem depender do TeamSpeak."
+        description="Teste síntese TTS no navegador e STT/KWS com microfone ou arquivo WAV sem depender do TeamSpeak."
       />
 
       <div className="grid gap-5">
@@ -275,77 +407,7 @@ export function VoiceEngineTestLab() {
           )}
         </div>
 
-        <div className="grid gap-2 border-t border-[#2c3749] pt-4">
-          <label className={labelText} htmlFor="engine-wav-upload">
-            Testar STT e Wake Word com arquivo WAV (PCM 16-bit)
-          </label>
-          <div className="flex flex-wrap items-center gap-2">
-            <label
-              htmlFor="engine-wav-upload"
-              className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#3a4860] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#232d3f]"
-            >
-              <Upload size={14} />
-              {wavName ? wavName : "Selecionar arquivo .wav"}
-            </label>
-            <input
-              id="engine-wav-upload"
-              type="file"
-              accept=".wav,audio/wav"
-              className="sr-only"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (!file) return;
-                setWavName(file.name);
-                void readFileAsBase64(file).then(setWavBase64);
-              }}
-            />
-            <Button
-              type="button"
-              variant="subtle"
-              disabled={!wavBase64 || sttTest.isPending}
-              onClick={() => sttTest.mutate()}
-            >
-              {sttTest.isPending ? "Transcrevendo…" : "Testar STT"}
-            </Button>
-            <Button
-              type="button"
-              variant="subtle"
-              disabled={!wavBase64 || kwsTest.isPending}
-              onClick={() => kwsTest.mutate()}
-            >
-              {kwsTest.isPending ? "Testando KWS…" : "Testar KWS"}
-            </Button>
-          </div>
-          {sttTest.isError && <Alert>{sttTest.error.message}</Alert>}
-          {sttTest.data && (
-            <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
-              <strong className="block text-indigo-300">
-                STT ({sttTest.data.provider} · {sttTest.data.model})
-              </strong>
-              <p className="mt-1">{sttTest.data.text || "(vazio / silêncio)"}</p>
-              <span className="mt-1 block text-slate-400 tabular-nums">
-                Entrada: {sttTest.data.inputSampleRateHz} Hz · {sttTest.data.durationMs} ms ·{" "}
-                {sttTest.data.latencyMs} ms
-              </span>
-            </div>
-          )}
-          {kwsTest.isError && <Alert>{kwsTest.error.message}</Alert>}
-          {kwsTest.data && (
-            <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
-              <strong className="block text-indigo-300">
-                KWS ({kwsTest.data.providerId}) —{" "}
-                {kwsTest.data.detected ? "Wake word detectada" : "Não detectada"}
-              </strong>
-              <span className="mt-1 block text-slate-400 tabular-nums">
-                Score:{" "}
-                {kwsTest.data.score === null
-                  ? "desconhecido (rejeitado)"
-                  : `${Math.round(kwsTest.data.score * 100)}%`}{" "}
-                · {kwsTest.data.latencyMs} ms
-              </span>
-            </div>
-          )}
-        </div>
+        <VoiceEngineAudioTester />
       </div>
     </Panel>
   );

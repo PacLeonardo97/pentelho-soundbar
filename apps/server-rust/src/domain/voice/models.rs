@@ -102,11 +102,12 @@ pub fn import_kws_model_bytes(
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     let provider = match ext.as_deref() {
+        Some("wav") => "native_kws",
         Some("rpw") => "rustpotter",
         Some("onnx") => "kws_onnx",
         _ => {
             return Err(AppError::bad_request(
-                "Formato de modelo KWS não suportado (use .rpw ou .onnx)",
+                "Formato de modelo KWS não suportado (use .wav, .rpw ou .onnx)",
             ));
         }
     };

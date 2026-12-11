@@ -8,8 +8,20 @@ use soundbot_server::domain::chat_handler::spawn_teamspeak_event_dispatcher;
 use soundbot_server::infrastructure::db::Database;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Isolated persistent Whisper worker mode: runs synchronously over stdin/stdout NDJSON
+    // with zero Tokio/Axum/SQLite/TeamSpeak overhead so native FFI crashes never affect the server.
+    if std::env::args().any(|arg| arg == "--whisper-worker") {
+        return soundbot_server::domain::voice::whisper::run_whisper_worker_stdio();
+    }
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run_server())
+}
+
+async fn run_server() -> anyhow::Result<()> {
     soundbot_server::infrastructure::tls::initialize_crypto_provider();
     let base_dir = std::env::current_dir()?;
     let env = Environment::from_process(&base_dir)?;

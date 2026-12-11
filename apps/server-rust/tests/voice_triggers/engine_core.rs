@@ -762,3 +762,313 @@ fn stage4_kws_model_import_validates_extension_blocks_traversal_and_writes_atomi
     assert!(dir.path().join("models/kws/pentelho.rpw").is_file());
     assert!(!dir.path().join("models/kws/pentelho.rpw.part").exists());
 }
+
+#[test]
+fn stage11_isolated_whisper_worker_survives_sigkill_and_recovers() {
+    use soundbot_server::domain::voice::engine::WorkerLifecycleState;
+    use soundbot_server::domain::voice::whisper::{WhisperRecognizer, WhisperTranscribeOptions};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_soundbot-server"));
+    let rec = WhisperRecognizer::with_worker_binary(dir.path().to_path_buf(), server_bin);
+    assert!(rec.is_isolated());
+
+    // 1. Spawn isolated `soundbot-server --whisper-worker` and verify ping succeeds.
+    rec.ping_worker().expect("initial worker ping");
+    let pid1 = rec.worker_pid().expect("worker pid must exist");
+    // Second ping reuses the SAME persistent worker PID (resident across calls).
+    rec.ping_worker().expect("second worker ping");
+    assert_eq!(rec.worker_pid(), Some(pid1));
+
+    // 2. Simulate fatal native crash / OOM (`SIGKILL`) on the child worker process.
+    let kill_status = std::process::Command::new("kill")
+        .args(["-9", &pid1.to_string()])
+        .status()
+        .expect("kill -9 worker");
+    assert!(kill_status.success());
+    std::thread::sleep(Duration::from_millis(40));
+
+    // 3. Next request detects dead worker without crashing the main process, records SIGKILL (137).
+    let err = rec
+        .ping_worker()
+        .expect_err("ping after SIGKILL must return recoverable error");
+    assert!(
+        err.to_string().contains("Worker IPC"),
+        "unexpected error: {err}"
+    );
+    let health = rec.worker_health();
+    assert_eq!(health.state, WorkerLifecycleState::Restarting);
+    assert_eq!(health.consecutive_crashes, 1);
+    assert_eq!(
+        health.last_signal_name.as_deref(),
+        Some("SIGKILL (killed / possible OOM)")
+    );
+
+    // 4. Subsequent request automatically spawns a brand-new healthy worker PID!
+    rec.ping_worker().expect("worker must auto-recover");
+    let pid2 = rec.worker_pid().expect("new worker pid");
+    assert_ne!(pid1, pid2);
+
+    // 5. Silence guard still returns cleanly without crashing the worker.
+    let silent = vec![0i16; 16_000];
+    let hyp = rec
+        .transcribe_pcm(&silent, &WhisperTranscribeOptions::default())
+        .expect("silence ok");
+    assert_eq!(hyp.text, "");
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn stage3_and_4_energy_vad_and_native_acoustic_kws_pentelho_validation() {
+    use soundbot_server::domain::voice::engine::{
+        ActivationPolicy, AudioFrame, AudioSource, ProviderLifecycleState, VadProvider,
+        WakeWordDetector,
+    };
+    use soundbot_server::domain::voice::kws_native::NativeAcousticKwsDetector;
+    use soundbot_server::domain::voice::vad::EnergyVadSegmenter;
+
+    // 1. EnergyVadSegmenter ignores pure silence and segments voiced audio cleanly.
+    let mut evad = EnergyVadSegmenter::default();
+    assert_eq!(evad.id(), "energy_vad");
+    assert_eq!(evad.health().state, ProviderLifecycleState::Operational);
+    let src = AudioSource::TestFixture {
+        label: "energy-vad".to_owned(),
+    };
+    let t0 = Instant::now();
+    assert_eq!(
+        evad.push_frame(&AudioFrame::canonical_16k(
+            src.clone(),
+            t0,
+            vec![0i16; 16_000]
+        ))
+        .len(),
+        0
+    );
+    let mut voiced: Vec<i16> = (0..8_000)
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            ((2.0 * std::f64::consts::PI * 350.0 * t).sin() * 9_000.0) as i16
+        })
+        .collect();
+    voiced.resize(voiced.len() + 12_000, 0);
+    let segs = evad.push_frame(&AudioFrame::canonical_16k(src, t0, voiced));
+    assert_eq!(segs.len(), 1);
+
+    // 2. NativeAcousticKwsDetector: honest Unavailable before enrollment.
+    let kws = NativeAcousticKwsDetector::with_templates(Vec::new());
+    assert_eq!(kws.id(), "native_kws");
+    assert_eq!(kws.health().state, ProviderLifecycleState::Unavailable);
+
+    // Synthesize a 3-syllable formant-like acoustic signature for "pen-te-lho" (~600 ms).
+    let synth_syllables = |freqs: [f64; 3], scale: f64, dur_samples: usize| -> Vec<i16> {
+        let mut out = vec![0i16; 1_600]; // 100ms leading silence
+        let per = dur_samples / 3;
+        for (idx, &f0) in freqs.iter().enumerate() {
+            for i in 0..per {
+                let t = (idx * per + i) as f64 / 16_000.0;
+                let s = (2.0 * std::f64::consts::PI * f0 * t).sin() * 0.6
+                    + (2.0 * std::f64::consts::PI * (f0 * 2.1) * t).sin() * 0.3
+                    + (2.0 * std::f64::consts::PI * (f0 * 3.4) * t).sin() * 0.1;
+                out.push((s * 12_000.0 * scale) as i16);
+            }
+        }
+        out.resize(out.len() + 1_600, 0);
+        out
+    };
+
+    let pentelho_ref = synth_syllables([420.0, 680.0, 310.0], 1.0, 9_600);
+    assert!(kws.enroll_pcm("pentelho_1", "Pentelho", &pentelho_ref));
+    assert_eq!(kws.health().state, ProviderLifecycleState::Operational);
+
+    // Positive: same phonetic contour at different volume & slight tempo variation.
+    let pentelho_live = synth_syllables([425.0, 675.0, 315.0], 0.65, 10_200);
+    let pos = kws
+        .detect(&pentelho_live, "Pentelho", 0.72, ActivationPolicy::Isolated)
+        .expect("positive detect");
+    assert!(
+        pos.detected && pos.score.unwrap_or(0.0) >= 0.72,
+        "expected positive Pentelho match, got {pos:?}"
+    );
+
+    // Negative 1: pure silence -> rejected.
+    let neg_silence = kws
+        .detect(
+            &vec![0i16; 12_000],
+            "Pentelho",
+            0.72,
+            ActivationPolicy::Isolated,
+        )
+        .expect("silence detect");
+    assert!(!neg_silence.detected);
+
+    // Negative 2: completely different spectral contour -> rejected.
+    let neg_other = synth_syllables([1_900.0, 220.0, 2_400.0], 0.9, 9_600);
+    let neg_res = kws
+        .detect(&neg_other, "Pentelho", 0.72, ActivationPolicy::Isolated)
+        .expect("negative detect");
+    assert!(
+        !neg_res.detected,
+        "expected negative utterance rejected, got {neg_res:?}"
+    );
+}
+
+#[tokio::test]
+async fn stage8_commercial_tts_real_http_transport_writes_wav_and_redacts_errors() {
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use soundbot_server::domain::voice::engine::{SynthesisRequest, TtsProvider};
+    use soundbot_server::domain::voice::tts_commercial::{
+        CommercialTtsAdapter, CommercialTtsConfig, CommercialTtsKind,
+    };
+
+    let mut wav_bytes = Vec::from(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00");
+    wav_bytes.extend_from_slice(&[0u8; 64]);
+    let wav_for_handler = wav_bytes.clone();
+
+    let app = axum::Router::new().route(
+        "/tts/{voice}",
+        post(move |headers: HeaderMap| {
+            let payload = wav_for_handler.clone();
+            async move {
+                let key = headers
+                    .get("xi-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if key == "sk-test-valid" {
+                    (axum::http::StatusCode::OK, payload)
+                } else {
+                    (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        b"unauthorized".to_vec(),
+                    )
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local mock tts server");
+    let addr = listener.local_addr().expect("local addr");
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let out_dir = tempfile::tempdir().expect("tempdir");
+    let adapter = CommercialTtsAdapter::new(
+        CommercialTtsKind::ElevenLabs,
+        CommercialTtsConfig {
+            enabled: true,
+            endpoint_url: format!("http://{addr}/tts"),
+            api_key: Some("sk-test-valid".to_owned()),
+            region: None,
+            voice_id: Some("voice-br".to_owned()),
+            timeout_ms: 5_000,
+        },
+    )
+    .with_output_dir(out_dir.path().to_path_buf())
+    .with_local_test_transport();
+
+    let req = SynthesisRequest {
+        text: "Tocando música no YouTube.".to_owned(),
+        provider_id: "elevenlabs".to_owned(),
+        model_id: "eleven_multilingual_v2".to_owned(),
+        voice: "voice-br".to_owned(),
+        language: "pt-BR".to_owned(),
+        speaker_id: None,
+        speed: 1.0,
+        volume: 80,
+    };
+
+    let req_ok = req.clone();
+    let adapter_ok = adapter.clone();
+    let synth = tokio::task::spawn_blocking(move || adapter_ok.synthesize(&req_ok))
+        .await
+        .expect("join")
+        .expect("real HTTP synthesis must succeed");
+    assert!(synth.wav_path.is_file());
+    assert_eq!(std::fs::read(&synth.wav_path).expect("read wav"), wav_bytes);
+
+    // Invalid key returns recoverable error and NEVER leaks the secret key.
+    let bad_adapter = CommercialTtsAdapter::new(
+        CommercialTtsKind::ElevenLabs,
+        CommercialTtsConfig {
+            enabled: true,
+            endpoint_url: format!("http://{addr}/tts"),
+            api_key: Some("sk-secret-do-not-leak".to_owned()),
+            region: None,
+            voice_id: Some("voice-br".to_owned()),
+            timeout_ms: 5_000,
+        },
+    )
+    .with_output_dir(out_dir.path().to_path_buf())
+    .with_local_test_transport();
+    let err = tokio::task::spawn_blocking(move || bad_adapter.synthesize(&req))
+        .await
+        .expect("join")
+        .expect_err("unauthorized must fail");
+    assert!(!err.message.contains("sk-secret-do-not-leak"));
+
+    server_handle.abort();
+}
+
+#[test]
+fn stage10_native_voice_runtime_operates_with_zero_python_dependency() {
+    use soundbot_server::domain::voice::bootstrap::resolve_piper_bin;
+    use soundbot_server::domain::voice::engine::{
+        ActivationPolicy, AudioFrame, AudioSource, ProviderLifecycleState, VadProvider,
+        VoiceSessionOrchestrator, WakeWordDetector,
+    };
+    use soundbot_server::domain::voice::kws_native::NativeAcousticKwsDetector;
+    use soundbot_server::domain::voice::vad::EarshotVadSegmenter;
+
+    // 1. Native Piper binary resolution accepts explicit native path without requiring `.venv`.
+    let empty_venv = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        resolve_piper_bin(Some("/opt/piper/piper"), empty_venv.path()),
+        "/opt/piper/piper"
+    );
+
+    // 2. Earshot VAD + Native Acoustic KWS + VoiceSessionOrchestrator run 100% in pure Rust.
+    let mut vad = EarshotVadSegmenter::default();
+    assert_eq!(vad.health().state, ProviderLifecycleState::Operational);
+
+    let kws = NativeAcousticKwsDetector::with_templates(Vec::new());
+    #[allow(clippy::cast_possible_truncation)]
+    let ref_pcm: Vec<i16> = (0..9_600)
+        .map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 12_000.0) as i16
+        })
+        .collect();
+    assert!(kws.enroll_pcm("pentelho_native", "Pentelho", &ref_pcm));
+    assert_eq!(kws.health().state, ProviderLifecycleState::Operational);
+
+    let src = AudioSource::TestFixture {
+        label: "zero-python".to_owned(),
+    };
+    let t0 = Instant::now();
+    let mut voiced_plus_silence = ref_pcm.clone();
+    voiced_plus_silence.resize(voiced_plus_silence.len() + 12_000, 0);
+    let _ = vad.push_frame(&AudioFrame::canonical_16k(
+        src.clone(),
+        t0,
+        voiced_plus_silence,
+    ));
+
+    let det = kws
+        .detect(&ref_pcm, "Pentelho", 0.75, ActivationPolicy::Isolated)
+        .expect("native kws without python");
+    assert!(det.detected);
+
+    let mut orch = VoiceSessionOrchestrator::default();
+    orch.on_wake_detected(
+        src,
+        uuid::Uuid::new_v4(),
+        "whisper".to_owned(),
+        ActivationPolicy::Isolated,
+        true,
+        t0,
+    )
+    .expect("session starts cleanly without python");
+}
