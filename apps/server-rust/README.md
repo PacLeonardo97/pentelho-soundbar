@@ -1,6 +1,6 @@
 # SoundBot Rust Backend (`apps/server-rust`)
 
-Reescrita do backend do SoundBot em **Rust** (`edition = "2024"`, Rust `1.100.1` com Mise opcional), mantendo compatibilidade com os contratos HTTP/WebSocket do frontend, banco SQLite existente (`soundbot.sqlite`, migrations `001`–`009`), e suporte a macOS ARM64, Linux ARM64 (Raspberry Pi 5) e Linux AMD64.
+Backend do SoundBot em **Rust** (`edition = "2024"`, Rust `1.100.1` com Mise opcional), mantendo compatibilidade com os contratos HTTP/WebSocket do frontend, banco SQLite existente (`soundbot.sqlite`, migrations atuais em `migrations/`), e suporte a macOS ARM64, Linux ARM64 (Raspberry Pi 5) e Linux AMD64.
 
 Consulte a [política de toolchains](../../docs/TOOLCHAINS.md) para os fluxos com e sem Mise.
 
@@ -54,7 +54,6 @@ make dev-backend # na raiz; valida cargo-watch e preserva hot reload
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [SECURITY.md](docs/SECURITY.md)
-- [MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md)
 - [FEATURE_PARITY.md](docs/FEATURE_PARITY.md)
 - [TEST_PARITY.md](docs/TEST_PARITY.md)
 - [MIGRATION_STATUS.md](docs/MIGRATION_STATUS.md)
@@ -72,7 +71,7 @@ cargo run -- --refresh-capabilities
 
 O comando substitui o snapshot em uma transação e continua a inicialização. Uma falha fatal de detecção ou persistência preserva o snapshot anterior. Não há TTL, polling de hardware ou novas variáveis de ambiente. Dependências ausentes e sondagens individuais com falha são resultados válidos da detecção, registrados como indisponíveis/desconhecidos.
 
-A migration local `migrations/010_hardware_capabilities.sql` adiciona a tabela genérica e índices. A entrada reservada `registry.snapshot` registra a conclusão e a contagem, gravadas na mesma transação das capacidades. Ausência do marcador, contagem inconsistente ou versão incompatível exige nova detecção. As migrations TypeScript 001–009 permanecem intactas.
+O schema atual inclui a tabela genérica de capacidades e seus índices. A entrada reservada `registry.snapshot` registra a conclusão e a contagem, gravadas na mesma transação das capacidades. Ausência do marcador, contagem inconsistente ou versão incompatível exige nova detecção.
 
 Capacidades incluem plataforma, arquitetura, SIMD nativo, paralelismo disponível, CPU/RAM via procfs ou sysctl, limites de cgroups v1/v2 e ancestrais em montagens convencionais, GPUs DRM ou inventário macOS, permissões de dispositivos DRM, diretórios graváveis, temporários, arquivos esparsos Unix, tamanho de página, sockets TCP IPv4/IPv6 e UDP IPv4, versões/caminhos/configuração de FFmpeg, FFprobe e yt-dlp, inventários FFmpeg e validação sintética de encoders/decoders. Memória livre e espaço livre não são persistidos.
 
