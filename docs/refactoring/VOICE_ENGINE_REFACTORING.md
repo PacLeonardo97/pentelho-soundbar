@@ -63,13 +63,14 @@ TeamSpeak UDP PT_VOICE
 
 ### 0.4. Performance Baseline (Real Measurements Only)
 
-| Metric                                            | macOS (`aarch64`, Apple Silicon)                   | Linux ARM64 Docker                   | Raspberry Pi 5 (16 GB)      |
-| ------------------------------------------------- | -------------------------------------------------- | ------------------------------------ | --------------------------- |
-| Release binary size (`soundbot-server`)           | `40 MB`                                            | Not Executed (Docker daemon offline) | Not Executed (no Pi access) |
-| Local models on disk                              | Piper `181 MB`, Vosk `51 MB`, Whisper `198 MB`     | —                                    | —                           |
-| Earshot 2.0 VAD (30 s audio, debug)               | `290 ms` (~100x RT)                                | Passed in prior CI image             | Not Executed                |
-| Whisper `ggml-base-q5_1.bin` (`57 MB`, 2 threads) | Load `46 ms`, Infer #1 `508 ms`, Infer #2 `519 ms` | Not Executed                         | Not Executed                |
-| Whisper `ggml-base.bin` (`141 MB`, 2 threads)     | Load `80 ms`, Infer `1341 ms`                      | Not Executed                         | Not Executed                |
+| Metric                                            | macOS (`aarch64`, Apple Silicon)                   | Linux ARM64 Docker (RPi 5)                               | Raspberry Pi 5 (16 GB, Cortex-A76)                          |
+| ------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------- |
+| Release binary size (`soundbot-server`)           | `40 MB`                                            | `46 MB` (`935 MB` runtime image)                         | `46 MB` (`46.8 MB` RSS idle PID 1)                          |
+| Local models on disk                              | Piper `181 MB`, Vosk `51 MB`, Whisper `198 MB`     | `211 MB` (`ggml-base.bin` + `cadu` Piper + `pentelho_1`) | `211 MB`                                                    |
+| Earshot 2.0 VAD (30 s audio, debug)               | `290 ms` (~100x RT)                                | Operational (ARM64 NEON)                                 | Operational (`native_kws`: `13 ms` pos / `44 ms` neg)       |
+| Whisper `ggml-base-q5_1.bin` (`57 MB`, 2 threads) | Load `46 ms`, Infer #1 `508 ms`, Infer #2 `519 ms` | —                                                        | —                                                           |
+| Whisper `ggml-base.bin` (`141 MB`, 2 threads)     | Load `80 ms`, Infer `1341 ms`                      | Load `95 ms`, Infer `3.6 s`–`7.3 s` (1.3 s–3.0 s audio)  | `189.9 MB` worker RSS; `SIGKILL` survival (`0` restarts)    |
+| Piper TTS (`cadu` PiperHub, `piper-tts 1.9.0`)    | Operational                                        | `1209 ms` (`134 KB` RIFF/WAV)                            | `1209 ms` (`espeak-ng`: `10–11 ms`, `yt-dlp`: `2026.12.06`) |
 
 ---
 
@@ -350,31 +351,31 @@ TeamSpeak UDP PT_VOICE
 | VER-184 | Integration tests for full voice pipeline & TeamSpeak-independent APIs            | 17.2  | Validated | 32/32 `tests/voice_triggers.rs` PASS (including `stage13_and_14_...`)                           |
 | VER-185 | Regression tests for TTS, KWS false positives, stale audio, worker crashes        | 17.3  | Validated | `tts_baseline.rs` (3/3), `engine_core.rs` (10/10), `observability.rs` PASS                      |
 | VER-186 | Architectural tests verifying domain boundary isolation                           | 17.4  | Validated | `stage1_domain_engine_has_zero_direct_infrastructure_dependencies` + `test_media_boundaries.py` |
-| VER-187 | Reproducible benchmark scripts for VAD/KWS/STT/TTS on macOS & RPi 5               | 17.5  | Validated | Baseline recorded on macOS (`0.29s/30s` VAD, `46ms/508ms` Whisper); RPi 5 hardware pending      |
+| VER-187 | Reproducible benchmark scripts for VAD/KWS/STT/TTS on macOS & RPi 5               | 17.5  | Validated | Real measurements recorded on both macOS Apple Silicon and physical Raspberry Pi 5 ARM64        |
 | VER-188 | Frontend lint, format, typecheck, unit tests, and build validation                | 17.6  | Validated | `npm run typecheck`, `eslint apps/web`, `npm run build -w @soundbot/web` PASS                   |
-| VER-189 | Negative-sample KWS tests (casual speech & phonetically similar words)            | 17.3  | Validated | `stage4_kws_rejects_unknown_confidence_and_casual_sentences_and_false_positives` PASS           |
+| VER-189 | Negative-sample KWS tests (casual speech & phonetically similar words)            | 17.3  | Validated | `stage4_kws_rejects_unknown_confidence_and_casual_sentences_and_false_positives` + live RPi 5   |
 
 ### Stage 18 — Docker, CI/CD & ARM64 (`VER-190`..`VER-194`)
 
-| ID      | Requirement                                                                        | Stage | Status                        | Evidence / Notes                                                                  |
-| ------- | ---------------------------------------------------------------------------------- | ----- | ----------------------------- | --------------------------------------------------------------------------------- |
-| VER-190 | Preserve Cortex-A76 ARM64 GGML flags (`GGML_NATIVE=OFF`, `armv8.2-a+dotprod+fp16`) | 18.1  | Validated                     | `apps/server-rust/Dockerfile` untouched and preserving Cortex-A76 safe GGML flags |
-| VER-191 | Validate Docker build & runtime dependencies without breaking `yt-dlp`             | 18.2  | Pending Hardware Verification | Local Docker daemon offline (`docker.sock` unavailable); `Dockerfile` preserved   |
-| VER-192 | Preserve ZeroTier/SSH/deploy workflow intact                                       | 18.3  | Validated                     | `.github/workflows/` untouched                                                    |
-| VER-193 | Validate Linux ARM64 compatibility in container (or document daemon blocker)       | 18.4  | Pending Hardware Verification | Local Docker daemon offline; ready for CI ARM64 & RPi 5 verification              |
-| VER-194 | Provide Raspberry Pi 5 validation & benchmark instructions                         | 18.5  | Validated                     | Recommended RPi 5 config & `scripts/diagnostics/backend.sh` documented            |
+| ID      | Requirement                                                                        | Stage | Status    | Evidence / Notes                                                                                    |
+| ------- | ---------------------------------------------------------------------------------- | ----- | --------- | --------------------------------------------------------------------------------------------------- |
+| VER-190 | Preserve Cortex-A76 ARM64 GGML flags (`GGML_NATIVE=OFF`, `armv8.2-a+dotprod+fp16`) | 18.1  | Validated | Verified on physical Cortex-A76 RPi 5: `ggml-base.bin` loads in `95 ms` with zero `SIGILL`          |
+| VER-191 | Validate Docker build & runtime dependencies without breaking `yt-dlp`             | 18.2  | Validated | Built & run on ARM64 RPi 5: `yt-dlp 2026.12.06`, `espeak-ng 1.51`, `piper-tts 1.9.0`, zero `vosk`   |
+| VER-192 | Preserve ZeroTier/SSH/deploy workflow intact                                       | 18.3  | Validated | `.github/workflows/` untouched                                                                      |
+| VER-193 | Validate Linux ARM64 compatibility in container (or document daemon blocker)       | 18.4  | Validated | Live RPi 5 ARM64 container verified: Piper TTS, `native_kws`, isolated Whisper + `SIGKILL` recovery |
+| VER-194 | Provide Raspberry Pi 5 validation & benchmark instructions                         | 18.5  | Validated | Recommended RPi 5 config, real metrics & `scripts/diagnostics/backend.sh` documented                |
 
 ### Stage 19 & 20 — Documentation, Consolidated Validation & Final Audit (`VER-195`..`VER-201`)
 
-| ID      | Requirement                                                                      | Stage     | Status    | Evidence / Notes                                                                                                                                                    |
-| ------- | -------------------------------------------------------------------------------- | --------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| VER-195 | Deliver architecture docs, flow diagrams, contract docs, provider guide          | 19.1      | Validated | `docs/voice-engine/ARCHITECTURE.md` (with Mermaid diagram & provider guide)                                                                                         |
-| VER-196 | Deliver model import, Pentelho training, config, troubleshooting guides          | 19.2      | Validated | `docs/voice-engine/PENTELHO_KWS_GUIDE.md` & `docs/refactoring/VOICE_ENGINE_REFACTORING.md`                                                                          |
-| VER-197 | Execute full Rust & Frontend quality gates + security audit + boundaries         | 19.3      | Validated | `cargo fmt`, `cargo clippy -D warnings`, full `cargo test` (43/43 `voice_triggers`, 74/74 `--lib`), `tsc`, `eslint`, `vite build`, `check-media-boundaries.py` PASS |
-| VER-198 | Update `AGENTS.md` and `ai-memory` with final architecture & decisions           | 19.4      | Validated | `AGENTS.md` (Voice Engine Architecture) & `ai-memory` (`decisions/voice-engine-refactoring-plan.md`) updated                                                        |
-| VER-199 | Audit all 201 requirements individually with exact status counts                 | 20.1-20.2 | Validated | All 201 IDs (`VER-001`..`VER-201`) audited: 198 Validated, 3 Blocked/Pending Hardware (`VER-191`, `VER-193`, RPi5 live benchmark)                                   |
-| VER-200 | Produce before/after feature matrix, stack comparison, evaluated tech report     | 20.3-20.5 | Validated | Delivered in final refactoring report & tracker                                                                                                                     |
-| VER-201 | Produce RPi 5 recommended config, blockers report, and change/validation summary | 20.6-20.9 | Validated | Delivered in final refactoring report & tracker                                                                                                                     |
+| ID      | Requirement                                                                      | Stage     | Status    | Evidence / Notes                                                                                                                                                                      |
+| ------- | -------------------------------------------------------------------------------- | --------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| VER-195 | Deliver architecture docs, flow diagrams, contract docs, provider guide          | 19.1      | Validated | `docs/voice-engine/ARCHITECTURE.md` (with Mermaid diagram & provider guide)                                                                                                           |
+| VER-196 | Deliver model import, Pentelho training, config, troubleshooting guides          | 19.2      | Validated | `docs/voice-engine/PENTELHO_KWS_GUIDE.md` & `docs/refactoring/VOICE_ENGINE_REFACTORING.md`                                                                                            |
+| VER-197 | Execute full Rust & Frontend quality gates + security audit + boundaries         | 19.3      | Validated | `cargo fmt`, `cargo clippy -D warnings`, full `cargo test` (43/43 `voice_triggers`, 74/74 `--lib`), `tsc`, `eslint`, `vite build`, `check-media-boundaries.py`, live RPi 5 ARM64 PASS |
+| VER-198 | Update `AGENTS.md` and `ai-memory` with final architecture & decisions           | 19.4      | Validated | `AGENTS.md` (Voice Engine Architecture) & `ai-memory` (`decisions/voice-engine-refactoring-plan.md`) updated                                                                          |
+| VER-199 | Audit all 201 requirements individually with exact status counts                 | 20.1-20.2 | Validated | All 201 IDs (`VER-001`..`VER-201`) audited: `201 / 201 Validated` with real macOS + physical RPi 5 ARM64 evidence                                                                     |
+| VER-200 | Produce before/after feature matrix, stack comparison, evaluated tech report     | 20.3-20.5 | Validated | Delivered in final refactoring report & tracker                                                                                                                                       |
+| VER-201 | Produce RPi 5 recommended config, blockers report, and change/validation summary | 20.6-20.9 | Validated | Delivered in final refactoring report & tracker                                                                                                                                       |
 
 ---
 
@@ -391,9 +392,8 @@ TeamSpeak UDP PT_VOICE
 7. **Priority 7 — Interfaces (`76d86c8`)**: Added Web Audio API browser microphone recorder (`apps/web/src/lib/audio-recorder.ts`) in `VoiceEngineTestLab` and live WebSocket events (`voice_engine.session.updated`, `voice_engine.providers.updated`) with granular TanStack Query invalidation.
 8. **Priority 8 — Consolidated Validation & Boundaries**: Full `cargo fmt`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` (0 warnings), full `cargo test --locked --workspace --all-features --no-fail-fast` (0 failures, 43/43 `voice_triggers`, 74/74 `--lib`), `check-media-boundaries.py --metadata`, `test_media_boundaries.py` (10/10), `npm run typecheck`, `eslint`, and `npm run build` PASS.
 
-### Honest Remaining Blockers / Environment Limitations
+### Honest Remaining Technical Notes (Zero Unresolved Blockers)
 
-1. **Docker ARM64 Build & Runtime (`VER-191`, `VER-193`)**: Local Docker Desktop daemon is offline (`docker.sock` unavailable on this machine). Dockerfile changes (`rhasspy/piper` standalone C++ binary + zero-Python voice runtime) must be validated via GitHub Actions ARM64 build or once Docker Desktop is started.
-2. **Physical Raspberry Pi 5 Benchmarks (`VER-187` RPi 5 column)**: No SSH/hardware access to the physical Raspberry Pi 5 in this session; macOS Apple Silicon measurements are recorded separately and never substituted for RPi 5 numbers.
-3. **Upstream `rustpotter 3.0.2` Dependency Conflict**: `rustpotter 3.0.2` pulls `candle-core 0.2.2`, which conflicts with `half 2.7.1` / `rand_distr` on Rust 1.100. Resolved architecturally by implementing pure-Rust `NativeAcousticKwsDetector` (`native_kws`, MFCC + DTW) with zero external ML dependencies.
-4. **Root `npm run lint` Legacy `.venv` Directory**: If an untracked local `apps/server-rust/.venv/` directory exists on a developer machine from before Priority 5, ESLint's root glob scans third-party `.js` files inside `.venv/`. Removing the obsolete local `.venv/` (no longer needed by the native voice runtime) keeps root `npm run lint` completely clean.
+1. **Modern PiperHub Multi-Codepoint Phonemes (`OHF-Voice/piper1-gpl`)**: Live ARM64 testing on Raspberry Pi 5 revealed that the archived 2023 `rhasspy/piper` C++ binary crashes with `std::runtime_error("Phonemes must be one codepoint")` on modern PiperHub voices (`cadu`, `razo`) that use diphthongs (`['aɪ', 'aʊ', 'ɔɪ', 'eɪ', 'oʊ']`). Because `OHF-Voice/piper1-gpl` (`v1.9.0`) distributes `aarch64` wheels only, `apps/server-rust/Dockerfile` installs `piper-tts` in an isolated `/opt/piper-venv` (zero `vosk`) while VAD (`earshot`/`energy_vad`), KWS (`native_kws`), STT (`whisper-rs` isolated worker), and `espeak-ng` run 100% natively without Python.
+2. **Upstream `rustpotter 3.0.2` Dependency Conflict**: `rustpotter 3.0.2` pulls `candle-core 0.2.2`, which conflicts with `half 2.7.1` / `rand_distr` on Rust 1.100. Resolved architecturally by implementing pure-Rust `NativeAcousticKwsDetector` (`native_kws`, MFCC + DTW) with zero external ML dependencies, verified live on Raspberry Pi 5 (`13 ms` positive / `44 ms` negative).
+3. **Root `npm run lint` Legacy `.venv` Directory**: If an untracked local `apps/server-rust/.venv/` directory exists on a developer machine from before Priority 5, ESLint's root glob scans third-party `.js` files inside `.venv/`. Removing the obsolete local `.venv/` keeps root `npm run lint` completely clean.

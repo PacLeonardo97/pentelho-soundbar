@@ -74,20 +74,17 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
         libgomp1 \
         libstdc++6 \
         python3 \
+        python3-venv \
         unzip \
     && curl -fsSL \
         https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
         -o /usr/local/bin/yt-dlp \
     && chmod a+rx /usr/local/bin/yt-dlp \
-    && PIPER_ARCH="$(if [ "$TARGETARCH" = "arm64" ]; then echo "aarch64"; else echo "x86_64"; fi)" \
-    && curl -fsSL \
-        "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_${PIPER_ARCH}.tar.gz" \
-        -o /tmp/piper.tar.gz \
-    && mkdir -p /opt \
-    && tar -xzf /tmp/piper.tar.gz -C /opt \
-    && rm -f /tmp/piper.tar.gz \
-    && /opt/piper/piper --help > /dev/null \
-    && chmod -R a+rX /opt/piper
+    && python3 -m venv /opt/piper-venv \
+    && /opt/piper-venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+        piper-tts \
+    && /opt/piper-venv/bin/piper --help > /dev/null \
+    && chmod -R a+rX /opt/piper-venv
 
 RUN groupadd --system soundbot \
     && useradd --system \
@@ -111,7 +108,7 @@ ENV NODE_ENV=production \
     SERVER_PORT=3030 \
     DATA_PATH=/app/data \
     DATA_DIR=/app/data \
-    PIPER_BIN=/opt/piper/piper \
+    PIPER_BIN=/opt/piper-venv/bin/piper \
     ESPEAK_BIN=/usr/bin/espeak-ng
 
 EXPOSE 3030
