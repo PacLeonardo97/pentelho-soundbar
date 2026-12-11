@@ -7,14 +7,14 @@ import { voiceTriggerSchema } from "../src/features/voice-triggers/schema.ts";
 import { mayMockRequest } from "../src/lib/api-policy.ts";
 import { createVoiceTriggerMock } from "../src/mocks/voiceTriggerMock.ts";
 
-test("mock fallback allows Voice Trigger development writes without opening unrelated mutations", () => {
+test("development mocks support Voice Trigger and other resource writes", () => {
   assert.equal(mayMockRequest("/voice-triggers", "POST"), true);
   assert.equal(mayMockRequest("/voice-triggers/voice-1", "PATCH"), true);
   assert.equal(mayMockRequest("/voice-triggers/voice-1", "DELETE"), true);
   assert.equal(mayMockRequest("/voice-triggers/simulate", "POST"), true);
-  assert.equal(mayMockRequest("/settings", "PATCH"), false);
-  assert.equal(mayMockRequest("/music/queue", "POST"), false);
-  assert.equal(mayMockRequest("/videos/queue", "POST"), false);
+  assert.equal(mayMockRequest("/settings", "PATCH"), true);
+  assert.equal(mayMockRequest("/music/queue", "POST"), true);
+  assert.equal(mayMockRequest("/videos/queue", "POST"), true);
 });
 
 test("voice mock creates, duplicates, disables, updates and deletes triggers", () => {

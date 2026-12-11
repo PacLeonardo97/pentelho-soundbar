@@ -7,7 +7,7 @@ import type {
   VideoStatus,
 } from "../types/video";
 import { videoRequest } from "../types/video";
-import { api } from "./api";
+import { api, DEBUG } from "./api";
 
 const pageQuery = (page: number, limit = 20) => `page=${page}&limit=${limit}`;
 
@@ -78,6 +78,12 @@ export async function uploadVideo({ file, title, description, signal, onProgress
   data.append("description", description);
 
   signal.throwIfAborted();
+  if (DEBUG) {
+    const result = await api<VideoItem>("/videos/upload", "POST", data, { signal });
+    onProgress(100);
+
+    return result;
+  }
 
   return await new Promise<VideoItem>((resolve, reject) => {
     const xhr = new XMLHttpRequest();

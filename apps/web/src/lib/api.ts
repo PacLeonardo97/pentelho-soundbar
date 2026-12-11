@@ -1,7 +1,6 @@
-import { mayMockRequest, mayUseMock } from "./api-policy";
+import { isDebugMode } from "./api-policy";
 
-export const DEBUG =
-  import.meta.env?.DEV === true && String(import.meta.env?.DEBUG).toLowerCase() === "true";
+export const DEBUG = isDebugMode(import.meta.env?.DEBUG, import.meta.env?.DEV === true);
 
 /** Erro vindo do backend (resposta 4xx). Não cai no mock. */
 class BackendError extends Error {}
@@ -16,29 +15,8 @@ export async function api<T>(
   body?: unknown,
   options?: { signal?: AbortSignal },
 ): Promise<T> {
-  const hasJsonBody = body !== undefined && !(body instanceof FormData);
-  let status: number | undefined;
-  try {
-    const r = await fetch("/api" + path, {
-      method,
-      signal: options?.signal,
-      credentials: "include",
-      headers: hasJsonBody ? { "Content-Type": "application/json" } : undefined,
-      body: body instanceof FormData ? body : hasJsonBody ? JSON.stringify(body) : undefined,
-    });
-    status = r.status;
-
-    return await readResponse<T>(path, r);
-  } catch (cause) {
-    if (!DEBUG) throw cause;
-    if (
-      options?.signal?.aborted ||
-      cause instanceof BackendError ||
-      !mayUseMock(DEBUG, status) ||
-      !mayMockRequest(path, method)
-    )
-      throw cause;
-    console.warn(`[DEBUG] usando mock para ${method} ${path}`);
+  if (DEBUG) {
+    options?.signal?.throwIfAborted();
 
     const { mockApi } = await import("../mocks/mockApi");
     options?.signal?.throwIfAborted();
@@ -48,6 +26,17 @@ export async function api<T>(
 
     return stampPlayback(path, result);
   }
+
+  const hasJsonBody = body !== undefined && !(body instanceof FormData);
+  const response = await fetch("/api" + path, {
+    method,
+    signal: options?.signal,
+    credentials: "include",
+    headers: hasJsonBody ? { "Content-Type": "application/json" } : undefined,
+    body: body instanceof FormData ? body : hasJsonBody ? JSON.stringify(body) : undefined,
+  });
+
+  return readResponse<T>(path, response);
 }
 
 async function readResponse<T>(path: string, r: Response): Promise<T> {

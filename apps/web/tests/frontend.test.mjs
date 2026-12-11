@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { api } from "../src/lib/api.ts";
-import { mayMockRequest } from "../src/lib/api-policy.ts";
+import { isDebugMode, mayMockRequest } from "../src/lib/api-policy.ts";
 import { applyPlaybackMessage } from "../src/lib/playback-events.ts";
 import { affectedResources, queryKeys } from "../src/lib/query-keys.ts";
 import { connectRealtime } from "../src/lib/realtime.ts";
@@ -154,12 +154,12 @@ test("one WebSocket per client, controlled reconnect, active-only resync and cle
   else globalThis.location = originalLocation;
 });
 
-test("mock fallback keeps unrelated mutations on the real backend", () => {
+test("development mocks support authentication and all resource mutations", () => {
   assert.equal(mayMockRequest("/auth/login", "POST"), true);
   assert.equal(mayMockRequest("/auth/logout", "POST"), true);
   assert.equal(mayMockRequest("/settings", "GET"), true);
-  assert.equal(mayMockRequest("/music/queue", "POST"), false);
-  assert.equal(mayMockRequest("/auto-channel/settings", "PATCH"), false);
+  assert.equal(mayMockRequest("/music/queue", "POST"), true);
+  assert.equal(mayMockRequest("/auto-channel/settings", "PATCH"), true);
 });
 
 test("failed writes are never replayed and abort signals reach fetch", async () => {
@@ -464,4 +464,16 @@ test("settings.updated invalidates only /settings without touching unrelated que
   assert.equal(client.getQueryState(["/settings"]).isInvalidated, true);
   assert.equal(client.getQueryState(["/sounds"]).isInvalidated, false);
   assert.equal(client.getQueryState(["/queue"]).isInvalidated, false);
+});
+
+test("DEBUG=TRUE enables development mocks", () => {
+  assert.equal(isDebugMode("TRUE", true), true);
+});
+test("DEBUG=true enables development mocks", () => {
+  assert.equal(isDebugMode("true", true), true);
+});
+test("DEBUG cannot enable mocks in production", () => {
+  assert.equal(isDebugMode("TRUE", false), false);
+  assert.equal(isDebugMode("false", true), false);
+  assert.equal(isDebugMode(undefined, true), false);
 });

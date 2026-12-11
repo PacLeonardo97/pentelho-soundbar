@@ -110,8 +110,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
             Wake Word
           </h3>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="grid gap-2" htmlFor="voice-wake-provider">
-              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+            <label className="grid content-start gap-2" htmlFor="voice-wake-provider">
+              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                 Provider de Wake Word
                 <FieldHelp
                   label="Provider de Wake Word"
@@ -126,8 +126,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                 )}
               </form.AppField>
             </label>
-            <label className="grid gap-2" htmlFor="voice-wake-model">
-              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+            <label className="grid content-start gap-2" htmlFor="voice-wake-model">
+              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                 Modelo de Wake Word
                 <FieldHelp
                   label="Modelo de Wake Word"
@@ -195,8 +195,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
 
               return (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="grid gap-2" htmlFor="voice-stt-provider">
-                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                  <label className="grid content-start gap-2" htmlFor="voice-stt-provider">
+                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                       Provider STT (Offline)
                       <FieldHelp
                         label="Provider STT"
@@ -240,8 +240,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                       )}
                     </form.AppField>
                   </label>
-                  <label className="grid gap-2" htmlFor="voice-stt-model">
-                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                  <label className="grid content-start gap-2" htmlFor="voice-stt-model">
+                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                       Modelo STT
                       <FieldHelp
                         label="Modelo STT"
@@ -275,8 +275,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                       }}
                     </form.AppField>
                   </label>
-                  <label className="grid gap-2" htmlFor="voice-language">
-                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                  <label className="grid content-start gap-2" htmlFor="voice-language">
+                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                       Idioma
                       <FieldHelp
                         label="Idioma"
@@ -322,8 +322,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                       )}
                     </form.AppField>
                   ) : (
-                    <label className="grid gap-2" htmlFor="voice-recognition-mode">
-                      <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                    <label className="grid content-start gap-2" htmlFor="voice-recognition-mode">
+                      <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                         Modo de reconhecimento
                         <FieldHelp
                           label="Modo de reconhecimento"
@@ -376,8 +376,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
             )}
           </form.AppField>
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            <label className="grid gap-2" htmlFor="voice-activation-policy">
-              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+            <label className="grid content-start gap-2" htmlFor="voice-activation-policy">
+              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                 Política de ativação (KWS)
                 <FieldHelp
                   label="Política de ativação"
@@ -393,8 +393,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                 )}
               </form.AppField>
             </label>
-            <label className="grid gap-2" htmlFor="voice-vad-provider">
-              <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+            <label className="grid content-start gap-2" htmlFor="voice-vad-provider">
+              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                 Detector de Voz (VAD)
                 <FieldHelp
                   label="Detector de Voz (VAD)"
@@ -441,8 +441,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
 
               return (
                 <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="grid gap-2" htmlFor="voice-tts-provider">
-                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                  <label className="grid content-start gap-2" htmlFor="voice-tts-provider">
+                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                       Provider TTS (Local)
                       <FieldHelp
                         label="Provider TTS"
@@ -477,8 +477,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                       )}
                     </form.AppField>
                   </label>
-                  <label className="grid gap-2" htmlFor="voice-tts-model">
-                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                  <label className="grid content-start gap-2" htmlFor="voice-tts-model">
+                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                       Modelo TTS
                       <FieldHelp
                         label="Modelo TTS"
@@ -520,8 +520,8 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                       }}
                     </form.AppField>
                   </label>
-                  <label className="grid gap-2" htmlFor="voice-tts-voice">
-                    <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
+                  <label className="grid content-start gap-2" htmlFor="voice-tts-voice">
+                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
                       Voz
                       <FieldHelp
                         label="Voz"

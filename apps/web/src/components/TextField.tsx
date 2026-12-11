@@ -72,7 +72,6 @@ function OutlineFrame({
   error,
   disabled,
   focused,
-  shrunk,
   multiline,
   fullWidth,
   className,
@@ -87,7 +86,6 @@ function OutlineFrame({
   error: boolean;
   disabled: boolean;
   focused: boolean;
-  shrunk: boolean;
   multiline: boolean;
   fullWidth: boolean;
   className?: string;
@@ -96,6 +94,22 @@ function OutlineFrame({
 }) {
   return (
     <div className={cx("min-w-0", fullWidth && "w-full", className, containerClassName)}>
+      {label && (
+        <div className="mb-2 flex min-h-10 items-center gap-1.5">
+          <label
+            htmlFor={inputId}
+            className={cx(
+              "min-w-0 text-[13px] font-semibold leading-5",
+              labelColorClass(error, disabled, focused),
+            )}
+          >
+            {label}
+          </label>
+          {tooltip && (
+            <FieldHelp label={typeof label === "string" ? label : "campo"} text={tooltip} />
+          )}
+        </div>
+      )}
       <div
         className={cx(
           "group relative flex w-full min-w-0 rounded-lg bg-[#151d2b]/70",
@@ -104,47 +118,18 @@ function OutlineFrame({
         )}
       >
         {children}
-        {tooltip && (
-          <span className={cx("z-20 shrink-0 pr-2.5", multiline && "pt-2.5")}>
-            <FieldHelp
-              label={typeof label === "string" ? label : "campo"}
-              text={tooltip}
-              align="end"
-            />
+        {!label && tooltip && (
+          <span className="z-20 shrink-0 pr-2.5">
+            <FieldHelp label="campo" text={tooltip} align="end" />
           </span>
         )}
-        {label && (
-          <label
-            htmlFor={inputId}
-            className={cx(
-              "pointer-events-none absolute origin-top-left truncate transition-all duration-150 ease-out motion-reduce:transition-none",
-              shrunk
-                ? "-top-2 left-3 max-w-[calc(100%-24px)] text-xs font-medium leading-none"
-                : multiline
-                  ? "left-3.5 top-3 max-w-[calc(100%-28px)] text-sm"
-                  : "left-3.5 top-1/2 max-w-[calc(100%-28px)] -translate-y-1/2 text-sm",
-              labelColorClass(error, disabled, focused),
-            )}
-          >
-            {label}
-          </label>
-        )}
-        <fieldset
+        <div
           aria-hidden="true"
           className={cx(
-            "pointer-events-none absolute inset-0 -top-[5px] m-0 overflow-hidden rounded-lg px-2.5 transition-colors duration-150 motion-reduce:transition-none",
+            "pointer-events-none absolute inset-0 rounded-lg transition-colors duration-150 motion-reduce:transition-none",
             outlineBorderClass(error, disabled, focused),
           )}
-        >
-          <legend
-            className={cx(
-              "block h-[11px] overflow-hidden whitespace-nowrap text-xs font-medium leading-none transition-[max-width,padding] duration-150 ease-out motion-reduce:transition-none",
-              label && shrunk ? "max-w-full px-1.5" : "max-w-0 p-0",
-            )}
-          >
-            {label ? <span className="invisible px-0.5">{label}</span> : null}
-          </legend>
-        </fieldset>
+        />
       </div>
       {helperText && (
         <p
@@ -164,7 +149,7 @@ function MultilineTextField(props: MultiLineProps) {
     helperText,
     tooltip,
     error = false,
-    shrinkLabel = false,
+    shrinkLabel: _shrinkLabel,
     fullWidth = true,
     className,
     containerClassName,
@@ -180,7 +165,6 @@ function MultilineTextField(props: MultiLineProps) {
   const state = useFieldFocusState(rest.value, rest.defaultValue);
   const inputId = id ?? state.generatedId;
   const helperId = `${inputId}-helper`;
-  const shrunk = Boolean(label) && (shrinkLabel || state.focused || state.filled);
   const describedBy = helperText
     ? cx(rest["aria-describedby"], helperId)
     : rest["aria-describedby"];
@@ -195,7 +179,6 @@ function MultilineTextField(props: MultiLineProps) {
       error={error}
       disabled={disabled}
       focused={state.focused}
-      shrunk={shrunk}
       multiline={multiline}
       fullWidth={fullWidth}
       className={className}
@@ -209,7 +192,7 @@ function MultilineTextField(props: MultiLineProps) {
         aria-describedby={describedBy}
         className={cx(
           "min-h-24 w-full min-w-0 resize-y bg-transparent px-3.5 py-3 text-sm leading-relaxed text-slate-100 outline-none disabled:cursor-not-allowed disabled:text-slate-500",
-          label && !shrunk ? "placeholder:text-transparent" : "placeholder:text-slate-500",
+          "placeholder:text-slate-500",
           inputClassName,
         )}
         onFocus={(event: FocusEvent<HTMLTextAreaElement>) => {
@@ -235,7 +218,7 @@ function SingleLineTextField(props: SingleLineProps) {
     helperText,
     tooltip,
     error = false,
-    shrinkLabel = false,
+    shrinkLabel: _shrinkLabel,
     fullWidth = true,
     className,
     containerClassName,
@@ -251,7 +234,6 @@ function SingleLineTextField(props: SingleLineProps) {
   const state = useFieldFocusState(rest.value, rest.defaultValue);
   const inputId = id ?? state.generatedId;
   const helperId = `${inputId}-helper`;
-  const shrunk = Boolean(label) && (shrinkLabel || state.focused || state.filled);
   const describedBy = helperText
     ? cx(rest["aria-describedby"], helperId)
     : rest["aria-describedby"];
@@ -266,7 +248,6 @@ function SingleLineTextField(props: SingleLineProps) {
       error={error}
       disabled={disabled}
       focused={state.focused}
-      shrunk={shrunk}
       multiline={multiline}
       fullWidth={fullWidth}
       className={className}
@@ -280,7 +261,7 @@ function SingleLineTextField(props: SingleLineProps) {
         aria-describedby={describedBy}
         className={cx(
           "h-11 w-full min-w-0 bg-transparent px-3.5 text-sm text-slate-100 outline-none disabled:cursor-not-allowed disabled:text-slate-500",
-          label && !shrunk ? "placeholder:text-transparent" : "placeholder:text-slate-500",
+          "placeholder:text-slate-500",
           inputClassName,
         )}
         onFocus={(event: FocusEvent<HTMLInputElement>) => {
