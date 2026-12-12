@@ -56,6 +56,36 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('provider=mise', result.stderr)
 
+    def test_frontend_tools_replace_incompatible_host_versions(self):
+        local = self.root / 'apps/web/node_modules/.bin'
+        local.mkdir(parents=True)
+        self.tool(self.native, 'node', '24.23.0')
+        self.tool(self.native, 'npm', '12.2.3')
+        self.tool(local, 'node', '24.20.0')
+        self.tool(local, 'npm', '11.19.0')
+        result = self.run_tools('check', 'node')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('node | required=24.20.0 | found=24.20.0 | provider=workspace', result.stderr)
+        self.assertIn('npm | required=11.19.0 | found=11.19.0 | provider=workspace', result.stderr)
+
+    def test_frontend_tools_do_not_replace_compatible_path(self):
+        local = self.root / 'apps/web/node_modules/.bin'
+        local.mkdir(parents=True)
+        self.tool(local, 'node')
+        self.tool(local, 'npm')
+        result = self.run_tools('check', 'node')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('provider=workspace', result.stderr)
+
+    def test_incompatible_frontend_tools_are_rejected(self):
+        local = self.root / 'apps/web/node_modules/.bin'
+        local.mkdir(parents=True)
+        self.tool(self.native, 'node', '24.23.0')
+        self.tool(local, 'node', '24.23.0')
+        result = self.run_tools('check', 'node')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('INCOMPATIBLE', result.stderr)
+
     def test_all_mise_and_no_auto_install(self):
         self.mise()
         for name in VERSIONS:
