@@ -922,7 +922,7 @@ impl SttProvider for WhisperSttProvider {
         let hyp = self
             .recognizer
             .transcribe_pcm(&req.audio.samples_i16, &opts)
-            .map_err(|err| VoiceError::recoverable("whisper", err.to_string()))?;
+            .map_err(|err| err.into_voice_error("whisper", "stt", Some(&req.model_id), None))?;
         Ok(TranscriptionResult {
             provider_id: "whisper".to_owned(),
             text: hyp.text,

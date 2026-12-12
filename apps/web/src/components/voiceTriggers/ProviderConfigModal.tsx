@@ -14,6 +14,7 @@ import type {
 import { Modal } from "../Modal";
 import { Alert, Button } from "../ui";
 import { field, labelText } from "../ui-styles";
+import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 type ProviderGuide = {
   requirements: string[];
@@ -203,7 +204,7 @@ function NativeKwsQuickImport({ onClose }: { onClose: () => void }) {
           }}
         />
       </div>
-      {importMutation.isError && <Alert>{importMutation.error.message}</Alert>}
+      {importMutation.isError && <VoiceDiagnosticAlert error={importMutation.error} />}
       {doneMsg && <p className="text-xs text-emerald-400">{doneMsg}</p>}
       <div className="mt-1 flex flex-wrap justify-end gap-2">
         <Button
@@ -307,7 +308,7 @@ function CatalogModelQuickDownload({
         </div>
       )}
 
-      {installMutation.isError && <Alert>{installMutation.error.message}</Alert>}
+      {installMutation.isError && <VoiceDiagnosticAlert error={installMutation.error} />}
 
       <div className="mt-1 flex flex-wrap justify-end gap-2">
         {selected && (
@@ -506,7 +507,7 @@ function RemoteProviderForm({
         </p>
       )}
 
-      {saveMutation.isError && <Alert>{saveMutation.error.message}</Alert>}
+      {saveMutation.isError && <VoiceDiagnosticAlert error={saveMutation.error} />}
 
       <div className="mt-1 flex justify-end gap-2">
         <Button type="button" variant="subtle" onClick={onClose}>
@@ -567,7 +568,11 @@ export function ProviderConfigModal({
               <strong>Estado atual:</strong> {provider.detail}
             </p>
           )}
-          {provider.lastError && <Alert>{provider.lastError}</Alert>}
+          {provider.diagnostic ? (
+            <VoiceDiagnosticAlert diagnostic={provider.diagnostic} />
+          ) : (
+            provider.lastError && <Alert>{provider.lastError}</Alert>
+          )}
           {guide.localSettingsHint && (
             <p className="text-xs text-slate-400">{guide.localSettingsHint}</p>
           )}

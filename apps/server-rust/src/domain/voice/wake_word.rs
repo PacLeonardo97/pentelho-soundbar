@@ -137,7 +137,9 @@ impl WakeWordDetector for VoskWakeWordDetector {
         let hyp = self
             .recognizer
             .recognize_restricted(pcm_16k_mono, &grammar)
-            .map_err(|err| VoiceError::recoverable("vosk_kws", err.to_string()))?;
+            .map_err(|err| {
+                VoiceError::recoverable("vosk_kws", err.to_string()).context("kws", None, None)
+            })?;
 
         // Unknown / missing score (`<= 0.0`) is represented as `None` and NEVER accepted.
         let score = if hyp.confidence > 0.0 && hyp.confidence.is_finite() {

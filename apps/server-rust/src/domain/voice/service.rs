@@ -40,7 +40,6 @@ use crate::domain::voice::vosk::{VoskRecognizer, VoskSttProvider, build_restrict
 use crate::domain::voice::wake_word::{VoskWakeWordDetector, WakeWordState};
 use crate::domain::voice::whisper::{
     DEFAULT_WHISPER_MODEL, DEFAULT_WHISPER_TIMEOUT_MS, WhisperRecognizer, WhisperSttProvider,
-    WhisperTranscribeOptions,
 };
 use crate::infrastructure::db::Database;
 use crate::infrastructure::repositories::voice_triggers::{
@@ -149,7 +148,14 @@ impl TtsProvider for LocalTtsProviderAdapter {
                 speed: req.speed,
                 volume: req.volume,
             })
-            .map_err(|err| VoiceError::recoverable(self.provider_id, err.to_string()))?;
+            .map_err(|err| {
+                err.into_voice_error(
+                    self.provider_id,
+                    "tts",
+                    Some(&req.model_id),
+                    Some(&req.voice),
+                )
+            })?;
         Ok(SynthesisResult {
             provider_id: self.provider_id.to_owned(),
             wav_path: res.wav_path,
@@ -173,9 +179,12 @@ struct VoiceRuntime {
 
 /// Central orchestrator for offline Voice Triggers (Earshot VAD + Wake Word KWS +
 /// Command STT Vosk/Whisper + Trigger Engine + Local TTS + SQLite persistence).
+type DiagnosticObserver = Arc<dyn Fn(&VoiceError, Option<&str>) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct VoiceTriggerService {
     repo: VoiceTriggersRepository,
+    diagnostic_observer: Arc<std::sync::RwLock<Option<DiagnosticObserver>>>,
     recognizer: Arc<dyn SpeechRecognizer>,
     whisper: Arc<WhisperRecognizer>,
     native_kws: Arc<NativeAcousticKwsDetector>,
@@ -293,6 +302,7 @@ impl VoiceTriggerService {
 
         let svc = Self {
             repo: VoiceTriggersRepository::new(db),
+            diagnostic_observer: Arc::default(),
             recognizer,
             whisper,
             native_kws,
@@ -450,7 +460,10 @@ impl VoiceTriggerService {
                 }
                 Ok(())
             })
-            .map_err(|err| AppError::service_unavailable(err.message))?;
+            .map_err(|error| {
+                self.report_voice_error(&error, None);
+                AppError::from(error)
+            })?;
 
         match category {
             ProviderCategory::Stt => {
@@ -585,28 +598,47 @@ impl VoiceTriggerService {
         language: &str,
         threads: u8,
     ) -> AppResult<crate::domain::voice::ports::RecognitionHypothesis> {
-        match provider.trim().to_ascii_lowercase().as_str() {
-            "whisper" => self.whisper.transcribe_pcm(
-                pcm_16k_mono,
-                &WhisperTranscribeOptions {
-                    model_id: model.to_owned(),
-                    language: language.to_owned(),
-                    threads: threads.clamp(1, 8),
-                    timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
-                    initial_prompt: Some(
-                        "tocar música, pausar, retomar, pular, parar, volume, vídeo".to_owned(),
-                    ),
-                },
-            ),
-            "vosk" => self.recognizer.recognize_free(pcm_16k_mono),
-            other => Err(AppError::bad_request(format!(
-                "Provider STT '{other}' não suportado (use 'whisper' ou 'vosk')"
-            ))),
-        }
+        let provider_id = provider.trim().to_ascii_lowercase();
+        let stt = self.registry.get_stt(&provider_id).ok_or_else(|| {
+            AppError::from(
+                VoiceError::recoverable(&provider_id, "Provider STT não registrado").context(
+                    "stt",
+                    Some(model),
+                    None,
+                ),
+            )
+        })?;
+        let result = stt
+            .transcribe(&TranscriptionRequest {
+                model_id: model.to_owned(),
+                language: language.to_owned(),
+                threads: threads.clamp(1, 8),
+                timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
+                initial_prompt: Some(
+                    "tocar música, pausar, retomar, pular, parar, volume, vídeo".into(),
+                ),
+                audio: AudioFrame::canonical_16k(
+                    AudioSource::HttpUpload {
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                    },
+                    std::time::Instant::now(),
+                    pcm_16k_mono.to_vec(),
+                ),
+            })
+            .map_err(|error| {
+                let error = error.context("stt", Some(model), None);
+                self.report_voice_error(&error, None);
+                AppError::from(error)
+            })?;
+        Ok(crate::domain::voice::ports::RecognitionHypothesis {
+            text: result.text,
+            confidence: result.confidence.unwrap_or(0.0),
+            latency_ms: result.latency_ms,
+        })
     }
 
     /// Synthesizes `text` using the configured local offline TTS provider, automatically
-    /// falling back to `espeak-ng` if Piper is configured without a local `.onnx` voice model.
+    /// falling back to local providers only when explicitly enabled in settings.
     pub fn synthesize_tts_with_fallback(
         &self,
         text: &str,
@@ -625,6 +657,53 @@ impl VoiceTriggerService {
         text: &str,
         settings: &VoiceSettings,
     ) -> AppResult<(TtsSynthesisResult, String)> {
+        let (result, provider, _) = self.synthesize_tts_report(text, settings)?;
+        Ok((result, provider))
+    }
+
+    pub fn set_diagnostic_observer(
+        &self,
+        observer: impl Fn(&VoiceError, Option<&str>) + Send + Sync + 'static,
+    ) {
+        *self
+            .diagnostic_observer
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(observer));
+    }
+
+    fn report_voice_error(&self, error: &VoiceError, fallback: Option<&str>) {
+        tracing::warn!(target: "soundbot::voice::diagnostic", correlation_id = %error.correlation_id,
+            provider = %error.provider, code = %error.code, fallback_provider = ?fallback,
+            details = %error.technical_details, "voice provider failure");
+        let observer = self
+            .diagnostic_observer
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(observer) = observer {
+            observer(error, fallback);
+        }
+    }
+
+    pub fn synthesize_tts_report(
+        &self,
+        text: &str,
+        settings: &VoiceSettings,
+    ) -> AppResult<(TtsSynthesisResult, String, Option<VoiceError>)> {
+        let result = self.synthesize_tts_attempt(text, settings);
+        match &result {
+            Ok((_, provider, Some(error))) => self.report_voice_error(error, Some(provider)),
+            Err(AppError::Voice(error)) => self.report_voice_error(error, None),
+            _ => {}
+        }
+        result
+    }
+
+    fn synthesize_tts_attempt(
+        &self,
+        text: &str,
+        settings: &VoiceSettings,
+    ) -> AppResult<(TtsSynthesisResult, String, Option<VoiceError>)> {
         let primary_provider_id = settings.tts_provider.trim().to_ascii_lowercase();
         let primary_req = SynthesisRequest {
             text: text.to_owned(),
@@ -643,7 +722,13 @@ impl VoiceTriggerService {
                     wav_path: res.wav_path,
                     latency_ms: res.latency_ms,
                 })
-                .map_err(|err| AppError::service_unavailable(err.message))
+                .map_err(|error| {
+                    AppError::from(error.context(
+                        "tts",
+                        Some(&settings.tts_model),
+                        Some(&settings.tts_voice),
+                    ))
+                })
         } else {
             self.tts.synthesize(&TtsSynthesisRequest {
                 text: text.to_owned(),
@@ -655,8 +740,14 @@ impl VoiceTriggerService {
             })
         };
 
+        let primary_result = primary_result.map_err(|error| match error {
+            AppError::Voice(_) => error,
+            other => VoiceError::recoverable(&primary_provider_id, other.to_string())
+                .context("tts", Some(&settings.tts_model), Some(&settings.tts_voice))
+                .into(),
+        });
         match primary_result {
-            Ok(res) => Ok((res, primary_provider_id)),
+            Ok(res) => Ok((res, primary_provider_id, None)),
             Err(primary_err) if settings.tts_fallback_enabled => {
                 let fallbacks: &[&str] =
                     if primary_provider_id == "espeak-ng" || primary_provider_id == "espeak" {
@@ -684,22 +775,29 @@ impl VoiceTriggerService {
                         } else {
                             ("espeak-ng".to_owned(), "pt-br".to_owned())
                         };
-                        if let Ok(res) = fb_provider.synthesize(&SynthesisRequest {
-                            text: text.to_owned(),
-                            provider_id: fb_id.to_owned(),
-                            model_id: fb_model,
-                            voice: fb_voice,
-                            language: settings.language.clone(),
-                            speed: settings.tts_speed,
-                            volume: settings.tts_volume,
-                            speaker_id: None,
-                        }) {
+                        if let Ok(res) = fb_provider
+                            .synthesize(&SynthesisRequest {
+                                text: text.to_owned(),
+                                provider_id: fb_id.to_owned(),
+                                model_id: fb_model,
+                                voice: fb_voice,
+                                language: settings.language.clone(),
+                                speed: settings.tts_speed,
+                                volume: settings.tts_volume,
+                                speaker_id: None,
+                            })
+                            .inspect_err(|error| self.report_voice_error(error, None))
+                        {
                             return Ok((
                                 TtsSynthesisResult {
                                     wav_path: res.wav_path,
                                     latency_ms: res.latency_ms,
                                 },
                                 fb_id.to_owned(),
+                                match primary_err {
+                                    AppError::Voice(error) => Some(*error),
+                                    _ => None,
+                                },
                             ));
                         }
                     }
@@ -1224,7 +1322,11 @@ impl VoiceTriggerService {
                     settings.wake_word_sensitivity,
                     policy,
                 )
-                .map_err(|err| AppError::service_unavailable(err.message))?;
+                .map_err(|error| {
+                    let error = error.context("kws", Some(&settings.wake_word_model), None);
+                    self.report_voice_error(&error, None);
+                    AppError::from(error)
+                })?;
             if !kws_res.detected {
                 return Ok(vec![LiveVoiceOutcome::Rejected(
                     TriggerRejection::WakeWordMissing,
@@ -1297,7 +1399,15 @@ impl VoiceTriggerService {
             && settings.recognition_mode == VoiceRecognitionMode::Restricted
         {
             let grammar = build_restricted_grammar(&settings.wake_word, triggers);
-            let mut res = self.recognizer.recognize_restricted(pcm, &grammar)?;
+            let mut res = self
+                .recognizer
+                .recognize_restricted(pcm, &grammar)
+                .map_err(|error| {
+                    let error =
+                        error.into_voice_error("vosk", "stt", Some(&settings.stt_model), None);
+                    self.report_voice_error(&error, None);
+                    AppError::from(error)
+                })?;
             if has_enabled_pattern_trigger
                 && res.text.contains("[unk]")
                 && let Some(vosk_stt) = self.registry.get_stt("vosk")
@@ -1340,7 +1450,10 @@ impl VoiceTriggerService {
                     ),
                     audio: audio_frame.clone(),
                 })
-                .map_err(|err| AppError::service_unavailable(err.message))?;
+                .map_err(|error| {
+                    self.report_voice_error(&error, None);
+                    AppError::from(error)
+                })?;
             crate::domain::voice::ports::RecognitionHypothesis {
                 text: tr.text,
                 confidence: tr.confidence.unwrap_or(0.95),
@@ -1354,7 +1467,6 @@ impl VoiceTriggerService {
                 stt_provider = %settings.stt_provider,
                 latency_ms = hyp.latency_ms,
                 confidence = hyp.confidence,
-                transcript = %hyp.text,
                 "[DEV][VOICE] transcrição STT concluída"
             );
         }
@@ -1483,8 +1595,8 @@ async fn speak_tts_and_clear_vad(
     let voice_for_tts = state.voice.clone();
     let settings_for_tts = settings.clone();
     let owned_text = text.to_owned();
-    let tts_res = tokio::task::spawn_blocking(move || {
-        voice_for_tts.synthesize_tts_with_fallback(&owned_text, &settings_for_tts)
+    let (tts_res, _, _) = tokio::task::spawn_blocking(move || {
+        voice_for_tts.synthesize_tts_report(&owned_text, &settings_for_tts)
     })
     .await
     .map_err(|err| {

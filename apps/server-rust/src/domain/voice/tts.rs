@@ -201,8 +201,9 @@ impl LocalTtsService {
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             return Err(AppError::service_unavailable(format!(
-                "Erro ao sintetizar TTS com Piper: {}",
-                stderr.trim()
+                "Erro ao sintetizar TTS com Piper ({}): {}",
+                out.status,
+                crate::domain::voice::engine::errors::sanitize(stderr.trim(), &[&req.text])
             )));
         }
 
@@ -241,8 +242,9 @@ impl LocalTtsService {
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             return Err(AppError::service_unavailable(format!(
-                "Erro ao sintetizar TTS com eSpeak NG: {}",
-                stderr.trim()
+                "Erro ao sintetizar TTS com eSpeak NG ({}): {}",
+                out.status,
+                crate::domain::voice::engine::errors::sanitize(stderr.trim(), &[&req.text])
             )));
         }
 
@@ -281,7 +283,17 @@ impl LocalTtsService {
 
 impl LocalTtsSynthesizer for LocalTtsService {
     fn synthesize(&self, req: &TtsSynthesisRequest) -> AppResult<TtsSynthesisResult> {
-        self.synthesize_with_cache(req).map(|(res, _)| res)
+        self.synthesize_with_cache(req)
+            .map(|(res, _)| res)
+            .map_err(|err| {
+                let mut error =
+                    err.into_voice_error(&req.provider, "tts", Some(&req.model), Some(&req.voice));
+                error.technical_details = crate::domain::voice::engine::errors::sanitize(
+                    &error.technical_details,
+                    &[&req.text],
+                );
+                AppError::from(error)
+            })
     }
 
     fn probe_providers(&self) -> Vec<VoiceProvider> {
@@ -370,9 +382,19 @@ impl TtsProvider for LocalTtsService {
             speed: req.speed,
             volume: req.volume,
         };
-        let (res, cache_hit) = self
-            .synthesize_with_cache(&legacy)
-            .map_err(|err| VoiceError::recoverable(req.provider_id.clone(), err.to_string()))?;
+        let (res, cache_hit) = self.synthesize_with_cache(&legacy).map_err(|err| {
+            let mut error = err.into_voice_error(
+                &req.provider_id,
+                "tts",
+                Some(&req.model_id),
+                Some(&req.voice),
+            );
+            error.technical_details = crate::domain::voice::engine::errors::sanitize(
+                &error.technical_details,
+                &[&req.text],
+            );
+            error
+        })?;
         Ok(SynthesisResult {
             provider_id: req.provider_id.clone(),
             wav_path: res.wav_path,

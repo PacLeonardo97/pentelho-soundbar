@@ -850,12 +850,46 @@ async fn commercial_tts_settings_lab_wake_word_and_fallback_work_end_to_end() {
             wav_path: wav_file,
             fail: true,
         }));
-    let (_fb_res, fb_provider) = state
+    let mut disabled_settings = current_settings.clone();
+    disabled_settings.tts_fallback_enabled = false;
+    let failure = state
         .voice
-        .synthesize_tts_with_fallback_and_provider("Fallback local", &current_settings)
+        .synthesize_tts_report("No fallback", &disabled_settings)
+        .unwrap_err();
+    let AppError::Voice(diagnostic) = failure else {
+        panic!("expected voice diagnostic")
+    };
+    assert_eq!(diagnostic.provider, "elevenlabs");
+    assert_eq!(diagnostic.model.as_deref(), Some("eleven_flash_v2_5"));
+    let (_fb_res, fb_provider, original) = state
+        .voice
+        .synthesize_tts_report("Fallback local", &current_settings)
         .expect("fallback must succeed via MockTts piper/espeak");
     assert!(
         fb_provider == "piper" || fb_provider == "espeak-ng",
         "expected local fallback provider, got {fb_provider}"
     );
+    assert_eq!(original.unwrap().provider, "elevenlabs");
+    let (status, _, lab_fallback) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/tts/synthesize",
+        Some(&cookie),
+        Some(json!({"text":"fallback diagnostic"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lab_fallback["fallbackUsed"], true);
+    assert_eq!(lab_fallback["diagnostic"]["provider"], "elevenlabs");
+    let (status, _, template_fallback) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/tts/preview",
+        Some(&cookie),
+        Some(json!({"action":"music.pause", "template":"Pausando a música.", "speak":true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(template_fallback["diagnostic"]["provider"], "elevenlabs");
+    assert!(template_fallback["fallbackProvider"].is_string());
 }

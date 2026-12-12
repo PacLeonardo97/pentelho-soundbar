@@ -88,6 +88,8 @@ pub struct PreviewTtsTemplateRequest {
 #[derive(Debug, serde::Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewTtsTemplateResponse {
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
+    pub fallback_provider: Option<String>,
     pub rendered_text: String,
     pub spoken: bool,
     pub message: String,
@@ -111,6 +113,8 @@ pub struct StandaloneTtsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct StandaloneTtsResponse {
     pub provider: String,
+    pub fallback_used: bool,
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
     pub latency_ms: i64,
     pub audio_base64: String,
     pub mime_type: String,
@@ -348,14 +352,22 @@ pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<Voic
     Json(state.voice.providers())
 }
 
+#[derive(serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceProviderDiagnosticHealth {
+    #[serde(flatten)]
+    pub health: ProviderHealth,
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
+}
+
 #[utoipa::path(
     get,
     path = "/api/voice-triggers/engine/providers",
-    responses((status = 200, body = Vec<ProviderHealth>))
+    responses((status = 200, body = Vec<VoiceProviderDiagnosticHealth>))
 )]
 pub async fn get_voice_engine_providers(
     State(state): State<AppState>,
-) -> Json<Vec<ProviderHealth>> {
+) -> Json<Vec<VoiceProviderDiagnosticHealth>> {
     let mut list = state.voice.refresh_provider_health();
     for kind in [
         CommercialTtsKind::ElevenLabs,
@@ -385,7 +397,33 @@ pub async fn get_voice_engine_providers(
         };
         list.push(adapter.health());
     }
-    Json(list)
+    Json(
+        list.into_iter()
+            .map(|mut health| {
+                let diagnostic = health.last_error.as_ref().map(|error| {
+                    crate::domain::voice::engine::VoiceError::recoverable(
+                        &health.provider_id,
+                        error,
+                    )
+                    .context(
+                        match health.category {
+                            ProviderCategory::Vad => "vad",
+                            ProviderCategory::Kws => "kws",
+                            ProviderCategory::Stt => "stt",
+                            ProviderCategory::Tts => "tts",
+                        },
+                        None,
+                        None,
+                    )
+                });
+                health.last_error = diagnostic.as_ref().map(|error| error.message.clone());
+                health.detail = health
+                    .detail
+                    .map(|detail| crate::domain::voice::engine::errors::sanitize(&detail, &[]));
+                VoiceProviderDiagnosticHealth { health, diagnostic }
+            })
+            .collect(),
+    )
 }
 
 #[utoipa::path(
@@ -581,17 +619,19 @@ pub async fn synthesize_standalone_tts(
 
     let text_owned = text.to_owned();
     let voice_svc = state.voice.clone();
-    let (res, provider_used) = tokio::task::spawn_blocking(move || {
-        voice_svc.synthesize_tts_with_fallback_and_provider(&text_owned, &settings)
+    let (res, provider_used, diagnostic) = tokio::task::spawn_blocking(move || {
+        voice_svc.synthesize_tts_report(&text_owned, &settings)
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha no worker TTS: {err}")))??;
+    .map_err(|err| voice_worker_error("tts", &err))??;
 
     let bytes = std::fs::read(&res.wav_path)
         .map_err(|err| AppError::internal(format!("Falha ao ler WAV sintetizado: {err}")))?;
     let audio_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(Json(StandaloneTtsResponse {
         provider: provider_used,
+        fallback_used: diagnostic.is_some(),
+        diagnostic,
         latency_ms: res.latency_ms,
         audio_base64,
         mime_type: "audio/wav".to_owned(),
@@ -664,7 +704,7 @@ pub async fn transcribe_standalone_stt(
         )
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha no worker STT: {err}")))??;
+    .map_err(|err| voice_worker_error("stt", &err))??;
 
     let confidence = if provider.eq_ignore_ascii_case("whisper") || hyp.confidence <= 0.0 {
         None
@@ -731,8 +771,8 @@ pub async fn test_standalone_kws(
         detector.detect(&pcm_16k, &wake_word, sensitivity, policy)
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha no worker KWS: {err}")))?
-    .map_err(|err| AppError::service_unavailable(err.message))?;
+    .map_err(|err| voice_worker_error("kws", &err))?
+    .map_err(|err| AppError::from(err.context("kws", None, None)))?;
 
     Ok(Json(StandaloneKwsTestResponse {
         detected: detection.detected,
@@ -782,6 +822,8 @@ pub async fn preview_tts_template(
     if rendered_text.is_empty() {
         return Ok(Json(PreviewTtsTemplateResponse {
             rendered_text,
+            diagnostic: None,
+            fallback_provider: None,
             spoken: false,
             message: "Template vazio: nenhuma confirmação falada será emitida.".to_owned(),
         }));
@@ -790,6 +832,8 @@ pub async fn preview_tts_template(
     if !body.speak {
         return Ok(Json(PreviewTtsTemplateResponse {
             rendered_text,
+            diagnostic: None,
+            fallback_provider: None,
             spoken: false,
             message: "Prévia renderizada sem executar a ação.".to_owned(),
         }));
@@ -799,12 +843,13 @@ pub async fn preview_tts_template(
     let voice_svc = state.voice.clone();
     let text_for_tts = rendered_text.clone();
     let settings_for_tts = settings.clone();
-    let synth = tokio::task::spawn_blocking(move || {
-        voice_svc.synthesize_tts_with_fallback(&text_for_tts, &settings_for_tts)
+    let (synth, provider_used, diagnostic) = tokio::task::spawn_blocking(move || {
+        voice_svc.synthesize_tts_report(&text_for_tts, &settings_for_tts)
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha ao sintetizar TTS: {err}")))??;
+    .map_err(|err| voice_worker_error("tts", &err))??;
 
+    let fallback_provider = diagnostic.as_ref().map(|_| provider_used);
     let wav_path = synth.wav_path;
     if state.teamspeak.status().connected {
         let play_res = play_tts_wav_to_teamspeak(&state, &wav_path, settings.tts_volume).await;
@@ -812,6 +857,8 @@ pub async fn preview_tts_template(
         play_res?;
         return Ok(Json(PreviewTtsTemplateResponse {
             rendered_text,
+            diagnostic,
+            fallback_provider,
             spoken: true,
             message: format!(
                 "Resposta TTS reproduzida no TeamSpeak sem executar a ação ({} ms).",
@@ -823,9 +870,11 @@ pub async fn preview_tts_template(
 
     Ok(Json(PreviewTtsTemplateResponse {
         rendered_text,
+        diagnostic,
+        fallback_provider,
         spoken: false,
         message: format!(
-            "Áudio TTS sintetizado localmente ({} ms). Conecte o bot ao TeamSpeak para ouvir no canal.",
+            "Áudio TTS sintetizado ({} ms). Conecte o bot ao TeamSpeak para ouvir no canal.",
             synth.latency_ms
         ),
     }))
@@ -961,7 +1010,7 @@ pub async fn switch_active_voice_model(
         voice.switch_active_model(&data_root, category, &model_id)
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha ao trocar modelo de voz: {err}")))??;
+    .map_err(|err| voice_worker_error("model_manager", &err))??;
 
     state.broadcast(
         "voice_triggers.models.updated",
@@ -1285,4 +1334,17 @@ fn validate_voice_settings(state: &AppState, settings: &mut VoiceSettings) -> Ap
         return Err(AppError::bad_request("Volume TTS deve estar entre 0 e 100"));
     }
     Ok(())
+}
+
+fn voice_worker_error(category: &str, error: &tokio::task::JoinError) -> AppError {
+    crate::domain::voice::engine::VoiceError::fatal(
+        "voice_worker",
+        format!(
+            "Worker encerrado: panic={}, cancelado={}",
+            error.is_panic(),
+            error.is_cancelled(),
+        ),
+    )
+    .context(category, None, None)
+    .into()
 }

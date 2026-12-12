@@ -104,6 +104,7 @@ impl ModelManager {
                     "model_manager",
                     format!("Modelo '{target_model_id}' não registrado"),
                 )
+                .context("model_manager", Some(target_model_id), None)
             })?
             .manifest
             .clone();
@@ -115,10 +116,14 @@ impl ModelManager {
         if let Err(reason) = validator(&manifest) {
             if let Some(rec) = self.models.get_mut(&key) {
                 rec.status = ModelLifecycleStatus::Failed;
-                rec.validation_error = Some(reason.clone());
+                rec.validation_error = Some(super::errors::sanitize(&reason, &[]));
             }
             // Previous active model stays Active (automatic rollback).
-            return Err(VoiceError::recoverable("model_manager", reason));
+            return Err(VoiceError::recoverable(&manifest.provider, reason).context(
+                "model_manager",
+                Some(target_model_id),
+                None,
+            ));
         }
 
         if let Some(prev_id) = self.active_by_category.get(&category).cloned()

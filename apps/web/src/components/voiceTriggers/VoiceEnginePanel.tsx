@@ -23,6 +23,7 @@ import type {
 import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
 import { field, labelText } from "../ui-styles";
 import { ProviderConfigModal } from "./ProviderConfigModal";
+import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 const providerStateBadge: Record<
   VoiceEngineProviderHealth["state"],
@@ -88,7 +89,10 @@ export function VoiceEngineProviders() {
               if (items.length === 0) return null;
 
               return (
-                <div key={category} className="rounded-xl border border-[#2c3749] bg-[#121823] p-4">
+                <div
+                  key={category}
+                  className="rounded-xl border border-[#2c3749] bg-[#121823] p-4 max-h-fit"
+                >
                   <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
                     {categoryTitle[category]}
                   </h4>
@@ -141,9 +145,15 @@ export function VoiceEngineProviders() {
                             {item.latencyMs !== null && (
                               <span className="ml-2 tabular-nums">· {item.latencyMs} ms</span>
                             )}
-                            {item.detail && <p className="mt-1 text-slate-400">{item.detail}</p>}
-                            {item.lastError && (
-                              <p className="mt-1 text-rose-300">{item.lastError}</p>
+                            {item.detail && (
+                              <p className="mt-1 text-slate-400 mb-2">{item.detail}</p>
+                            )}
+                            {item.diagnostic ? (
+                              <VoiceDiagnosticAlert diagnostic={item.diagnostic} />
+                            ) : (
+                              item.lastError && (
+                                <p className="mt-1 text-rose-300">{item.lastError}</p>
+                              )
                             )}
                           </div>
                         </li>
@@ -316,7 +326,7 @@ function VoiceEngineAudioTester() {
         </Button>
       </div>
       {micError && <Alert>{micError}</Alert>}
-      {sttTest.isError && <Alert>{sttTest.error.message}</Alert>}
+      {sttTest.isError && <VoiceDiagnosticAlert error={sttTest.error} />}
       {sttTest.data && (
         <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
           <strong className="block text-indigo-300">
@@ -329,7 +339,7 @@ function VoiceEngineAudioTester() {
           </span>
         </div>
       )}
-      {kwsTest.isError && <Alert>{kwsTest.error.message}</Alert>}
+      {kwsTest.isError && <VoiceDiagnosticAlert error={kwsTest.error} />}
       {kwsTest.data && (
         <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
           <strong className="block text-indigo-300">
@@ -392,7 +402,13 @@ export function VoiceEngineTestLab() {
               {ttsPreview.isPending ? "Gerando…" : "Ouvir"}
             </Button>
           </div>
-          {ttsPreview.isError && <Alert>{ttsPreview.error.message}</Alert>}
+          {ttsPreview.isError && <VoiceDiagnosticAlert error={ttsPreview.error} />}
+          {ttsPreview.data?.diagnostic && (
+            <VoiceDiagnosticAlert
+              diagnostic={ttsPreview.data.diagnostic}
+              fallbackProvider={ttsPreview.data.provider}
+            />
+          )}
           {audioDataUrl && (
             <div className="mt-1 grid gap-1">
               <audio controls src={audioDataUrl} className="h-9 w-full">

@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::domain::voice::engine::{
-    WorkerHealthSnapshot, WorkerSupervisor, WorkerSupervisorPolicy,
+    VoiceError, WorkerHealthSnapshot, WorkerSupervisor, WorkerSupervisorPolicy,
 };
 use crate::shared::error::{AppError, AppResult};
 
@@ -190,10 +190,9 @@ impl SupervisedIpcWorker {
         };
 
         if let Err(err) = write_result {
-            self.handle_worker_failure(&format!("stdin write failed: {err}"));
-            return Err(AppError::service_unavailable(format!(
-                "Worker IPC encerrado durante envio: {err}"
-            )));
+            return Err(
+                self.worker_failure_error(&format!("Worker IPC encerrado durante envio: {err}"))
+            );
         }
 
         let recv_result = {
@@ -207,32 +206,40 @@ impl SupervisedIpcWorker {
         let line = match recv_result {
             Ok(Ok(line)) => line,
             Ok(Err(io_err)) => {
-                self.handle_worker_failure(&io_err);
-                return Err(AppError::service_unavailable(format!(
-                    "Worker IPC falhou: {io_err}"
-                )));
+                return Err(self.worker_failure_error(&format!("Worker IPC falhou: {io_err}")));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.handle_worker_failure(&format!(
-                    "request timed out after {} ms",
-                    timeout.as_millis()
-                ));
-                return Err(AppError::service_unavailable(format!(
+                return Err(self.worker_failure_error(&format!(
                     "Timeout no worker IPC após {} ms",
                     timeout.as_millis()
                 )));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                self.handle_worker_failure("stdout channel disconnected");
-                return Err(AppError::service_unavailable(
-                    "Worker IPC desconectado inesperadamente",
-                ));
+                return Err(self.worker_failure_error("Worker IPC desconectado inesperadamente"));
             }
         };
 
         serde_json::from_str::<Resp>(&line).map_err(|err| {
             AppError::internal(format!("Resposta JSON inválida do worker IPC: {err}"))
         })
+    }
+
+    fn worker_failure_error(&mut self, reason: &str) -> AppError {
+        self.handle_worker_failure(reason);
+        let health = self.health();
+        VoiceError::recoverable(
+            health.worker_name,
+            format!(
+                "{reason}; worker exit_code={:?}; signal={}",
+                health.last_exit_code,
+                health
+                    .last_signal_name
+                    .as_deref()
+                    .unwrap_or("não identificado"),
+            ),
+        )
+        .context("worker", None, None)
+        .into()
     }
 
     fn handle_worker_failure(&mut self, reason: &str) {

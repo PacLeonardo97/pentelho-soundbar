@@ -281,7 +281,13 @@ impl SttProvider for VoskSttProvider {
         let hyp = self
             .recognizer
             .recognize_free(&req.audio.samples_i16)
-            .map_err(|err| VoiceError::recoverable("vosk", err.to_string()))?;
+            .map_err(|err| {
+                VoiceError::recoverable("vosk", err.to_string()).context(
+                    "stt",
+                    Some(&req.model_id),
+                    None,
+                )
+            })?;
         let confidence = (hyp.confidence > 0.0 && hyp.confidence.is_finite())
             .then_some(hyp.confidence.clamp(0.0, 1.0));
         Ok(TranscriptionResult {

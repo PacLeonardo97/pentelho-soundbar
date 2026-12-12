@@ -9,6 +9,7 @@ import { useVoiceModelDownloads, voiceModelDownloadKey } from "../../state/voice
 import type { VoiceModelDownloadProgress, VoiceModelInfo } from "../../types/voiceTriggers";
 import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
 import { ExternalModelModal } from "./ExternalModelModal";
+import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 type KindFilter = "all" | "tts" | "stt";
 
@@ -142,12 +143,12 @@ export function VoiceModelsSection() {
 
       {install.isError && (
         <div className="mb-4">
-          <Alert>Falha ao iniciar download: {install.error.message}</Alert>
+          <VoiceDiagnosticAlert error={install.error} />
         </div>
       )}
       {remove.isError && (
         <div className="mb-4">
-          <Alert>Falha ao remover modelo: {remove.error.message}</Alert>
+          <VoiceDiagnosticAlert error={remove.error} />
         </div>
       )}
 
@@ -290,7 +291,11 @@ function VoiceModelRow({
 
       {dl?.status === "error" && dl.error && (
         <div className="ml-0 flex items-center justify-between gap-3 rounded-lg border border-rose-800/70 bg-rose-950/30 px-3 py-2 text-xs text-rose-200 sm:ml-14">
-          <span>{dl.error}</span>
+          {dl.diagnostic ? (
+            <VoiceDiagnosticAlert diagnostic={dl.diagnostic} />
+          ) : (
+            <span>{dl.error}</span>
+          )}
           <button
             type="button"
             className="shrink-0 rounded p-1 text-rose-300 hover:bg-rose-900/40"

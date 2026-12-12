@@ -6,6 +6,7 @@ import type { ActionTemplateSpec, VoiceAction } from "../../types/voiceTriggers"
 import { FieldHelp } from "../Tooltip";
 import { Alert, Button } from "../ui";
 import { field, labelText } from "../ui-styles";
+import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 function renderLocalPreview(
   template: string,
@@ -173,8 +174,16 @@ export function ResponseTtsEditor({
         </Button>
       </div>
 
-      {testTts.isSuccess && <Alert tone="success">{testTts.data.message}</Alert>}
-      {testTts.isError && <Alert>{testTts.error.message}</Alert>}
+      {testTts.isSuccess &&
+        (testTts.data.diagnostic ? (
+          <VoiceDiagnosticAlert
+            diagnostic={testTts.data.diagnostic}
+            fallbackProvider={testTts.data.fallbackProvider}
+          />
+        ) : (
+          <Alert tone="success">{testTts.data.message}</Alert>
+        ))}
+      {testTts.isError && <VoiceDiagnosticAlert error={testTts.error} />}
     </div>
   );
 }

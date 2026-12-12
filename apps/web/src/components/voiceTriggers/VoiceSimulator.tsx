@@ -6,6 +6,7 @@ import { voiceActionLabels } from "../../features/voice-triggers/model";
 import { voiceSimulatorSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { Alert, Button, Panel, SectionHeading } from "../ui";
+import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 export function VoiceSimulator() {
   const client = useQueryClient();
@@ -57,7 +58,7 @@ export function VoiceSimulator() {
       </Button>
       {simulate.isError && (
         <div className="mt-4">
-          <Alert>{simulate.error.message}</Alert>
+          <VoiceDiagnosticAlert error={simulate.error} />
         </div>
       )}
       {result && (

@@ -75,6 +75,15 @@ impl AppState {
         let prefetch = MediaPrefetchService::new();
         let voice = VoiceTriggerService::new(db.clone(), &env.storage.data_root);
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
+        let diagnostic_tx = ws_tx.clone();
+        voice.set_diagnostic_observer(move |diagnostic, fallback_provider| {
+            let _ = diagnostic_tx.send(WsEnvelope::new(
+                "voice_triggers.diagnostic",
+                serde_json::json!({
+                    "diagnostic": diagnostic, "fallbackProvider": fallback_provider,
+                }),
+            ));
+        });
         Ok(Self {
             failed_accelerators: Arc::default(),
             capabilities,

@@ -10,3 +10,5 @@ mod regression_20261207_120849_reject_vulnerable_backend_dependencies;
 mod auto_channel;
 #[path = "voice_wake_word.rs"]
 mod voice_wake_word;
+
+mod voice_diagnostics;

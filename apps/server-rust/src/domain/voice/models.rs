@@ -30,6 +30,8 @@ pub struct VoiceModelDownloadProgress {
     pub total_bytes: Option<u64>,
     pub stage: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
 }
 
 /// Request payload to install an external voice model from `PiperHub`, `HuggingFace`, or Vosk URLs.

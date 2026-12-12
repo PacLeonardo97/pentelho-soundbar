@@ -18,6 +18,7 @@ import {
   VoiceEngineTestLab,
 } from "../../components/voiceTriggers/VoiceEnginePanel";
 import { VoiceHistory } from "../../components/voiceTriggers/VoiceHistory";
+import { VoiceLiveDiagnostic } from "../../components/voiceTriggers/VoiceLiveDiagnostic";
 import { VoiceModelsSection } from "../../components/voiceTriggers/VoiceModelsSection";
 import { VoiceStatus } from "../../components/voiceTriggers/VoiceOverview";
 import { VoiceSettings } from "../../components/voiceTriggers/VoiceSettings";
@@ -202,6 +203,7 @@ export function VoiceTriggers() {
 
   return (
     <div className="pb-7">
+      <VoiceLiveDiagnostic />
       <PageHeader
         title="Voice Engine & Triggers"
         description="Gerencie configurações, triggers, providers modulares, modelos e testes de voz em abas separadas."

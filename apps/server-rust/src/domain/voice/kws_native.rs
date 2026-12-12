@@ -226,8 +226,9 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
         if matching.is_empty() {
             return Err(VoiceError::recoverable(
                 "native_kws",
-                format!("Nenhuma amostra de referência '{wake_norm}' carregada para native_kws"),
-            ));
+                "Modelo KWS de referência não encontrado para native_kws",
+            )
+            .context("kws", None, None));
         }
 
         let mut best_score = 0.0f64;

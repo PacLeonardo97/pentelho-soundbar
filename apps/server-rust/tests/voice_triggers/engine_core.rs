@@ -546,7 +546,9 @@ fn stage9_model_manager_safe_rollback_active_delete_guard_and_storage_summary() 
             Err("GGML magic inválido".to_owned())
         })
         .expect_err("corrupt model must fail");
-    assert!(err.message.contains("GGML"));
+    assert!(err.technical_details.contains("GGML"));
+    assert_eq!(err.code, "model_invalid");
+    assert_eq!(err.model.as_deref(), Some("ggml-corrupt.bin"));
     assert_eq!(
         mgr.active_model_id(ProviderCategory::Stt),
         Some("ggml-base-q5_1.bin")
@@ -736,7 +738,9 @@ fn stage11_supervised_ipc_worker_handles_ping_timeout_and_crash_recovery() {
     let err = worker
         .request::<PingReq, PingResp>(&PingReq { op: "ping" }, Some(Duration::from_millis(120)))
         .expect_err("hung worker must time out");
-    assert!(err.to_string().contains("Timeout"));
+    let diagnostic = err.into_voice_error("test-ipc", "worker", None, None);
+    assert_eq!(diagnostic.code, "timeout");
+    assert!(diagnostic.technical_details.contains("Timeout"));
     assert!(!worker.is_running());
     assert_eq!(worker.health().consecutive_crashes, 1);
     assert_eq!(worker.health().state, WorkerLifecycleState::Restarting);
@@ -792,10 +796,10 @@ fn stage11_isolated_whisper_worker_survives_sigkill_and_recovers() {
     let err = rec
         .ping_worker()
         .expect_err("ping after SIGKILL must return recoverable error");
-    assert!(
-        err.to_string().contains("Worker IPC"),
-        "unexpected error: {err}"
-    );
+    let diagnostic = err.into_voice_error("whisper", "stt", None, None);
+    assert_eq!(diagnostic.code, "worker_failed");
+    assert!(diagnostic.technical_details.contains("Worker IPC"));
+    assert!(diagnostic.technical_details.contains("SIGKILL"));
     let health = rec.worker_health();
     assert_eq!(health.state, WorkerLifecycleState::Restarting);
     assert_eq!(health.consecutive_crashes, 1);

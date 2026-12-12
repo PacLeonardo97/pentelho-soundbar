@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { usePlaybackTimeline } from "../state/playback-timeline";
 import { applyPrefetchStatus } from "../state/prefetch-status";
+import { applyVoiceDiagnostic } from "../state/voice-diagnostics";
 import { applyVoiceModelProgress, useVoiceModelDownloads } from "../state/voice-model-downloads";
 import { applyVideoEvent } from "./video-events";
 
@@ -127,6 +128,12 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
 }
 
 function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: string) => void) {
+  if (type === "voice_triggers.diagnostic") {
+    applyVoiceDiagnostic(payload);
+
+    return true;
+  }
+
   if (type === "voice_triggers.settings.updated") {
     refresh("/voice-triggers/settings");
     refresh("/voice-triggers/status");

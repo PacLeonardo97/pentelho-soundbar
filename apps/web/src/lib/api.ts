@@ -1,9 +1,18 @@
+import { readVoiceDiagnostic, type VoiceDiagnostic } from "../types/voiceDiagnostic";
 import { isDebugMode } from "./api-policy";
 
 export const DEBUG = isDebugMode(import.meta.env?.DEBUG, import.meta.env?.DEV === true);
 
 /** Erro vindo do backend (resposta 4xx). Não cai no mock. */
-class BackendError extends Error {}
+export class BackendError extends Error {
+  constructor(
+    message: string,
+    public readonly diagnostic?: VoiceDiagnostic,
+  ) {
+    super(message);
+    this.name = "BackendError";
+  }
+}
 
 function isVideoResponseError(path: string, response: Response, isJson: boolean) {
   return path.startsWith("/videos") && !response.ok && isJson;
@@ -41,6 +50,17 @@ export async function api<T>(
 
 async function readResponse<T>(path: string, r: Response): Promise<T> {
   const isJson = (r.headers.get("content-type") || "").includes("application/json");
+  if (!r.ok && isJson && path.startsWith("/voice-triggers")) {
+    const payload: unknown = await r.json();
+    const record =
+      payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const diagnostic = readVoiceDiagnostic(record.diagnostic);
+    throw new BackendError(
+      diagnostic?.message || (typeof record.error === "string" ? record.error : `HTTP ${r.status}`),
+      diagnostic,
+    );
+  }
+
   if (r.status >= 400 && r.status < 500) {
     const message = isJson ? (await r.json()).error : `HTTP ${r.status}`;
     throw new BackendError(message || `HTTP ${r.status}`);

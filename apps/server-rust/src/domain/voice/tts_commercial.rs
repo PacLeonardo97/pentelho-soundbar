@@ -47,7 +47,7 @@ impl fmt::Debug for CommercialTtsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CommercialTtsConfig")
             .field("enabled", &self.enabled)
-            .field("endpoint_url", &self.endpoint_url)
+            .field("endpoint_url", &"[REDACTED]")
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("region", &self.region)
             .field("voice_id", &self.voice_id)
@@ -400,7 +400,7 @@ impl TtsProvider for CommercialTtsAdapter {
             capabilities: self.capabilities(),
             latency_ms: None,
             detail: Some(match &ready {
-                Ok(()) => format!("Ativado e configurado ({})", self.config.endpoint_url),
+                Ok(()) => "Ativado e configurado".to_owned(),
                 Err(_) => "Ativado, mas faltam parâmetros obrigatórios".to_owned(),
             }),
             last_error: ready.err(),
@@ -445,7 +445,9 @@ impl TtsProvider for CommercialTtsAdapter {
         cmd.args([
             "--silent",
             "--show-error",
-            "--fail",
+            "--fail-with-body",
+            "--write-out",
+            "%{http_code}",
             "--max-time",
             &timeout_secs.to_string(),
             "--max-filesize",
@@ -461,7 +463,7 @@ impl TtsProvider for CommercialTtsAdapter {
         .arg(&out_wav)
         .arg(&url)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
         if !self.allow_insecure_test_http {
@@ -471,7 +473,7 @@ impl TtsProvider for CommercialTtsAdapter {
         let mut child = cmd.spawn().map_err(|err| {
             VoiceError::recoverable(
                 self.kind.id(),
-                format!("Falha ao iniciar cliente HTTP (curl) para TTS remoto: {err}"),
+                format!("Binário curl indisponível para TTS remoto: {err}"),
             )
         })?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -485,18 +487,27 @@ impl TtsProvider for CommercialTtsAdapter {
             )
         })?;
 
-        if !output.status.success() {
+        let http_status = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|status| *status >= 100);
+        if !output.status.success() || http_status.is_some_and(|status| status >= 400) {
+            let raw = std::fs::read(&out_wav).unwrap_or_default();
             let _ = std::fs::remove_file(&out_wav);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let sanitized = stderr.lines().next().unwrap_or("erro HTTP").trim();
-            return Err(VoiceError::recoverable(
+            let response_body = String::from_utf8_lossy(&raw);
+            let error = VoiceError::remote(
                 self.kind.id(),
-                format!(
-                    "TTS remoto '{}' retornou erro HTTP ({}): {sanitized}",
-                    self.kind.id(),
-                    output.status
-                ),
-            ));
+                http_status,
+                output.status.code(),
+                &response_body,
+                &[self.config.api_key.as_deref().unwrap_or(""), &req.text],
+            )
+            .context("tts", Some(&req.model_id), Some(&req.voice));
+            tracing::warn!(target: "soundbot::voice::diagnostic", correlation_id = %error.correlation_id,
+                provider = %error.provider, code = %error.code, http_status = ?error.http_status,
+                "remote voice provider failed");
+            return Err(error);
         }
 
         let raw_audio = std::fs::read(&out_wav).map_err(|err| {
@@ -509,12 +520,16 @@ impl TtsProvider for CommercialTtsAdapter {
                 ),
             )
         })?;
-        let (wav_bytes, format) = match normalize_remote_audio_to_wav(self.kind, &raw_audio) {
-            Ok(ok) => ok,
-            Err(err) => {
-                let _ = std::fs::remove_file(&out_wav);
-                return Err(err);
-            }
+        let Ok((wav_bytes, format)) = normalize_remote_audio_to_wav(self.kind, &raw_audio) else {
+            let _ = std::fs::remove_file(&out_wav);
+            return Err(VoiceError::remote(
+                self.kind.id(),
+                http_status,
+                output.status.code(),
+                &String::from_utf8_lossy(&raw_audio),
+                &[self.config.api_key.as_deref().unwrap_or(""), &req.text],
+            )
+            .context("tts", Some(&req.model_id), Some(&req.voice)));
         };
         if wav_bytes.len() != raw_audio.len()
             && let Err(err) = std::fs::write(&out_wav, &wav_bytes)

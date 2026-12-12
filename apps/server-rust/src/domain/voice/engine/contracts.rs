@@ -162,40 +162,7 @@ pub enum VoiceErrorKind {
     Fatal,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VoiceError {
-    pub provider: String,
-    pub kind: VoiceErrorKind,
-    pub message: String,
-}
-
-impl VoiceError {
-    #[must_use]
-    pub fn recoverable(provider: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            provider: provider.into(),
-            kind: VoiceErrorKind::Recoverable,
-            message: message.into(),
-        }
-    }
-
-    #[must_use]
-    pub fn fatal(provider: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            provider: provider.into(),
-            kind: VoiceErrorKind::Fatal,
-            message: message.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for VoiceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{}:{:?}] {}", self.provider, self.kind, self.message)
-    }
-}
-
-impl std::error::Error for VoiceError {}
+pub use super::errors::VoiceError;
 
 /// Wake-word activation policy (`Isolated` is the default safe policy).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
