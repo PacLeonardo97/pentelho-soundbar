@@ -1,7 +1,6 @@
 import { useTorrentForm } from "../../features/video/torrent";
 import { videoSize } from "../../types/video";
 import { Alert, Button } from "../ui";
-import { field, labelText } from "../ui-styles";
 
 export function TorrentForm({ onQueued }: { onQueued: () => void }) {
   const model = useTorrentForm(onQueued);
@@ -60,13 +59,13 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
             </p>
           )}
           {!model.metadata.declaredOnly && (
-            <label htmlFor="torrent-file" className="grid gap-2">
-              <span className={labelText}>Arquivo de vídeo</span>
+            <div className="min-w-0">
               <form.AppField name="fileIndex">
                 {(input) => (
                   <input.SelectInput
+                    label="Arquivo de vídeo"
                     id="torrent-file"
-                    className={field}
+
                     required
                     disabled={!model.valid || model.pending}
                   >
@@ -87,7 +86,7 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
                   </input.SelectInput>
                 )}
               </form.AppField>
-            </label>
+            </div>
           )}
           {!model.metadata.declaredOnly && (model.files?.meta.totalPages ?? 0) > 1 && (
             <div className="flex items-center justify-between gap-2">

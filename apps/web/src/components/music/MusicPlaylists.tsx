@@ -1,8 +1,9 @@
 import type { FormEvent } from "react";
 
 import { useMusicPlaylists } from "../../features/music/hooks";
+import { SelectField } from "../SelectField";
 import { Button, Panel, SectionHeading } from "../ui";
-import { field, labelText, muted } from "../ui-styles";
+import { muted } from "../ui-styles";
 import { MiniRow } from "./MiniRow";
 
 export function MusicPlaylists() {
@@ -32,10 +33,10 @@ export function MusicPlaylists() {
         </model.form.AppField>
         <Button type="submit">Criar</Button>
       </form>
-      <label className="grid min-w-0 gap-2">
-        <span className={labelText}>Playlist selecionada</span>
-        <select
-          className={field}
+      <div className="min-w-0">
+        <SelectField
+          label="Playlist selecionada"
+
           value={model.selectedPlaylistId}
           onChange={(e) => model.setSelectedPlaylistId(e.target.value)}
         >
@@ -45,8 +46,8 @@ export function MusicPlaylists() {
               {playlist.name}
             </option>
           ))}
-        </select>
-      </label>
+        </SelectField>
+      </div>
       {model.selectedPlaylistId && (
         <div className="mt-4 max-h-72 overflow-auto">
           {model.selectedPlaylist?.tracks.length ? (

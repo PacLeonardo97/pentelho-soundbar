@@ -1,6 +1,6 @@
 import { useStore } from "@tanstack/react-form";
-import type { SelectHTMLAttributes } from "react";
 
+import { SelectField, type SelectFieldProps } from "../components/SelectField";
 import { Switch, type SwitchProps } from "../components/Switch";
 import { TextField, type TextFieldProps } from "../components/TextField";
 import { useFieldContext } from "./contexts";
@@ -41,12 +41,12 @@ export function NumberInput(props: TextInputProps) {
   );
 }
 
-export function SelectInput(props: SelectHTMLAttributes<HTMLSelectElement>) {
+export function SelectInput(props: SelectFieldProps) {
   const field = useFieldContext<string>();
   const value = useStore(field.store, (state) => state.value);
 
   return (
-    <select
+    <SelectField
       {...props}
       name={field.name}
       value={value}

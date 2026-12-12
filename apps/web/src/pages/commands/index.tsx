@@ -12,7 +12,7 @@ import {
   SectionHeading,
   Switch,
 } from "../../components/ui";
-import { field, labelText, muted } from "../../components/ui-styles";
+import { muted } from "../../components/ui-styles";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
@@ -101,11 +101,10 @@ export function Commands() {
               </strong>
             </span>
           </div>
-          <label htmlFor="command-sound" className="grid gap-2">
-            <span className={labelText}>Som</span>
+          <div className="min-w-0">
             <form.AppField name="sound">
               {(input) => (
-                <input.SelectInput id="command-sound" className={field} required>
+                <input.SelectInput label="Som" id="command-sound" required>
                   <option value="">Selecione um som</option>
                   {sounds.map((x) => (
                     <option key={x.id} value={x.id}>
@@ -115,7 +114,7 @@ export function Commands() {
                 </input.SelectInput>
               )}
             </form.AppField>
-          </label>
+          </div>
           <form.AppField name="cooldown">
             {(input) => (
               <input.NumberInput id="command-cooldown" label="Cooldown (segundos)" min={0} />

@@ -36,6 +36,23 @@ resolve() {
     found=$(command -v "$tool" || true)
     detected=$(version "${found:-/nonexistent}" || true)
     provider=PATH
+    # Explicitly installed frontend tools also work in clean preview environments.
+    # Keep compatible PATH tools first; never install or relax version checks here.
+    if ! compatible "$tool" "$detected"; then
+        case "$tool" in
+            node|npm)
+                for candidate in "$ROOT/apps/web/node_modules/.bin/$tool" "$ROOT/node_modules/.bin/$tool"; do
+                    candidate_version=$(version "$candidate" || true)
+                    if compatible "$tool" "$candidate_version"; then
+                        found=$candidate
+                        detected=$candidate_version
+                        provider=workspace
+                        break
+                    fi
+                done
+                ;;
+        esac
+    fi
     if ! compatible "$tool" "$detected"; then
         provider=mise
         if ! command -v mise >/dev/null || ! at_least "$(version mise)" "$(value min_version)"; then

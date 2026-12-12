@@ -3,12 +3,9 @@ import { z } from "zod";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { useAppForm } from "../../forms/form";
-import { cx } from "../../lib/class-names";
 import { useVoiceModelDownloads } from "../../state/voice-model-downloads";
 import { Modal } from "../Modal";
-import { FieldHelp } from "../Tooltip";
 import { Alert, Button } from "../ui";
-import { field, labelText } from "../ui-styles";
 
 const externalModelSchema = z.object({
   provider: z.enum(["piper", "vosk"]),
@@ -84,23 +81,20 @@ export function ExternalModelModal({ onClose }: { onClose: () => void }) {
           void form.handleSubmit();
         }}
       >
-        <label className="grid gap-2" htmlFor="external-model-provider">
-          <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-            Provider do modelo
-            <FieldHelp
-              label="Provider do modelo"
-              text="Escolha Piper TTS para vozes (.onnx do PiperHub ou HuggingFace) ou Vosk STT para pacotes .zip de reconhecimento de fala."
-            />
-          </span>
+        <div className="min-w-0">
           <form.AppField name="provider">
             {(input) => (
-              <input.SelectInput id="external-model-provider" className={field}>
+              <input.SelectInput
+                label="Provider do modelo"
+                tooltip="Escolha Piper TTS para vozes (.onnx do PiperHub ou HuggingFace) ou Vosk STT para pacotes .zip de reconhecimento de fala."
+                id="external-model-provider"
+              >
                 <option value="piper">Piper TTS (Voz .onnx — PiperHub / HuggingFace)</option>
                 <option value="vosk">Vosk STT (Reconhecimento .zip)</option>
               </input.SelectInput>
             )}
           </form.AppField>
-        </label>
+        </div>
 
         <form.AppField name="url">
           {(input) => (
