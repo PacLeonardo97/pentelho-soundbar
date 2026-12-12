@@ -9,9 +9,10 @@ use crate::shared::error::{AppError, AppResult};
 pub const BASELINE_ID: &str = "v2-unified-baseline";
 const MIGRATION_001: &str = include_str!("../../migrations/001_initial.sql");
 const MIGRATION_002: &str = include_str!("../../migrations/002_voice_engine.sql");
+const MIGRATION_003: &str = include_str!("../../migrations/003_voice_commercial_tts.sql");
 
 /// Incremental migrations after the consolidated v2 baseline.
-const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_002)];
+const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_002), (3, MIGRATION_003)];
 
 #[derive(Debug, Clone)]
 pub struct Database {

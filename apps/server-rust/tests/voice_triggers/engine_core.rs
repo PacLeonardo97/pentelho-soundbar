@@ -1013,6 +1013,47 @@ async fn stage8_commercial_tts_real_http_transport_writes_wav_and_redacts_errors
 }
 
 #[test]
+fn commercial_tts_audio_normalizer_wraps_pcm_and_rejects_invalid_payloads() {
+    use soundbot_server::domain::voice::tts_commercial::{
+        CommercialTtsKind, normalize_remote_audio_to_wav,
+    };
+
+    // 1. Raw ElevenLabs pcm_22050 bytes -> valid 22050 Hz mono 16-bit RIFF/WAV
+    let raw_pcm = vec![0x10u8; 640];
+    let (wav, fmt) = normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, &raw_pcm)
+        .expect("raw pcm_22050 must wrap to WAV");
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    assert_eq!(wav.len(), 44 + 640);
+    assert_eq!(fmt.sample_rate_hz, 22_050);
+    assert_eq!(fmt.channels, 1);
+
+    // 2. Raw Amazon Polly 16 kHz PCM -> valid 16000 Hz mono 16-bit RIFF/WAV
+    let (polly_wav, polly_fmt) =
+        normalize_remote_audio_to_wav(CommercialTtsKind::AmazonPolly, &raw_pcm)
+            .expect("raw polly pcm must wrap to WAV");
+    assert_eq!(&polly_wav[0..4], b"RIFF");
+    assert_eq!(polly_fmt.sample_rate_hz, 16_000);
+
+    // 3. Valid RIFF/WAV passed through verbatim
+    let (pass_wav, pass_fmt) = normalize_remote_audio_to_wav(CommercialTtsKind::CustomRemote, &wav)
+        .expect("valid wav passes through");
+    assert_eq!(pass_wav, wav);
+    assert_eq!(pass_fmt.sample_rate_hz, 22_050);
+
+    // 4. JSON/HTML error bodies and compressed MP3 rejected explicitly
+    let json_err = br#"{"detail":{"status":"quota_exceeded","message":"Not enough credits"}}"#;
+    assert!(normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, json_err).is_err());
+
+    let html_err = b"<html><body><h1>502 Bad Gateway</h1><p>Upstream error</p></body></html>";
+    assert!(normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, html_err).is_err());
+
+    let mut mp3_bytes = b"ID3\x03\x00\x00\x00\x00\x00\x00".to_vec();
+    mp3_bytes.resize(128, 0xAA);
+    assert!(normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, &mp3_bytes).is_err());
+}
+
+#[test]
 fn stage10_native_voice_runtime_operates_with_zero_python_dependency() {
     use soundbot_server::domain::voice::bootstrap::resolve_piper_bin;
     use soundbot_server::domain::voice::engine::{

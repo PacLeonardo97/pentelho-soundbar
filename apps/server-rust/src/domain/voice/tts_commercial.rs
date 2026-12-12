@@ -236,17 +236,27 @@ impl CommercialTtsAdapter {
         let base = self.config.endpoint_url.trim().trim_end_matches('/');
         match self.kind {
             CommercialTtsKind::ElevenLabs => {
-                let voice = self
-                    .config
-                    .voice_id
-                    .as_deref()
-                    .filter(|v| !v.trim().is_empty())
-                    .or_else(|| (!req.voice.trim().is_empty()).then_some(req.voice.as_str()))
+                let voice = (!req.voice.trim().is_empty())
+                    .then_some(req.voice.trim())
+                    .or_else(|| {
+                        self.config
+                            .voice_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                    })
                     .unwrap_or("21m00Tcm4TlvDq8ikWAM");
-                if base.ends_with(voice) {
+                let path_url = if base.ends_with(voice) {
                     base.to_owned()
                 } else {
                     format!("{base}/{voice}")
+                };
+                if path_url.contains("output_format=") {
+                    path_url
+                } else if path_url.contains('?') {
+                    format!("{path_url}&output_format=pcm_22050")
+                } else {
+                    format!("{path_url}?output_format=pcm_22050")
                 }
             }
             CommercialTtsKind::AzureSpeech
@@ -258,12 +268,15 @@ impl CommercialTtsAdapter {
     fn build_headers_and_body(&self, req: &SynthesisRequest) -> (Vec<(String, String)>, String) {
         let mut headers = Vec::new();
         let api_key = self.config.api_key.as_deref().unwrap_or("").trim();
-        let voice = self
-            .config
-            .voice_id
-            .as_deref()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| (!req.voice.trim().is_empty()).then_some(req.voice.as_str()))
+        let voice = (!req.voice.trim().is_empty())
+            .then_some(req.voice.trim())
+            .or_else(|| {
+                self.config
+                    .voice_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+            })
             .unwrap_or("pt-BR-FranciscaNeural");
 
         match self.kind {
@@ -272,10 +285,9 @@ impl CommercialTtsAdapter {
                     headers.push(("xi-api-key".to_owned(), api_key.to_owned()));
                 }
                 headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
-                headers.push(("Accept".to_owned(), "audio/wav".to_owned()));
                 let body = serde_json::json!({
                     "text": req.text,
-                    "model_id": if req.model_id.trim().is_empty() { "eleven_multilingual_v2" } else { &req.model_id }
+                    "model_id": if req.model_id.trim().is_empty() { "eleven_flash_v2_5" } else { req.model_id.trim() }
                 })
                 .to_string();
                 (headers, body)
@@ -487,15 +499,30 @@ impl TtsProvider for CommercialTtsAdapter {
             ));
         }
 
-        let size = std::fs::metadata(&out_wav).map_or(0, |m| m.len());
-        if size < 44 {
+        let raw_audio = std::fs::read(&out_wav).map_err(|err| {
+            let _ = std::fs::remove_file(&out_wav);
+            VoiceError::recoverable(
+                self.kind.id(),
+                format!(
+                    "Falha ao ler áudio retornado por '{}': {err}",
+                    self.kind.id()
+                ),
+            )
+        })?;
+        let (wav_bytes, format) = match normalize_remote_audio_to_wav(self.kind, &raw_audio) {
+            Ok(ok) => ok,
+            Err(err) => {
+                let _ = std::fs::remove_file(&out_wav);
+                return Err(err);
+            }
+        };
+        if wav_bytes.len() != raw_audio.len()
+            && let Err(err) = std::fs::write(&out_wav, &wav_bytes)
+        {
             let _ = std::fs::remove_file(&out_wav);
             return Err(VoiceError::recoverable(
                 self.kind.id(),
-                format!(
-                    "TTS remoto '{}' retornou áudio vazio ou inválido ({size} bytes)",
-                    self.kind.id()
-                ),
+                format!("Falha ao gravar WAV convertido: {err}"),
             ));
         }
 
@@ -503,13 +530,127 @@ impl TtsProvider for CommercialTtsAdapter {
         Ok(SynthesisResult {
             provider_id: self.kind.id().to_owned(),
             wav_path: out_wav,
-            format: AudioFormat {
-                sample_rate_hz: 24_000,
-                channels: 1,
-                bits_per_sample: 16,
-            },
+            format,
             latency_ms,
             cache_hit: false,
         })
     }
+}
+
+/// Validates audio bytes returned by a remote TTS provider and converts raw 16-bit mono PCM
+/// (e.g. `ElevenLabs` `pcm_22050` or Amazon Polly `pcm` 16 kHz) into a standard RIFF/WAV file
+/// suitable for both browser `<audio>` preview and `TeamSpeak` Opus streaming.
+pub fn normalize_remote_audio_to_wav(
+    kind: CommercialTtsKind,
+    raw: &[u8],
+) -> Result<(Vec<u8>, AudioFormat), VoiceError> {
+    if raw.len() < 44 {
+        return Err(VoiceError::recoverable(
+            kind.id(),
+            format!(
+                "TTS remoto '{}' retornou áudio vazio ou inválido ({} bytes)",
+                kind.id(),
+                raw.len()
+            ),
+        ));
+    }
+
+    // Reject JSON/HTML error payloads masquerading as 200 OK responses.
+    let trimmed_start = raw.iter().copied().find(|b| !b.is_ascii_whitespace());
+    if matches!(trimmed_start, Some(b'{' | b'[' | b'<')) {
+        return Err(VoiceError::recoverable(
+            kind.id(),
+            format!(
+                "TTS remoto '{}' retornou texto/JSON/HTML em vez de áudio válido",
+                kind.id()
+            ),
+        ));
+    }
+
+    // 1. Already a valid RIFF/WAVE container (Azure Speech, Custom Remote, or WAV proxy).
+    if raw.len() >= 44 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
+        let channels = u8::try_from(u16::from_le_bytes([raw[22], raw[23]]))
+            .unwrap_or(1)
+            .max(1);
+        let sample_rate_hz = u32::from_le_bytes([raw[24], raw[25], raw[26], raw[27]]).max(8_000);
+        let bits_per_sample = u8::try_from(u16::from_le_bytes([raw[34], raw[35]]))
+            .unwrap_or(16)
+            .max(16);
+        return Ok((
+            raw.to_vec(),
+            AudioFormat {
+                sample_rate_hz,
+                channels,
+                bits_per_sample,
+            },
+        ));
+    }
+
+    // 2. Reject compressed formats (MP3/OGG/FLAC) explicitly so unplayable bytes never reach playback.
+    let is_mp3 = raw.starts_with(b"ID3") || (raw[0] == 0xFF && (raw[1] & 0xE0) == 0xE0);
+    if is_mp3 || raw.starts_with(b"OggS") || raw.starts_with(b"fLaC") {
+        return Err(VoiceError::recoverable(
+            kind.id(),
+            format!(
+                "TTS remoto '{}' retornou áudio comprimido não suportado diretamente; configure saída WAV ou PCM 16-bit",
+                kind.id()
+            ),
+        ));
+    }
+
+    // 3. Raw signed 16-bit little-endian mono PCM (ElevenLabs `pcm_22050`, Amazon Polly `pcm` 16 kHz).
+    let pcm_sample_rate = match kind {
+        CommercialTtsKind::ElevenLabs => Some(22_050u32),
+        CommercialTtsKind::AmazonPolly => Some(16_000u32),
+        CommercialTtsKind::AzureSpeech | CommercialTtsKind::CustomRemote => None,
+    };
+    if let Some(sample_rate_hz) = pcm_sample_rate {
+        let aligned_len = raw.len() & !1;
+        if aligned_len < 320 {
+            return Err(VoiceError::recoverable(
+                kind.id(),
+                format!("Áudio PCM retornado por '{}' é curto demais", kind.id()),
+            ));
+        }
+        let wav = wrap_pcm16_mono_as_wav(&raw[..aligned_len], sample_rate_hz);
+        return Ok((
+            wav,
+            AudioFormat {
+                sample_rate_hz,
+                channels: 1,
+                bits_per_sample: 16,
+            },
+        ));
+    }
+
+    Err(VoiceError::recoverable(
+        kind.id(),
+        format!(
+            "TTS remoto '{}' retornou formato de áudio desconhecido (esperado RIFF/WAVE)",
+            kind.id()
+        ),
+    ))
+}
+
+#[must_use]
+pub fn wrap_pcm16_mono_as_wav(pcm_le_bytes: &[u8], sample_rate_hz: u32) -> Vec<u8> {
+    let data_len = u32::try_from(pcm_le_bytes.len()).unwrap_or(u32::MAX - 36);
+    let riff_len = 36u32.saturating_add(data_len);
+    let byte_rate = sample_rate_hz.saturating_mul(2);
+    let mut wav = Vec::with_capacity(44 + pcm_le_bytes.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate_hz.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm_le_bytes[..data_len as usize]);
+    wav
 }

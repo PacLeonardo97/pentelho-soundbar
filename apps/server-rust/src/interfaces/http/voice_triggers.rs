@@ -307,7 +307,7 @@ pub async fn patch_voice_settings(
     State(state): State<AppState>,
     Json(mut settings): Json<VoiceSettings>,
 ) -> AppResult<Json<VoiceSettings>> {
-    validate_voice_settings(&mut settings)?;
+    validate_voice_settings(&state, &mut settings)?;
     let previous = state.voice.repo().get_settings().ok();
     let saved = state.voice.repo().save_settings(&settings)?;
     state.voice.apply_settings_live(&saved);
@@ -509,6 +509,13 @@ pub async fn update_voice_provider_config(
         .voice
         .repo()
         .save_provider_config(&cat, &provider_id, body.enabled, &data)?;
+    if cat == "tts" {
+        state.voice.sync_commercial_tts_providers();
+    }
+    state.broadcast(
+        "voice_engine.providers.updated",
+        json!({ "category": saved.category, "providerId": saved.provider_id }),
+    );
 
     Ok(Json(VoiceProviderConfigResponse {
         category: saved.category,
@@ -572,19 +579,13 @@ pub async fn synthesize_standalone_tts(
         settings.tts_speed = s.clamp(0.25, 4.0);
     }
 
-    let provider_used = settings.tts_provider.clone();
-    let req = crate::domain::voice::ports::TtsSynthesisRequest {
-        text: text.to_owned(),
-        provider: settings.tts_provider,
-        model: settings.tts_model,
-        voice: settings.tts_voice,
-        speed: settings.tts_speed,
-        volume: settings.tts_volume,
-    };
+    let text_owned = text.to_owned();
     let voice_svc = state.voice.clone();
-    let res = tokio::task::spawn_blocking(move || voice_svc.synthesize_tts(&req))
-        .await
-        .map_err(|err| AppError::internal(format!("Falha no worker TTS: {err}")))??;
+    let (res, provider_used) = tokio::task::spawn_blocking(move || {
+        voice_svc.synthesize_tts_with_fallback_and_provider(&text_owned, &settings)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("Falha no worker TTS: {err}")))??;
 
     let bytes = std::fs::read(&res.wav_path)
         .map_err(|err| AppError::internal(format!("Falha ao ler WAV sintetizado: {err}")))?;
@@ -1193,7 +1194,7 @@ fn sanitize_trigger_input(input: &mut VoiceTriggerInput) {
     input.response_tts = input.response_tts.trim().to_owned();
 }
 
-fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
+fn validate_voice_settings(state: &AppState, settings: &mut VoiceSettings) -> AppResult<()> {
     settings.language = settings.language.trim().to_owned();
     settings.wake_word_provider = settings.wake_word_provider.trim().to_ascii_lowercase();
     settings.wake_word_model = settings.wake_word_model.trim().to_owned();
@@ -1248,13 +1249,29 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
     if settings.stt_model.is_empty() {
         return Err(AppError::bad_request("Modelo STT obrigatório"));
     }
-    if !matches!(
-        settings.tts_provider.as_str(),
-        "piper" | "espeak-ng" | "espeak"
-    ) {
+    if settings.tts_provider == "espeak" {
+        "espeak-ng".clone_into(&mut settings.tts_provider);
+    }
+    let is_local_tts = matches!(settings.tts_provider.as_str(), "piper" | "espeak-ng");
+    let commercial_kind = CommercialTtsKind::from_id(&settings.tts_provider);
+    if !is_local_tts && commercial_kind.is_none() {
         return Err(AppError::bad_request(
-            "Apenas providers TTS locais offline ('piper' ou 'espeak-ng') são suportados",
+            "Provider TTS não suportado (use 'piper', 'espeak-ng' ou um provider remoto habilitado)",
         ));
+    }
+    if let Some(kind) = commercial_kind {
+        let cfg = state.voice.repo().get_provider_config("tts", kind.id())?;
+        if !cfg.as_ref().is_some_and(|c| c.enabled) {
+            return Err(AppError::bad_request(format!(
+                "Provider TTS '{}' está desativado. Ative e configure-o em Providers & Integrações antes de selecioná-lo.",
+                kind.display_name()
+            )));
+        }
+        if settings.tts_voice.is_empty()
+            && let Some(saved_voice) = cfg.and_then(|c| c.data.voice_id)
+        {
+            settings.tts_voice = saved_voice;
+        }
     }
     if settings.tts_model.is_empty() || settings.tts_voice.is_empty() {
         return Err(AppError::bad_request("Modelo e voz TTS são obrigatórios"));

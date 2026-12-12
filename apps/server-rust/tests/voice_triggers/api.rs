@@ -663,3 +663,199 @@ async fn stage9_live_model_manager_summary_and_safe_switch_rollback() {
     let final_settings = state.voice.repo().get_settings().expect("final");
     assert_eq!(final_settings.tts_model, "pt_BR-faber-medium");
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::items_after_statements)]
+async fn commercial_tts_settings_lab_wake_word_and_fallback_work_end_to_end() {
+    use soundbot_server::domain::voice::engine::{
+        AudioFormat, ProviderCapabilities, ProviderCategory, ProviderHealth,
+        ProviderLifecycleState, SynthesisRequest, SynthesisResult, TtsProvider, VoiceError,
+    };
+    use soundbot_server::domain::voice::tts_commercial::wrap_pcm16_mono_as_wav;
+    use std::sync::{Arc, Mutex};
+
+    let (state, dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_as(&app, "admin", "secret123").await;
+
+    // 1. Selecting ElevenLabs BEFORE enabling it in Providers & Integrações is rejected (400).
+    let (_, _, mut settings_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    settings_json["ttsEnabled"] = json!(true);
+    settings_json["ttsProvider"] = json!("elevenlabs");
+    settings_json["ttsModel"] = json!("eleven_flash_v2_5");
+    settings_json["ttsVoice"] = json!("21m00Tcm4TlvDq8ikWAM");
+    let (status, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings_json.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 2. Enable & configure ElevenLabs via PUT /engine/providers/tts/elevenlabs/config.
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/voice-triggers/engine/providers/tts/elevenlabs/config",
+        Some(&cookie),
+        Some(json!({
+            "enabled": true,
+            "endpointUrl": "https://api.elevenlabs.io/v1/text-to-speech",
+            "apiKey": "sk-test-elevenlabs-key",
+            "voiceId": "21m00Tcm4TlvDq8ikWAM",
+            "timeoutMs": 8000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Now PATCH /api/voice-triggers/settings accepts elevenlabs + eleven_flash_v2_5 + Voice ID!
+    let (status, _, saved) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/voice-triggers/settings",
+        Some(&cookie),
+        Some(settings_json),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["ttsProvider"], "elevenlabs");
+    assert_eq!(saved["ttsModel"], "eleven_flash_v2_5");
+    assert_eq!(saved["ttsVoice"], "21m00Tcm4TlvDq8ikWAM");
+
+    // 4. Register a test ElevenLabs TtsProvider capturing the exact SynthesisRequest.
+    let seen_requests: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let wav_file = dir.path().join("elevenlabs-test.wav");
+    let wav_bytes = wrap_pcm16_mono_as_wav(&vec![0u8; 640], 22_050);
+    std::fs::write(&wav_file, &wav_bytes).expect("write wav");
+
+    struct CaptureElevenLabs {
+        seen: Arc<Mutex<Vec<(String, String, String)>>>,
+        wav_path: std::path::PathBuf,
+        fail: bool,
+    }
+    impl TtsProvider for CaptureElevenLabs {
+        fn id(&self) -> &'static str {
+            "elevenlabs"
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                streaming: true,
+                offline: false,
+                supports_custom_models: false,
+                commercial_opt_in: true,
+                languages: vec!["pt-BR".to_owned()],
+                sample_rates_hz: vec![22_050],
+            }
+        }
+        fn health(&self) -> ProviderHealth {
+            ProviderHealth {
+                provider_id: "elevenlabs".to_owned(),
+                display_name: "ElevenLabs".to_owned(),
+                category: ProviderCategory::Tts,
+                state: ProviderLifecycleState::Configured,
+                capabilities: self.capabilities(),
+                latency_ms: Some(12),
+                detail: None,
+                last_error: None,
+            }
+        }
+        fn synthesize(&self, req: &SynthesisRequest) -> Result<SynthesisResult, VoiceError> {
+            self.seen.lock().expect("lock").push((
+                req.text.clone(),
+                req.model_id.clone(),
+                req.voice.clone(),
+            ));
+            if self.fail {
+                return Err(VoiceError::recoverable("elevenlabs", "simulated 503"));
+            }
+            Ok(SynthesisResult {
+                provider_id: "elevenlabs".to_owned(),
+                wav_path: self.wav_path.clone(),
+                format: AudioFormat {
+                    sample_rate_hz: 22_050,
+                    channels: 1,
+                    bits_per_sample: 16,
+                },
+                latency_ms: 12,
+                cache_hit: false,
+            })
+        }
+    }
+
+    state
+        .voice
+        .provider_registry()
+        .register_tts(Arc::new(CaptureElevenLabs {
+            seen: seen_requests.clone(),
+            wav_path: wav_file.clone(),
+            fail: false,
+        }));
+
+    // 5. Test Lab (POST /engine/tts/synthesize) uses saved ElevenLabs provider + eleven_flash_v2_5!
+    let (status, _, lab_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice-triggers/engine/tts/synthesize",
+        Some(&cookie),
+        Some(json!({ "text": "Como posso ajudar?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lab_res["provider"], "elevenlabs");
+    assert_eq!(lab_res["mimeType"], "audio/wav");
+
+    // 6. Wake-word & spoken responses (synthesize_tts_with_fallback) also use ElevenLabs!
+    let current_settings = state.voice.repo().get_settings().expect("settings");
+    let synth = state
+        .voice
+        .synthesize_tts_with_fallback("Pausando a música.", &current_settings)
+        .expect("wake/action tts via elevenlabs");
+    assert_eq!(synth.wav_path, wav_file);
+
+    let captured = seen_requests.lock().expect("lock").clone();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(
+        captured[0],
+        (
+            "Como posso ajudar?".to_owned(),
+            "eleven_flash_v2_5".to_owned(),
+            "21m00Tcm4TlvDq8ikWAM".to_owned()
+        )
+    );
+    assert_eq!(
+        captured[1],
+        (
+            "Pausando a música.".to_owned(),
+            "eleven_flash_v2_5".to_owned(),
+            "21m00Tcm4TlvDq8ikWAM".to_owned()
+        )
+    );
+
+    // 7. When ElevenLabs fails and ttsFallbackEnabled = true, falls back cleanly to local Piper/eSpeak.
+    state
+        .voice
+        .provider_registry()
+        .register_tts(Arc::new(CaptureElevenLabs {
+            seen: seen_requests,
+            wav_path: wav_file,
+            fail: true,
+        }));
+    let (_fb_res, fb_provider) = state
+        .voice
+        .synthesize_tts_with_fallback_and_provider("Fallback local", &current_settings)
+        .expect("fallback must succeed via MockTts piper/espeak");
+    assert!(
+        fb_provider == "piper" || fb_provider == "espeak-ng",
+        "expected local fallback provider, got {fb_provider}"
+    );
+}

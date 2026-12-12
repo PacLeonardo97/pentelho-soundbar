@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,9 @@ use crate::domain::voice::trigger_engine::{
     TriggerEngine, TriggerEvaluationContext, TriggerMatch, TriggerRejection,
 };
 use crate::domain::voice::tts::LocalTtsService;
+use crate::domain::voice::tts_commercial::{
+    CommercialTtsAdapter, CommercialTtsConfig, CommercialTtsKind,
+};
 use crate::domain::voice::vad::EarshotVadSegmenter;
 use crate::domain::voice::vosk::{VoskRecognizer, VoskSttProvider, build_restricted_grammar};
 use crate::domain::voice::wake_word::{VoskWakeWordDetector, WakeWordState};
@@ -177,6 +180,7 @@ pub struct VoiceTriggerService {
     whisper: Arc<WhisperRecognizer>,
     native_kws: Arc<NativeAcousticKwsDetector>,
     tts: Arc<dyn LocalTtsSynthesizer>,
+    tts_output_dir: PathBuf,
     decoder: Arc<dyn VoiceAudioDecoder>,
     registry: VoiceProviderRegistry,
     model_manager: Arc<Mutex<ModelManager>>,
@@ -193,9 +197,11 @@ impl VoiceTriggerService {
             Arc::new(LocalTtsService::from_env(data_root)),
             Arc::new(StreamforgeVoiceAudioDecoder::new()),
         );
+        svc.tts_output_dir = data_root.join("tts-cache");
         let native_kws = Arc::new(NativeAcousticKwsDetector::from_env(data_root));
         svc.registry.register_kws(native_kws.clone());
         svc.native_kws = native_kws;
+        svc.sync_commercial_tts_providers();
         svc
     }
 
@@ -285,12 +291,13 @@ impl VoiceTriggerService {
             tts: tts.clone(),
         }));
 
-        Self {
+        let svc = Self {
             repo: VoiceTriggersRepository::new(db),
             recognizer,
             whisper,
             native_kws,
             tts,
+            tts_output_dir: std::env::temp_dir().join("soundbot-remote-tts"),
             decoder,
             registry,
             model_manager: Arc::new(Mutex::new(ModelManager::new())),
@@ -300,6 +307,37 @@ impl VoiceTriggerService {
                 engine: TriggerEngine::new(),
                 orchestrator: VoiceSessionOrchestrator::default(),
             })),
+        };
+        svc.sync_commercial_tts_providers();
+        svc
+    }
+
+    /// Loads persisted opt-in commercial/remote TTS provider configurations from SQLite
+    /// and registers their `TtsProvider` adapters in `VoiceProviderRegistry`.
+    pub fn sync_commercial_tts_providers(&self) {
+        for kind in [
+            CommercialTtsKind::ElevenLabs,
+            CommercialTtsKind::AzureSpeech,
+            CommercialTtsKind::AmazonPolly,
+            CommercialTtsKind::CustomRemote,
+        ] {
+            let adapter = match self.repo.get_provider_config("tts", kind.id()) {
+                Ok(Some(stored)) => CommercialTtsAdapter::new(
+                    kind,
+                    CommercialTtsConfig {
+                        enabled: stored.enabled,
+                        endpoint_url: stored.data.endpoint_url,
+                        api_key: stored.data.api_key,
+                        region: stored.data.region,
+                        voice_id: stored.data.voice_id,
+                        timeout_ms: stored.data.timeout_ms,
+                    },
+                )
+                .with_output_dir(self.tts_output_dir.clone()),
+                _ => CommercialTtsAdapter::disabled(kind)
+                    .with_output_dir(self.tts_output_dir.clone()),
+            };
+            self.registry.register_tts(Arc::new(adapter));
         }
     }
 
@@ -574,9 +612,23 @@ impl VoiceTriggerService {
         text: &str,
         settings: &VoiceSettings,
     ) -> AppResult<TtsSynthesisResult> {
+        let (res, _provider) = self.synthesize_tts_with_fallback_and_provider(text, settings)?;
+        Ok(res)
+    }
+
+    /// Synthesizes `text` using the selected TTS provider from `VoiceProviderRegistry` (local or
+    /// enabled commercial/remote) and returns `(result, effective_provider_id)`.
+    /// When `settings.tts_fallback_enabled` is true, commercial failures fall back to `piper` then
+    /// `espeak-ng`, and `piper` failures fall back to `espeak-ng`.
+    pub fn synthesize_tts_with_fallback_and_provider(
+        &self,
+        text: &str,
+        settings: &VoiceSettings,
+    ) -> AppResult<(TtsSynthesisResult, String)> {
+        let primary_provider_id = settings.tts_provider.trim().to_ascii_lowercase();
         let primary_req = SynthesisRequest {
             text: text.to_owned(),
-            provider_id: settings.tts_provider.clone(),
+            provider_id: primary_provider_id.clone(),
             model_id: settings.tts_model.clone(),
             voice: settings.tts_voice.clone(),
             language: settings.language.clone(),
@@ -584,7 +636,7 @@ impl VoiceTriggerService {
             volume: settings.tts_volume,
             speaker_id: None,
         };
-        let primary_result = if let Some(provider) = self.registry.get_tts(&settings.tts_provider) {
+        let primary_result = if let Some(provider) = self.registry.get_tts(&primary_provider_id) {
             provider
                 .synthesize(&primary_req)
                 .map(|res| TtsSynthesisResult {
@@ -595,7 +647,7 @@ impl VoiceTriggerService {
         } else {
             self.tts.synthesize(&TtsSynthesisRequest {
                 text: text.to_owned(),
-                provider: settings.tts_provider.clone(),
+                provider: primary_provider_id.clone(),
                 model: settings.tts_model.clone(),
                 voice: settings.tts_voice.clone(),
                 speed: settings.tts_speed,
@@ -604,38 +656,55 @@ impl VoiceTriggerService {
         };
 
         match primary_result {
-            Ok(res) => Ok(res),
-            Err(primary_err)
-                if settings.tts_fallback_enabled
-                    && !settings.tts_provider.eq_ignore_ascii_case("espeak-ng") =>
-            {
-                tracing::warn!(
-                    target: "soundbot::voice::tts",
-                    primary_provider = %settings.tts_provider,
-                    fallback_provider = "espeak-ng",
-                    error = %primary_err,
-                    "primary TTS provider failed; falling back to espeak-ng"
-                );
-                if let Some(fallback_provider) = self.registry.get_tts("espeak-ng") {
-                    fallback_provider
-                        .synthesize(&SynthesisRequest {
+            Ok(res) => Ok((res, primary_provider_id)),
+            Err(primary_err) if settings.tts_fallback_enabled => {
+                let fallbacks: &[&str] =
+                    if primary_provider_id == "espeak-ng" || primary_provider_id == "espeak" {
+                        &[]
+                    } else if primary_provider_id == "piper" {
+                        &["espeak-ng"]
+                    } else {
+                        &["piper", "espeak-ng"]
+                    };
+
+                for &fb_id in fallbacks {
+                    tracing::warn!(
+                        target: "soundbot::voice::tts",
+                        primary_provider = %primary_provider_id,
+                        fallback_provider = fb_id,
+                        error = %primary_err,
+                        "primary TTS provider failed; attempting local fallback"
+                    );
+                    if let Some(fb_provider) = self.registry.get_tts(fb_id) {
+                        let (fb_model, fb_voice) = if fb_id == "piper" {
+                            (
+                                "pt_BR-faber-medium".to_owned(),
+                                "pt_BR-faber-medium".to_owned(),
+                            )
+                        } else {
+                            ("espeak-ng".to_owned(), "pt-br".to_owned())
+                        };
+                        if let Ok(res) = fb_provider.synthesize(&SynthesisRequest {
                             text: text.to_owned(),
-                            provider_id: "espeak-ng".to_owned(),
-                            model_id: "espeak-ng".to_owned(),
-                            voice: "pt-br".to_owned(),
+                            provider_id: fb_id.to_owned(),
+                            model_id: fb_model,
+                            voice: fb_voice,
                             language: settings.language.clone(),
                             speed: settings.tts_speed,
                             volume: settings.tts_volume,
                             speaker_id: None,
-                        })
-                        .map(|res| TtsSynthesisResult {
-                            wav_path: res.wav_path,
-                            latency_ms: res.latency_ms,
-                        })
-                        .map_err(|_| primary_err)
-                } else {
-                    Err(primary_err)
+                        }) {
+                            return Ok((
+                                TtsSynthesisResult {
+                                    wav_path: res.wav_path,
+                                    latency_ms: res.latency_ms,
+                                },
+                                fb_id.to_owned(),
+                            ));
+                        }
+                    }
                 }
+                Err(primary_err)
             }
             Err(err) => Err(err),
         }
