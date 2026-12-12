@@ -6,15 +6,12 @@ import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { voiceSettingsSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
-import { cx } from "../../lib/class-names";
 import type {
   VoiceEngineProviderHealth,
   VoiceModelInfo,
   VoiceSettings as Settings,
 } from "../../types/voiceTriggers";
-import { FieldHelp } from "../Tooltip";
 import { Alert, Button, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
 
 const ELEVENLABS_MODELS = [
   { id: "eleven_flash_v2_5", name: "Eleven Flash v2.5 (Baixa latência · pt-BR)" },
@@ -769,20 +766,17 @@ function RemoteTtsModelAndVoiceFields({
     <>
       {ttsProvider === "elevenlabs" ? (
         <label className="grid content-start gap-2" htmlFor="voice-tts-model">
-          <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-            Modelo ElevenLabs
-            <FieldHelp
-              label="Modelo ElevenLabs"
-              text="Modelo remoto do ElevenLabs (eleven_flash_v2_5 oferece menor latência para respostas em tempo real)."
-            />
-          </span>
           <form.AppField name="ttsModel">
             {(input) => {
               const current = input.state.value;
               const hasCurrent = ELEVENLABS_MODELS.some((m) => m.id === current);
 
               return (
-                <input.SelectInput id="voice-tts-model" className={field}>
+                <input.SelectInput
+                  id="voice-tts-model"
+                  label="Modelo ElevenLabs"
+                  tooltip="Modelo remoto do ElevenLabs (eleven_flash_v2_5 oferece menor latência para respostas em tempo real)."
+                >
                   {!hasCurrent && current && <option value={current}>{current}</option>}
                   {ELEVENLABS_MODELS.map((model) => (
                     <option key={model.id} value={model.id}>

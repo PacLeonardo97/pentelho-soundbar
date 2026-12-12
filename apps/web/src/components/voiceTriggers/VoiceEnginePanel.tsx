@@ -20,8 +20,8 @@ import type {
   VoiceEngineProviderHealth,
   VoiceEngineSessionSnapshot,
 } from "../../types/voiceTriggers";
-import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
+import { Alert, Button, Empty, Panel, SectionHeading, TextField } from "../ui";
+import { labelText } from "../ui-styles";
 import { ProviderConfigModal } from "./ProviderConfigModal";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
@@ -372,24 +372,19 @@ export function VoiceEngineTestLab() {
 
   return (
     <Panel aria-labelledby="voice-test-lab-title">
-      <SectionHeading
-        id="voice-test-lab-title"
-        title="Laboratório do Voice Engine"
-        description="Teste síntese TTS no navegador e STT/KWS com microfone ou arquivo WAV sem depender do TeamSpeak."
-      />
+      <SectionHeading id="voice-test-lab-title" title="Laboratório do Voice Engine" />
 
       <div className="grid gap-5">
         <div className="grid gap-2">
-          <label className={labelText} htmlFor="engine-tts-preview-text">
-            Testar síntese TTS no navegador
-          </label>
           <div className="flex flex-wrap gap-2">
-            <input
+            <TextField
+              label="Testar síntese TTS no navegador"
               id="engine-tts-preview-text"
               type="text"
-              className={cx(field, "min-w-0 flex-1")}
+              className="min-w-0 flex-1"
               value={ttsText}
               maxLength={500}
+              tooltip="Teste síntese TTS no navegador e STT/KWS com microfone ou arquivo WAV sem depender do TeamSpeak."
               onChange={(event) => setTtsText(event.target.value)}
               placeholder="Digite uma frase para sintetizar…"
             />

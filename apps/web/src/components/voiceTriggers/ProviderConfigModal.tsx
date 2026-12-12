@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Download, KeyRound, ShieldAlert, Upload } from "lucide-react";
+import { CheckCircle2, Download, ShieldAlert, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { useApi } from "../../hooks/useApi";
-import { cx } from "../../lib/class-names";
 import { useVoiceModelDownloads, voiceModelDownloadKey } from "../../state/voice-model-downloads";
 import type {
   VoiceEngineProviderHealth,
@@ -12,8 +11,8 @@ import type {
   VoiceProviderConfig,
 } from "../../types/voiceTriggers";
 import { Modal } from "../Modal";
-import { Alert, Button } from "../ui";
-import { field, labelText } from "../ui-styles";
+import { SelectField } from "../SelectField";
+import { Alert, Button, TextField } from "../ui";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 type ProviderGuide = {
@@ -276,10 +275,9 @@ function CatalogModelQuickDownload({
     <div className="grid gap-3">
       {models.length > 0 && (
         <label className="grid gap-1.5" htmlFor="provider-quick-model-select">
-          <span className={labelText}>Modelo para instalação rápida</span>
-          <select
+          <SelectField
+            label="Modelo para instalação rápida"
             id="provider-quick-model-select"
-            className={field}
             value={effectiveId}
             onChange={(event) => setSelectedId(event.target.value)}
             disabled={isDownloading}
@@ -289,7 +287,7 @@ function CatalogModelQuickDownload({
                 {m.name} ({m.sizeLabel}){m.installed ? " · Instalado" : ""}
               </option>
             ))}
-          </select>
+          </SelectField>
         </label>
       )}
 
@@ -413,11 +411,10 @@ function RemoteProviderForm({
       </div>
 
       <label className="grid gap-1.5" htmlFor="provider-endpoint-url">
-        <span className={labelText}>Endpoint URL (HTTPS obrigatório)</span>
-        <input
+        <TextField
           id="provider-endpoint-url"
+          label="Endpoint URL (HTTPS obrigatório)"
           type="url"
-          className={field}
           value={endpointUrl}
           onChange={(event) => setEndpointUrl(event.target.value)}
           placeholder="https://..."
@@ -426,15 +423,11 @@ function RemoteProviderForm({
       </label>
 
       <label className="grid gap-1.5" htmlFor="provider-api-key">
-        <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-          <KeyRound size={13} />
-          {guide.apiKeyLabel ?? "API Key / Credencial"}
-        </span>
-        <input
+        <TextField
           id="provider-api-key"
+          label={guide.apiKeyLabel ?? "API Key / Credencial"}
           type="password"
           autoComplete="off"
-          className={field}
           value={apiKey}
           onChange={(event) => {
             setApiKey(event.target.value);
@@ -462,42 +455,35 @@ function RemoteProviderForm({
 
       <div className="grid gap-3 sm:grid-cols-2">
         {guide.needsRegion && (
-          <label className="grid gap-1.5" htmlFor="provider-region">
-            <span className={labelText}>Região</span>
-            <input
-              id="provider-region"
-              type="text"
-              className={field}
-              value={region}
-              onChange={(event) => setRegion(event.target.value)}
-              placeholder={guide.regionPlaceholder ?? "Ex.: brazilsouth"}
-            />
-          </label>
-        )}
-        <label className="grid gap-1.5" htmlFor="provider-voice-id">
-          <span className={labelText}>Voice ID / Nome da Voz</span>
-          <input
-            id="provider-voice-id"
+          <TextField
+            label="Região"
+            id="provider-region"
             type="text"
-            className={field}
-            value={voiceId}
-            onChange={(event) => setVoiceId(event.target.value)}
-            placeholder={guide.voicePlaceholder ?? "Ex.: default"}
+            value={region}
+            onChange={(event) => setRegion(event.target.value)}
+            placeholder={guide.regionPlaceholder ?? "Ex.: brazilsouth"}
           />
-        </label>
-        <label className="grid gap-1.5" htmlFor="provider-timeout">
-          <span className={labelText}>Timeout (ms)</span>
-          <input
-            id="provider-timeout"
-            type="number"
-            min={1000}
-            max={60000}
-            step={500}
-            className={field}
-            value={timeoutMs}
-            onChange={(event) => setTimeoutMs(Number(event.target.value) || 8000)}
-          />
-        </label>
+        )}
+
+        <TextField
+          id="provider-voice-id"
+          type="text"
+          label="Voice ID / Nome da Voz"
+          value={voiceId}
+          onChange={(event) => setVoiceId(event.target.value)}
+          placeholder={guide.voicePlaceholder ?? "Ex.: default"}
+        />
+
+        <TextField
+          id="provider-timeout"
+          label="Timeout (ms)"
+          type="number"
+          min={1000}
+          max={60000}
+          step={500}
+          value={timeoutMs}
+          onChange={(event) => setTimeoutMs(Number(event.target.value) || 8000)}
+        />
       </div>
 
       {enabled && (
