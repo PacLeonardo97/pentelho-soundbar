@@ -1,4 +1,4 @@
-import { useStore } from "@tanstack/react-form";
+import { useSelector } from "@tanstack/react-form";
 
 import { SelectField, type SelectFieldProps } from "../components/SelectField";
 import { Switch, type SwitchProps } from "../components/Switch";
@@ -12,7 +12,7 @@ type TextInputProps = Omit<
 
 export function TextInput(props: TextInputProps) {
   const field = useFieldContext<string>();
-  const value = useStore(field.store, (state) => state.value);
+  const value = useSelector(field.store, (state) => state.value);
 
   return (
     <TextField
@@ -27,7 +27,7 @@ export function TextInput(props: TextInputProps) {
 
 export function NumberInput(props: TextInputProps) {
   const field = useFieldContext<number>();
-  const value = useStore(field.store, (state) => state.value);
+  const value = useSelector(field.store, (state) => state.value);
 
   return (
     <TextField
@@ -43,7 +43,7 @@ export function NumberInput(props: TextInputProps) {
 
 export function SelectInput(props: SelectFieldProps) {
   const field = useFieldContext<string>();
-  const value = useStore(field.store, (state) => state.value);
+  const value = useSelector(field.store, (state) => state.value);
 
   return (
     <SelectField
@@ -63,7 +63,7 @@ type TextAreaProps = Omit<
 
 export function TextArea(props: TextAreaProps) {
   const field = useFieldContext<string>();
-  const value = useStore(field.store, (state) => state.value);
+  const value = useSelector(field.store, (state) => state.value);
 
   return (
     <TextField
@@ -81,7 +81,7 @@ type SwitchInputProps = Omit<SwitchProps, "name" | "checked" | "onBlur" | "onCha
 
 export function SwitchInput(props: SwitchInputProps) {
   const field = useFieldContext<boolean>();
-  const checked = useStore(field.store, (state) => state.value);
+  const checked = useSelector(field.store, (state) => state.value);
 
   return (
     <Switch

@@ -1,4 +1,4 @@
-import { useStore } from "@tanstack/react-form";
+import { useSelector } from "@tanstack/react-form";
 import { useCallback, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { z } from "zod";
@@ -28,8 +28,8 @@ export function useVideoSearch() {
       find();
     },
   });
-  const query = useStore(form.store, (s) => s.values.query);
-  const provider = useStore(form.store, (s) => s.values.provider);
+  const query = useSelector(form.store, (s) => s.values.query);
+  const provider = useSelector(form.store, (s) => s.values.provider);
   const find = useCallback(() => {
     const value = form.state.values;
     setParams(

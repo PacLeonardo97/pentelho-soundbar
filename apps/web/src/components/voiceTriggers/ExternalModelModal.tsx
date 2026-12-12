@@ -12,7 +12,7 @@ const externalModelSchema = z.object({
   url: z
     .string()
     .trim()
-    .url("Informe uma URL HTTPS válida (PiperHub, HuggingFace ou Vosk)")
+    .pipe(z.url("Informe uma URL HTTPS válida (PiperHub, HuggingFace ou Vosk)"))
     .refine((value) => value.startsWith("https://"), "A URL deve começar com https://"),
   configUrl: z
     .string()

@@ -582,7 +582,7 @@ function TtsProviderConfigFields({
 
     form.setFieldValue("ttsModel", remoteDefaults.model);
     try {
-      const cfg = await client.fetchQuery({
+      const cfg = await client.query({
         queryKey: ["voice-provider-config", "tts", nextProvider],
         queryFn: ({ signal }) => voiceTriggerApi.getProviderConfig("tts", nextProvider, signal),
       });

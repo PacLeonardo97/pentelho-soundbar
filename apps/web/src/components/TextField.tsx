@@ -149,6 +149,8 @@ function SingleLineTextField(props: SingleLineProps) {
             !state.filled &&
             "placeholder:text-transparent",
           tooltip && "pr-11",
+          rest.type === "number" &&
+            "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
           inputClassName,
         )}
         onFocus={(event: FocusEvent<HTMLInputElement>) => {

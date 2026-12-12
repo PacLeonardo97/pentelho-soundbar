@@ -16,12 +16,12 @@ export interface PrefetchStatus {
 
 const torrentSchema = z.object({
   peers: z.number().int().nonnegative(),
-  downloadBytesPerSecond: z.number().finite().nonnegative(),
-  receivedBytes: z.number().finite().nonnegative(),
-  bufferBytes: z.number().finite().nonnegative(),
-  bufferSeconds: z.number().finite().nonnegative().nullable(),
-  temporaryBytes: z.number().finite().nonnegative(),
-  cacheBytes: z.number().finite().nonnegative(),
+  downloadBytesPerSecond: z.number().nonnegative(),
+  receivedBytes: z.number().nonnegative(),
+  bufferBytes: z.number().nonnegative(),
+  bufferSeconds: z.number().nonnegative().nullable(),
+  temporaryBytes: z.number().nonnegative(),
+  cacheBytes: z.number().nonnegative(),
   swarm: z.string(),
 });
 
@@ -30,8 +30,8 @@ const prefetchSchema = z.object({
   kind: z.string(),
   provider: z.string(),
   status: z.string(),
-  bufferedBytes: z.number().finite().nonnegative(),
-  targetBytes: z.number().finite().nonnegative().nullable().optional(),
+  bufferedBytes: z.number().nonnegative(),
+  targetBytes: z.number().nonnegative().nullable().optional(),
   resolution: z.string().nullable().optional(),
   fps: z.number().int().nonnegative().nullable().optional(),
   torrent: torrentSchema.nullable().optional(),

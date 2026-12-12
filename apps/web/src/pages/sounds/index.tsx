@@ -1,5 +1,5 @@
 import type { Sound } from "@soundbot/shared";
-import { useStore } from "@tanstack/react-form";
+import { useSelector } from "@tanstack/react-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AudioLines, Upload } from "lucide-react";
 import { useState } from "react";
@@ -57,7 +57,7 @@ export function Sounds() {
       form.reset();
     },
   });
-  const files = useStore(form.store, (state) => state.values.files);
+  const files = useSelector(form.store, (state) => state.values.files);
   const setFiles = (files: File[]) => {
     form.setFieldValue("files", files);
     mutation.reset();

@@ -1,4 +1,4 @@
-import { useStore } from "@tanstack/react-form";
+import { useSelector } from "@tanstack/react-form";
 import { FileVideo, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { z } from "zod";
@@ -36,7 +36,7 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
       if (value.file && (await model.upload(value.file, value.title, value.description))) onClose();
     },
   });
-  const file = useStore(form.store, (state) => state.values.file);
+  const file = useSelector(form.store, (state) => state.values.file);
   const [dragging, setDragging] = useState(false);
 
   function select(next: File | undefined) {

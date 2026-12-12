@@ -24,6 +24,7 @@ export default [
       "logs/**",
       "tmp/**",
       "**/package-lock.json",
+      "apps/server-rust/.venv/**",
     ],
   },
   ...base,

@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode } from "react";
+import type { ReactNode, SubmitEvent } from "react";
 
 import { cx } from "../../lib/class-names";
 
@@ -12,7 +12,7 @@ export function Panel({
   children: ReactNode;
   className?: string;
   as?: "section" | "div" | "form";
-  onSubmit?: (e: FormEvent<HTMLFormElement>) => void;
+  onSubmit?: (e: SubmitEvent<HTMLFormElement>) => void;
   "aria-labelledby"?: string;
 }) {
   return (
