@@ -9,6 +9,7 @@ import { Action } from "../../components/Action";
 import { MediaHistory } from "../../components/history/MediaHistory";
 import { MusicPlayer } from "../../components/music/MusicPlayer";
 import { MediaQueue } from "../../components/queue/MediaQueue";
+import { Slider } from "../../components/Slider";
 import { Alert, Button, Empty, PageHeader, Panel, TextField } from "../../components/ui";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
@@ -147,18 +148,18 @@ export function Sounds() {
                 </div>
                 <label className="grid gap-2 text-sm text-slate-300">
                   Volume {x.volume}%
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    className="w-full accent-blue-500"
+                  <Slider
+                    min={0}
+                    max={100}
                     defaultValue={x.volume}
                     onPointerUp={(event) =>
                       change.mutate(
                         {
                           path: `/sounds/${x.id}`,
                           method: "PATCH",
-                          body: { volume: Number(event.currentTarget.value) },
+                          body: {
+                            volume: Number(event.currentTarget.value),
+                          },
                         },
                         { onError: (error) => alert(error.message) },
                       )
@@ -168,7 +169,9 @@ export function Sounds() {
                         {
                           path: `/sounds/${x.id}`,
                           method: "PATCH",
-                          body: { volume: Number(event.currentTarget.value) },
+                          body: {
+                            volume: Number(event.currentTarget.value),
+                          },
                         },
                         { onError: (error) => alert(error.message) },
                       )

@@ -25,6 +25,7 @@ import type { QueueItem } from "../../types/music";
 import type { VideoStatus } from "../../types/video";
 import { videoProvider, videoStates, videoTime } from "../../types/video";
 import { MusicElapsed } from "../music/MusicControls";
+import { Slider } from "../Slider";
 import { Button, Panel, SectionHeading } from "../ui";
 import { videoTone } from "../ui-styles";
 import { TorrentStats } from "./TorrentStats";
@@ -333,11 +334,9 @@ function PlayerSliders({ model }: { model: VideoModel }) {
         <span id="video-seek-label" className="flex justify-between text-sm text-slate-300">
           Posição <strong className="tabular-nums">{videoTime(seek)}</strong>
         </span>
-        <input
+        <Slider
           aria-labelledby="video-seek-label"
-          className={videoTone.range}
-          type="range"
-          min="0"
+          min={0}
           max={status?.duration ?? 0}
           value={seek}
           disabled={!status?.currentVideo || !status.seekable || !status.duration}
@@ -353,12 +352,10 @@ function PlayerSliders({ model }: { model: VideoModel }) {
           </span>
           <strong className="tabular-nums">{volume}%</strong>
         </span>
-        <input
+        <Slider
           aria-labelledby="video-volume-label"
-          className={videoTone.range}
-          type="range"
-          min="0"
-          max="100"
+          min={0}
+          max={100}
           value={volume}
           disabled={model.busy}
           onChange={(event) => setVolume(Number(event.target.value))}

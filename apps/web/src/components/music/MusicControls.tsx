@@ -10,6 +10,7 @@ import { usePlaybackTimeline } from "../../state/playback-timeline";
 import type { PlaybackStatus, QueueItem } from "../../types/music";
 import type { VideoItem } from "../../types/video";
 import { videoProvider, videoTime } from "../../types/video";
+import { Slider } from "../Slider";
 import { Button } from "../ui";
 
 export function MusicElapsed({ current }: { current: QueueItem }) {
@@ -66,22 +67,20 @@ export function MusicVolume() {
   }
 
   return (
-    <label className="grid min-w-0 gap-3">
+    <>
       <span className="flex justify-between gap-2.5 text-sm text-slate-300">
         Volume da música <strong>{value}%</strong>
       </span>
-      <input
-        className="w-full accent-blue-500"
-        type="range"
-        min="0"
-        max="100"
+      <Slider
+        min={0}
+        max={100}
         value={value}
         onChange={(event) => setDraft(Number(event.target.value))}
         onPointerUp={() => void submit()}
         onKeyUp={() => void submit()}
         onBlur={() => void submit()}
       />
-    </label>
+    </>
   );
 }
 
