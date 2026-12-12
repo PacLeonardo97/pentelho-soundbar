@@ -1058,6 +1058,102 @@ fn commercial_tts_audio_normalizer_wraps_pcm_and_rejects_invalid_payloads() {
 }
 
 #[test]
+fn kws_handles_teamspeak_unk_noise_and_single_phrase_while_rejecting_casual_speech() {
+    use soundbot_server::domain::voice::engine::ActivationPolicy;
+    use soundbot_server::domain::voice::wake_word::evaluate_wake_word_text;
+
+    // Isolated mode: allows exact wake word and at most 1 leading/trailing [unk] breath/mic-click.
+    assert_eq!(
+        evaluate_wake_word_text("pentelho", "Pentelho", ActivationPolicy::Isolated),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text("[unk] pentelho", "Pentelho", ActivationPolicy::Isolated),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text("pentelho [unk]", "Pentelho", ActivationPolicy::Isolated),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] pentelho [unk]",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (true, None)
+    );
+    // Isolated mode rejects multi-word sentences or wake word in the middle of speech.
+    assert_eq!(
+        evaluate_wake_word_text(
+            "pentelho [unk] [unk]",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] [unk] pentelho",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "esse cara é pentelho",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (false, None)
+    );
+
+    // SinglePhrase mode: allows optional 1 leading [unk] + wake word + trailing [unk] command speech.
+    assert_eq!(
+        evaluate_wake_word_text(
+            "pentelho [unk] [unk] [unk]",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] pentelho [unk] [unk]",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "pentelho toca musica",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (true, Some("toca musica".to_owned()))
+    );
+    // SinglePhrase still rejects wake word embedded after multiple [unk] or real words.
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] [unk] pentelho [unk]",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "esse cara é pentelho",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (false, None)
+    );
+}
+
+#[test]
 fn stage10_native_voice_runtime_operates_with_zero_python_dependency() {
     use soundbot_server::domain::voice::bootstrap::resolve_piper_bin;
     use soundbot_server::domain::voice::engine::{

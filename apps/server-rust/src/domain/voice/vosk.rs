@@ -59,7 +59,9 @@ for raw_line in sys.stdin:
         text = (res.get("text") or "").strip()
         words = res.get("result") or []
         if words:
-            confs = [float(w["conf"]) for w in words if "conf" in w]
+            real_words = [w for w in words if (w.get("word") or "") != "[unk]" and "conf" in w]
+            target_words = real_words if real_words else [w for w in words if "conf" in w]
+            confs = [float(w["conf"]) for w in target_words]
             conf = (sum(confs) / len(confs)) if confs else None
         else:
             conf = None

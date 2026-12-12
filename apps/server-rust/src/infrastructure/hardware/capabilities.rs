@@ -174,10 +174,6 @@ impl HardwareCapabilities {
         Fut: std::future::Future<Output = AppResult<Self>>,
     {
         if !refresh && let Some(snapshot) = Self::load(db)? {
-            tracing::info!(
-                count = snapshot.entries.len(),
-                "Hardware capabilities loaded from SQLite"
-            );
             return Ok(snapshot);
         }
         let start = std::time::Instant::now();

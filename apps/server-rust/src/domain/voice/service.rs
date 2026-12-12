@@ -1327,6 +1327,22 @@ impl VoiceTriggerService {
                     self.report_voice_error(&error, None);
                     AppError::from(error)
                 })?;
+            if dev_log {
+                let pcm_peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+                tracing::info!(
+                    speaker_id = frame.speaker_id,
+                    kws_provider = kws_id,
+                    ?policy,
+                    detected = kws_res.detected,
+                    score = ?kws_res.score,
+                    threshold = crate::domain::voice::wake_word::kws_confidence_threshold(
+                        settings.wake_word_sensitivity
+                    ),
+                    pcm_peak,
+                    latency_ms = kws_res.latency_ms,
+                    "[DEV][VOICE] resultado KWS"
+                );
+            }
             if !kws_res.detected {
                 return Ok(vec![LiveVoiceOutcome::Rejected(
                     TriggerRejection::WakeWordMissing,
