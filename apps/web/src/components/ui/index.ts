@@ -1,3 +1,5 @@
+export { FileInput, type FileInputProps } from "../FileInput";
+export { Slider, type SliderProps } from "../Slider";
 export { Switch, type SwitchProps } from "../Switch";
 export { TextField, type TextFieldProps } from "../TextField";
 export { Alert } from "./Alert";

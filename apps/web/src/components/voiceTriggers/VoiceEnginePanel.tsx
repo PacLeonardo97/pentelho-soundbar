@@ -1,15 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Cpu,
-  Mic,
-  Pencil,
-  Play,
-  Radio,
-  RefreshCw,
-  ShieldAlert,
-  Square,
-  Upload,
-} from "lucide-react";
+import { Cpu, Mic, Pencil, Play, Radio, RefreshCw, ShieldAlert, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
@@ -20,7 +10,7 @@ import type {
   VoiceEngineProviderHealth,
   VoiceEngineSessionSnapshot,
 } from "../../types/voiceTriggers";
-import { Alert, Button, Empty, Panel, SectionHeading, TextField } from "../ui";
+import { Alert, Button, Empty, FileInput, Panel, SectionHeading, TextField } from "../ui";
 import { labelText } from "../ui-styles";
 import { ProviderConfigModal } from "./ProviderConfigModal";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
@@ -295,22 +285,18 @@ function VoiceEngineAudioTester() {
         Testar STT e Wake Word com microfone ou arquivo WAV (PCM 16-bit)
       </label>
       <div className="flex flex-wrap items-center gap-2">
-        <label
-          htmlFor="engine-wav-upload"
-          className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#3a4860] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#232d3f]"
-        >
-          <Upload size={14} />
-          {wavName ? wavName : "Selecionar arquivo .wav"}
-        </label>
-        <input
+        <FileInput
           id="engine-wav-upload"
-          type="file"
+          variant="button"
           accept=".wav,audio/wav"
-          className="sr-only"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
+          label={wavName || "Selecionar arquivo .wav"}
+          onFilesChange={(files) => {
+            const file = files[0];
+
             if (!file) return;
+
             setWavName(file.name);
+
             void readFileAsBase64(file).then(setWavBase64);
           }}
         />

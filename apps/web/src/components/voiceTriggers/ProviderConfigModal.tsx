@@ -13,7 +13,7 @@ import type {
 import { Modal } from "../Modal";
 import { SelectField } from "../SelectField";
 import { Switch } from "../Switch";
-import { Alert, Button, TextField } from "../ui";
+import { Alert, Button, FileInput, TextField } from "../ui";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 type ProviderGuide = {
@@ -183,23 +183,19 @@ function NativeKwsQuickImport({ onClose }: { onClose: () => void }) {
   return (
     <div className="grid gap-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        <label
-          htmlFor="provider-kws-wav-input"
-          className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#3a4860] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#232d3f]"
-        >
-          <Upload size={14} />
-          {fileName ?? "Selecionar amostra .wav (ex.: pentelho_1.wav)"}
-        </label>
-        <input
+        <FileInput
           id="provider-kws-wav-input"
-          type="file"
+          variant="button"
           accept=".wav,.rpw,.onnx,audio/wav"
-          className="sr-only"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
+          label={fileName ?? "Selecionar amostra .wav (ex.: pentelho_1.wav)"}
+          onFilesChange={(files) => {
+            const file = files[0];
+
             if (!file) return;
+
             setDoneMsg(null);
             setFileName(file.name);
+
             void readWavAsBase64(file).then(setFileBase64);
           }}
         />

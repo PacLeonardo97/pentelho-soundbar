@@ -1,6 +1,6 @@
 import { useSelector } from "@tanstack/react-form";
 import { FileVideo, Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { z } from "zod";
 
 import { useVideoUpload } from "../../features/video/hooks";
@@ -9,7 +9,7 @@ import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { videoSize } from "../../types/video";
 import { Modal } from "../Modal";
-import { Button, Tabs } from "../ui";
+import { Button, FileInput, Tabs } from "../ui";
 import { TorrentForm } from "./TorrentForm";
 
 const acceptedVideoTypes = ".mp4,.mkv,.webm,.mov,.avi";
@@ -22,7 +22,7 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
   );
   const [tab, setTab] = useState<"file" | "torrent">("file");
   const activeTab = torrentEnabled ? tab : "file";
-  const input = useRef<HTMLInputElement>(null);
+
   const form = useAppForm({
     defaultValues: { file: null as File | null, title: "", description: "" },
     validators: {
@@ -37,7 +37,6 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
     },
   });
   const file = useSelector(form.store, (state) => state.values.file);
-  const [dragging, setDragging] = useState(false);
 
   function select(next: File | undefined) {
     if (!next) return;
@@ -87,38 +86,13 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
         aria-labelledby="video-upload-tab"
         hidden={activeTab !== "file"}
       >
-        <button
-          type="button"
-          className={`grid w-full cursor-pointer place-items-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
-            dragging
-              ? "border-blue-400 bg-blue-950/30"
-              : "border-slate-600 bg-[#111a29] hover:border-slate-500"
-          }`}
-          onClick={() => input.current?.click()}
-          onDragEnter={(event) => {
-            event.preventDefault();
-            setDragging(true);
-          }}
-          onDragOver={(event) => event.preventDefault()}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDragging(false);
-            select(event.dataTransfer.files[0]);
-          }}
-        >
-          <span className="mb-3 grid size-12 place-items-center rounded-xl bg-blue-600 text-white">
-            <Upload size={23} />
-          </span>
-          <strong className="text-slate-100">Arraste um vídeo ou clique para selecionar</strong>
-          <span className="mt-2 text-sm text-slate-400">MP4, MKV, WebM, MOV ou AVI</span>
-        </button>
-        <input
-          ref={input}
-          className="sr-only"
-          type="file"
+        <FileInput
+          variant="dropzone"
           accept={acceptedVideoTypes}
-          onChange={(event) => select(event.target.files?.[0])}
+          label="Arraste um vídeo ou clique para selecionar"
+          description="MP4, MKV, WebM, MOV ou AVI"
+          onFilesChange={(files) => select(files[0])}
+          disabled={model.uploading}
         />
         {file && (
           <div className="mt-4 flex items-center gap-3 rounded-xl border border-[#2a3547] bg-[#111a29] p-3">
