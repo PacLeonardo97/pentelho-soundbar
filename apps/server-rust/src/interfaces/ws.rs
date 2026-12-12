@@ -54,6 +54,8 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
         return;
     }
 
+    let _ws_client_guard = state.diagnostics.ws_client_connected();
+
     let bot_status = state.teamspeak.status();
     let initial_bot = WsEnvelope::new("bot.status", json!(bot_status));
     if let Ok(text) = serde_json::to_string(&initial_bot)
@@ -123,13 +125,15 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
             event = rx.recv() => {
                 match event {
                     Ok(envelope) => {
-                        if let Ok(text) = serde_json::to_string(&envelope)
-                            && socket.send(Message::Text(text.into())).await.is_err()
-                        {
-                            break;
+                        if let Ok(text) = serde_json::to_string(&envelope) {
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                            state.diagnostics.ws_message_sent();
                         }
                     }
                     Err(RecvError::Lagged(skipped)) => {
+                        state.diagnostics.ws_lagged(skipped);
                         tracing::warn!(skipped, "slow websocket client lagged behind broadcast");
                     }
                     Err(RecvError::Closed) => break,

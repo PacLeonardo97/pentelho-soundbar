@@ -56,6 +56,9 @@ async fn run_server() -> anyhow::Result<()> {
 
     soundbot_server::infrastructure::observability::log_startup_diagnostics(&state);
 
+    // Start low-overhead 5s global observability & diagnostics sampler.
+    soundbot_server::infrastructure::diagnostics::DiagnosticsService::spawn_sampler(state.clone());
+
     // Start live TeamSpeak event dispatcher (directory updates, disconnects, chat commands).
     spawn_teamspeak_event_dispatcher(state.clone());
 

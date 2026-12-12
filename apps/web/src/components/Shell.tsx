@@ -2,6 +2,7 @@ import {
   Activity,
   AudioLines,
   Command,
+  HeartPulse,
   History,
   LogOut,
   Mic2,
@@ -18,6 +19,7 @@ import { api } from "../lib/api";
 import { cx } from "../lib/class-names";
 import { Commands } from "../pages/commands";
 import { Dashboard } from "../pages/dashboard";
+import { Diagnostics } from "../pages/diagnostics";
 import { History as HistoryList } from "../pages/history";
 import { Music } from "../pages/music";
 import { Settings as SettingsView } from "../pages/settings";
@@ -35,6 +37,7 @@ const navItems = [
   ["/voice-triggers", "Voice Triggers", Mic2],
   ["/teamspeak", "TeamSpeak", Users],
   ["/history", "Histórico", History],
+  ["/diagnostics", "Diagnóstico", HeartPulse],
   ["/settings", "Configurações", Settings],
 ] as const;
 
@@ -97,6 +100,7 @@ export function Shell() {
             <Route path="/voice-triggers" element={<VoiceTriggers />} />
             <Route path="/teamspeak" element={<TeamSpeak />} />
             <Route path="/history" element={<HistoryList />} />
+            <Route path="/diagnostics" element={<Diagnostics />} />
             <Route path="/settings" element={<SettingsView />} />
           </Routes>
         </div>

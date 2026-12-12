@@ -95,6 +95,13 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
     return;
   }
 
+  if (type === "diagnostics.tick") {
+    refresh("/diagnostics");
+    refresh("/diagnostics/history");
+
+    return;
+  }
+
   if (applyVideoEvent(queryClient, type, payload)) return;
   if (applyQueueOrPlaybackEvent(queryClient, type, payload, refresh)) return;
   if (type === "auto_channel.status") {

@@ -16,11 +16,12 @@ use crate::domain::torrent::engine::TorrentEngine;
 use crate::domain::video::player::VideoPlayerService;
 use crate::domain::voice::service::VoiceTriggerService;
 use crate::infrastructure::db::Database;
+use crate::infrastructure::diagnostics::DiagnosticsService;
 use crate::infrastructure::repositories::settings::SettingsService;
 use crate::infrastructure::teamspeak::client::TeamSpeakManager;
 use crate::interfaces::http::{
-    audio, auth, events, health, history, middleware, music, queue, settings, soundboard,
-    teamspeak, video, voice_triggers,
+    audio, auth, diagnostics, events, health, history, middleware, music, queue, settings,
+    soundboard, teamspeak, video, voice_triggers,
 };
 use crate::interfaces::ws::{self, WsEnvelope};
 use crate::shared::error::AppResult;
@@ -43,6 +44,7 @@ pub struct AppState {
     pub torrent: TorrentEngine,
     pub prefetch: MediaPrefetchService,
     pub voice: VoiceTriggerService,
+    pub diagnostics: DiagnosticsService,
     pub ws_tx: broadcast::Sender<WsEnvelope>,
 }
 
@@ -99,6 +101,7 @@ impl AppState {
             torrent,
             prefetch,
             voice,
+            diagnostics: DiagnosticsService::new(),
             ws_tx,
         })
     }
@@ -214,6 +217,12 @@ impl AppState {
         voice_triggers::duplicate_voice_trigger,
         voice_triggers::simulate_voice_trigger,
         voice_triggers::list_voice_history,
+        diagnostics::get_diagnostics,
+        diagnostics::get_diagnostics_history,
+        diagnostics::get_diagnostics_logs,
+        diagnostics::export_diagnostics,
+        diagnostics::get_prometheus_metrics,
+        diagnostics::get_otel_metrics,
     ),
     components(schemas(
         health::HealthResponse,
@@ -267,9 +276,14 @@ pub fn build_router(state: AppState) -> Router {
         .merge(music::routes())
         .merge(video::routes())
         .merge(voice_triggers::routes())
+        .merge(diagnostics::routes())
         .route_layer(axum_mw::from_fn_with_state(
             state.clone(),
             middleware::require_auth,
+        ))
+        .route_layer(axum_mw::from_fn_with_state(
+            state.clone(),
+            middleware::track_http_telemetry,
         ));
 
     Router::new()
