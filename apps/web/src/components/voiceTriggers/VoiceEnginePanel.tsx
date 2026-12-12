@@ -85,7 +85,21 @@ export function VoiceEngineProviders() {
         ) : (
           <div className="grid gap-5 lg:grid-cols-2">
             {categoryOrder.map((category) => {
-              const items = data.filter((p) => p.category === category);
+              const items = data
+                .filter((p) => p.category === category)
+                .sort((a, b) => {
+                  const aOperational = a.state === "operational";
+                  const bOperational = b.state === "operational";
+
+                  if (aOperational !== bOperational) {
+                    return aOperational ? -1 : 1;
+                  }
+
+                  return a.displayName.localeCompare(b.displayName, "pt-BR", {
+                    sensitivity: "base",
+                  });
+                });
+
               if (items.length === 0) return null;
 
               return (

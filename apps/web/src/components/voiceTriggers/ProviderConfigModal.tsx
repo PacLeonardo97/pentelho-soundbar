@@ -12,6 +12,7 @@ import type {
 } from "../../types/voiceTriggers";
 import { Modal } from "../Modal";
 import { SelectField } from "../SelectField";
+import { Switch } from "../Switch";
 import { Alert, Button, TextField } from "../ui";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
@@ -401,13 +402,8 @@ function RemoteProviderForm({
             Providers comerciais/remotos começam desativados por padrão (opt-in explícito).
           </span>
         </label>
-        <input
-          id="provider-enabled-toggle"
-          type="checkbox"
-          checked={enabled}
-          onChange={(event) => setEnabled(event.target.checked)}
-          className="size-4 accent-indigo-500"
-        />
+
+        <Switch id="provider-enabled-toggle" checked={enabled} onChange={setEnabled} />
       </div>
 
       <label className="grid gap-1.5" htmlFor="provider-endpoint-url">
