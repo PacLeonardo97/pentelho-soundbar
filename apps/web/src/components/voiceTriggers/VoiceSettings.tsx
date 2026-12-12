@@ -12,7 +12,6 @@ import type {
   VoiceModelInfo,
   VoiceSettings as Settings,
 } from "../../types/voiceTriggers";
-import { SelectField } from "../SelectField";
 import { FieldHelp } from "../Tooltip";
 import { Alert, Button, Panel, SectionHeading } from "../ui";
 import { field, labelText } from "../ui-styles";
@@ -260,7 +259,7 @@ function VoiceSettingsForm({
                   <div className="min-w-0">
                     <form.AppField name="sttProvider">
                       {(input) => (
-                        <SelectField
+                        <input.SelectInput
                           label="Provider STT (Offline)"
                           tooltip="Vosk: ultra leve em português. Whisper: acionado sob demanda após a wake word para reconhecer comandos multilíngues (ex.: músicas e artistas em inglês)."
                           id="voice-stt-provider"
@@ -293,7 +292,7 @@ function VoiceSettingsForm({
                         >
                           <option value="vosk">Vosk Offline</option>
                           <option value="whisper">Whisper Offline (Multilíngue)</option>
-                        </SelectField>
+                        </input.SelectInput>
                       )}
                     </form.AppField>
                   </div>
@@ -594,20 +593,14 @@ function TtsProviderConfigFields({
   };
 
   return (
-    <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <label className="grid content-start gap-2" htmlFor="voice-tts-provider">
-        <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-          Provider TTS
-          <FieldHelp
-            label="Provider TTS"
-            text="Selecione um sintetizador offline (Piper / eSpeak NG) ou um provider remoto habilitado em Providers & Integrações (ex.: ElevenLabs)."
-          />
-        </span>
         <form.AppField name="ttsProvider">
           {(input) => (
-            <select
+            <input.SelectInput
+              label="Provider TTS"
               id="voice-tts-provider"
-              className={field}
+              tooltip="Selecione um sintetizador offline (Piper / eSpeak NG) ou um provider remoto habilitado em Providers & Integrações (ex.: ElevenLabs)."
               value={input.state.value}
               onBlur={input.handleBlur}
               onChange={(event) => {
@@ -631,7 +624,7 @@ function TtsProviderConfigFields({
                   </option>
                 );
               })}
-            </select>
+            </input.SelectInput>
           )}
         </form.AppField>
       </label>
@@ -689,22 +682,16 @@ function LocalTtsModelAndVoiceFields({
   return (
     <>
       <label className="grid content-start gap-2" htmlFor="voice-tts-model">
-        <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-          Modelo TTS
-          <FieldHelp
-            label="Modelo TTS"
-            text="Modelos instalados no servidor para o provider local selecionado."
-          />
-        </span>
         <form.AppField name="ttsModel">
           {(input) => {
             const current = input.state.value;
             const hasCurrent = installedTtsModels.some((m) => m.id === current);
 
             return (
-              <select
+              <input.SelectInput
+                label="Modelo TTS"
+                tooltip="Modelos instalados no servidor para o provider local selecionado."
                 id="voice-tts-model"
-                className={field}
                 value={current}
                 onBlur={input.handleBlur}
                 onChange={(event) => {
@@ -726,26 +713,23 @@ function LocalTtsModelAndVoiceFields({
                     {model.name}
                   </option>
                 ))}
-              </select>
+              </input.SelectInput>
             );
           }}
         </form.AppField>
       </label>
       <label className="grid content-start gap-2" htmlFor="voice-tts-voice">
-        <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-          Voz
-          <FieldHelp
-            label="Voz"
-            text="Voz instalada usada na síntese local (para Piper corresponde ao modelo .onnx; para eSpeak NG seleciona o idioma/voz)."
-          />
-        </span>
         <form.AppField name="ttsVoice">
           {(input) => {
             const current = input.state.value;
             const hasCurrent = installedTtsModels.some((m) => m.id === current);
 
             return (
-              <input.SelectInput id="voice-tts-voice" className={field}>
+              <input.SelectInput
+                id="voice-tts-voice"
+                label="Voz"
+                tooltip="Voz instalada usada na síntese local (para Piper corresponde ao modelo .onnx; para eSpeak NG seleciona o idioma/voz)."
+              >
                 {!hasCurrent && current && (
                   <option value={current}>{current} (não instalado)</option>
                 )}

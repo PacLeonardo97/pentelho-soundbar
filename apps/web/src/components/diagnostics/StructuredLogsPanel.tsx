@@ -1,7 +1,8 @@
 import { useForm } from "@tanstack/react-form";
-import { RefreshCw } from "lucide-react";
+import { ListFilter, RefreshCw } from "lucide-react";
 
 import type { DiagnosticsLogsFilter, StructuredLogEntry } from "../../types/diagnostics";
+import { SelectField } from "../SelectField";
 import { Button, Empty, Panel, SectionHeading, TextField } from "../ui";
 
 const levelStyle: Record<string, string> = {
@@ -53,7 +54,7 @@ export function StructuredLogsPanel({
       </SectionHeading>
 
       <form
-        className="grid grid-cols-1 gap-3 md:grid-cols-4"
+        className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[140px_180px_minmax(0,1fr)_auto]"
         onSubmit={(e) => {
           e.preventDefault();
           void form.handleSubmit();
@@ -61,72 +62,84 @@ export function StructuredLogsPanel({
       >
         <form.Field name="level">
           {(field) => (
-            <label className="grid gap-1 text-xs text-slate-400">
-              <span>Nível</span>
-              <select
-                value={field.state.value}
-                onChange={(e) => {
-                  field.handleChange(e.target.value);
-                  onApplyFilters({ ...filters, level: e.target.value, limit: 100 });
-                }}
-                className="h-10 rounded-lg border border-[#293244] bg-[#0d1320] px-3 text-sm text-slate-100 outline-none focus:border-sky-500"
-              >
-                <option value="ALL">Todos</option>
-                <option value="ERROR">ERROR</option>
-                <option value="WARN">WARN</option>
-                <option value="INFO">INFO</option>
-                <option value="DEBUG">DEBUG</option>
-              </select>
-            </label>
+            <SelectField
+              label="Nível"
+              value={field.state.value}
+              onBlur={field.handleBlur}
+              onChange={(event) => {
+                const value = event.target.value;
+
+                field.handleChange(value);
+                onApplyFilters({
+                  ...filters,
+                  level: value,
+                  limit: 100,
+                });
+              }}
+            >
+              <option value="ALL">Todos</option>
+              <option value="ERROR">ERROR</option>
+              <option value="WARN">WARN</option>
+              <option value="INFO">INFO</option>
+              <option value="DEBUG">DEBUG</option>
+            </SelectField>
           )}
         </form.Field>
 
         <form.Field name="category">
           {(field) => (
-            <label className="grid gap-1 text-xs text-slate-400">
-              <span>Categoria</span>
-              <select
-                value={field.state.value}
-                onChange={(e) => {
-                  field.handleChange(e.target.value);
-                  onApplyFilters({ ...filters, category: e.target.value, limit: 100 });
-                }}
-                className="h-10 rounded-lg border border-[#293244] bg-[#0d1320] px-3 text-sm text-slate-100 outline-none focus:border-sky-500"
-              >
-                <option value="ALL">Todas</option>
-                <option value="system">system</option>
-                <option value="http">http</option>
-                <option value="websocket">websocket</option>
-                <option value="teamspeak">teamspeak</option>
-              </select>
-            </label>
+            <SelectField
+              label="Categoria"
+              value={field.state.value}
+              onBlur={field.handleBlur}
+              onChange={(event) => {
+                const value = event.target.value;
+
+                field.handleChange(value);
+                onApplyFilters({
+                  ...filters,
+                  category: value,
+                  limit: 100,
+                });
+              }}
+            >
+              <option value="ALL">Todas</option>
+              <option value="system">system</option>
+              <option value="http">http</option>
+              <option value="websocket">websocket</option>
+              <option value="teamspeak">teamspeak</option>
+            </SelectField>
           )}
         </form.Field>
 
         <form.Field name="q">
           {(field) => (
             <TextField
-              label="Buscar mensagem ou correlation ID"
+              label="Buscar nos logs"
+              tooltip="Busque por mensagem ou correlation ID."
               value={field.state.value}
               onChange={(e) => field.handleChange(e.target.value)}
-              placeholder="ex: 500 ou correlation-id"
+              placeholder="Mensagem ou correlation ID"
             />
           )}
         </form.Field>
 
-        <div className="flex items-end gap-2">
-          <Button type="submit" variant="primary" className="h-10 flex-1">
+        <div className="flex items-center gap-2">
+          <Button type="submit" variant="primary" className="h-14 shrink-0 gap-2 px-5">
+            <ListFilter size={16} />
             Filtrar
           </Button>
+
           <Button
             type="button"
             variant="secondary"
-            className="h-10"
+            className="size-14 shrink-0 p-0"
             onClick={onRefresh}
             disabled={isFetching}
             title="Atualizar logs"
+            aria-label="Atualizar logs"
           >
-            <RefreshCw size={15} className={isFetching ? "animate-spin" : ""} />
+            <RefreshCw size={16} className={isFetching ? "animate-spin" : ""} />
           </Button>
         </div>
       </form>
