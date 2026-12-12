@@ -3,7 +3,6 @@ import type { FormEvent } from "react";
 
 import { useMusicSearchForm } from "../../features/music/hooks";
 import { Button, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
 
 export function MusicSearch() {
   const model = useMusicSearchForm();
@@ -33,11 +32,10 @@ export function MusicSearch() {
             />
           )}
         </model.form.AppField>
-        <label htmlFor="music-provider" className="grid min-w-0 gap-2">
-          <span className={labelText}>Provedor</span>
+        <div className="min-w-0">
           <model.form.AppField name="provider">
             {(fieldApi) => (
-              <fieldApi.SelectInput id="music-provider" className={field}>
+              <fieldApi.SelectInput label="Provedor" id="music-provider">
                 <option value="all">Todos</option>
                 <option value="youtube">YouTube</option>
                 <option value="youtube_music">YouTube Music</option>
@@ -45,7 +43,7 @@ export function MusicSearch() {
               </fieldApi.SelectInput>
             )}
           </model.form.AppField>
-        </label>
+        </div>
         <div className="flex flex-wrap gap-2.5 md:col-span-2 xl:col-span-1">
           <Button type="submit" className="flex-1 xl:flex-none" disabled={model.searching}>
             <Search size={17} /> {model.searching ? "Pesquisando…" : "Pesquisar"}

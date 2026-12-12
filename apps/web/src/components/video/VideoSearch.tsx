@@ -3,7 +3,6 @@ import type { FormEvent } from "react";
 
 import { useVideoSearch } from "../../features/video/hooks";
 import { Button, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
 
 export function VideoSearch() {
   const model = useVideoSearch();
@@ -36,17 +35,16 @@ export function VideoSearch() {
             />
           )}
         </model.form.AppField>
-        <label htmlFor="video-provider" className="grid min-w-0 gap-2">
-          <span className={labelText}>Provedor</span>
+        <div className="min-w-0">
           <model.form.AppField name="provider">
             {(fieldApi) => (
-              <fieldApi.SelectInput id="video-provider" className={field}>
+              <fieldApi.SelectInput label="Provedor" id="video-provider">
                 <option value="local">Local</option>
                 <option value="youtube">YouTube</option>
               </fieldApi.SelectInput>
             )}
           </model.form.AppField>
-        </label>
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button type="submit" disabled={!model.query.trim() || model.results.isFetching}>
             <Search size={17} /> {model.results.isFetching ? "Pesquisando…" : "Pesquisar"}

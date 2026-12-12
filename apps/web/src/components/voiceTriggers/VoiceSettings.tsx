@@ -6,11 +6,9 @@ import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { voiceSettingsSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
-import { cx } from "../../lib/class-names";
 import type { VoiceModelInfo, VoiceSettings as Settings } from "../../types/voiceTriggers";
-import { FieldHelp } from "../Tooltip";
+import { SelectField } from "../SelectField";
 import { Alert, Button, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
 
 export function VoiceSettings() {
   const { data, error } = useApi<Settings>("/voice-triggers/settings");
@@ -110,37 +108,31 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
             Wake Word
           </h3>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="grid content-start gap-2" htmlFor="voice-wake-provider">
-              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                Provider de Wake Word
-                <FieldHelp
-                  label="Provider de Wake Word"
-                  text="Motor leve usado continuamente para detectar apenas a palavra de ativação com baixo consumo de CPU."
-                />
-              </span>
+            <div className="min-w-0">
               <form.AppField name="wakeWordProvider">
                 {(input) => (
-                  <input.SelectInput id="voice-wake-provider" className={field}>
+                  <input.SelectInput
+                    label="Provider de Wake Word"
+                    tooltip="Motor leve usado continuamente para detectar apenas a palavra de ativação com baixo consumo de CPU."
+                    id="voice-wake-provider"
+                  >
                     <option value="vosk">Vosk Offline (Contínuo)</option>
                   </input.SelectInput>
                 )}
               </form.AppField>
-            </label>
-            <label className="grid content-start gap-2" htmlFor="voice-wake-model">
-              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                Modelo de Wake Word
-                <FieldHelp
-                  label="Modelo de Wake Word"
-                  text="Modelo Vosk compacto usado para detectar a palavra de ativação."
-                />
-              </span>
+            </div>
+            <div className="min-w-0">
               <form.AppField name="wakeWordModel">
                 {(input) => {
                   const current = input.state.value;
                   const hasCurrent = installedWakeWordModels.some((m) => m.id === current);
 
                   return (
-                    <input.SelectInput id="voice-wake-model" className={field}>
+                    <input.SelectInput
+                      label="Modelo de Wake Word"
+                      tooltip="Modelo Vosk compacto usado para detectar a palavra de ativação."
+                      id="voice-wake-model"
+                    >
                       {!hasCurrent && current && (
                         <option value={current}>{current} (não instalado)</option>
                       )}
@@ -153,7 +145,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                   );
                 }}
               </form.AppField>
-            </label>
+            </div>
             <form.AppField name="wakeWord">
               {(input) => (
                 <input.TextInput
@@ -195,19 +187,14 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
 
               return (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="grid content-start gap-2" htmlFor="voice-stt-provider">
-                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                      Provider STT (Offline)
-                      <FieldHelp
-                        label="Provider STT"
-                        text="Vosk: ultra leve em português. Whisper: acionado sob demanda após a wake word para reconhecer comandos multilíngues (ex.: músicas e artistas em inglês)."
-                      />
-                    </span>
+                  <div className="min-w-0">
                     <form.AppField name="sttProvider">
                       {(input) => (
-                        <select
+                        <SelectField
+                          label="Provider STT (Offline)"
+                          tooltip="Vosk: ultra leve em português. Whisper: acionado sob demanda após a wake word para reconhecer comandos multilíngues (ex.: músicas e artistas em inglês)."
                           id="voice-stt-provider"
-                          className={field}
+
                           value={input.state.value}
                           onBlur={input.handleBlur}
                           onChange={(event) => {
@@ -236,29 +223,26 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                         >
                           <option value="vosk">Vosk Offline</option>
                           <option value="whisper">Whisper Offline (Multilíngue)</option>
-                        </select>
+                        </SelectField>
                       )}
                     </form.AppField>
-                  </label>
-                  <label className="grid content-start gap-2" htmlFor="voice-stt-model">
-                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                      Modelo STT
-                      <FieldHelp
-                        label="Modelo STT"
-                        text={
-                          isWhisper
-                            ? "Modelo GGML multilíngue do Whisper instalado no servidor (recomendado: ggml-base-q5_1.bin). Baixe na tela Modelos."
-                            : "Selecione um modelo Vosk instalado no servidor. Você pode baixar outros modelos na tela Modelos."
-                        }
-                      />
-                    </span>
+                  </div>
+                  <div className="min-w-0">
                     <form.AppField name="sttModel">
                       {(input) => {
                         const current = input.state.value;
                         const hasCurrent = installedCommandModels.some((m) => m.id === current);
 
                         return (
-                          <input.SelectInput id="voice-stt-model" className={field}>
+                          <input.SelectInput
+                            label="Modelo STT"
+                            tooltip={
+                              isWhisper
+                                ? "Modelo GGML multilíngue do Whisper instalado no servidor (recomendado: ggml-base-q5_1.bin). Baixe na tela Modelos."
+                                : "Selecione um modelo Vosk instalado no servidor. Você pode baixar outros modelos na tela Modelos."
+                            }
+                            id="voice-stt-model"
+                          >
                             {!hasCurrent && current && (
                               <option value={current}>{current} (não instalado)</option>
                             )}
@@ -274,22 +258,19 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                         );
                       }}
                     </form.AppField>
-                  </label>
-                  <label className="grid content-start gap-2" htmlFor="voice-language">
-                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                      Idioma
-                      <FieldHelp
-                        label="Idioma"
-                        text={
-                          isWhisper
-                            ? "Português (pt-BR) é recomendado para comandos curtos com nomes estrangeiros; Detecção automática identifica o idioma por fala sem traduzir."
-                            : "Idioma esperado nas falas do canal (padrão: Português do Brasil pt-BR). Deve corresponder ao modelo Vosk instalado."
-                        }
-                      />
-                    </span>
+                  </div>
+                  <div className="min-w-0">
                     <form.AppField name="language">
                       {(input) => (
-                        <input.SelectInput id="voice-language" className={field}>
+                        <input.SelectInput
+                          label="Idioma"
+                          tooltip={
+                            isWhisper
+                              ? "Português (pt-BR) é recomendado para comandos curtos com nomes estrangeiros; Detecção automática identifica o idioma por fala sem traduzir."
+                              : "Idioma esperado nas falas do canal (padrão: Português do Brasil pt-BR). Deve corresponder ao modelo Vosk instalado."
+                          }
+                          id="voice-language"
+                        >
                           {isWhisper && <option value="auto">Detecção automática (Whisper)</option>}
                           <option value="pt-BR">Português (Brasil)</option>
                           <option value="en-US">English (US)</option>
@@ -297,7 +278,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                         </input.SelectInput>
                       )}
                     </form.AppField>
-                  </label>
+                  </div>
                   <form.AppField name="wakeWordTimeoutSeconds">
                     {(input) => (
                       <input.NumberInput
@@ -322,23 +303,20 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                       )}
                     </form.AppField>
                   ) : (
-                    <label className="grid content-start gap-2" htmlFor="voice-recognition-mode">
-                      <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                        Modo de reconhecimento
-                        <FieldHelp
-                          label="Modo de reconhecimento"
-                          text="Gramática restrita (padrão): limita o Vosk às frases dos triggers ativos e à wake word, reduzindo falsos positivos e CPU. Reconhecimento livre: permite ditar termos abertos como nomes de músicas em {query}."
-                        />
-                      </span>
+                    <div className="min-w-0">
                       <form.AppField name="recognitionMode">
                         {(input) => (
-                          <input.SelectInput id="voice-recognition-mode" className={field}>
+                          <input.SelectInput
+                            label="Modo de reconhecimento"
+                            tooltip="Gramática restrita (padrão): limita o Vosk às frases dos triggers ativos e à wake word, reduzindo falsos positivos e CPU. Reconhecimento livre: permite ditar termos abertos como nomes de músicas em {query}."
+                            id="voice-recognition-mode"
+                          >
                             <option value="restricted">Gramática restrita (padrão)</option>
                             <option value="free">Reconhecimento livre (Vosk)</option>
                           </input.SelectInput>
                         )}
                       </form.AppField>
-                    </label>
+                    </div>
                   )}
                   <form.AppField name="unrecognizedResponseTts">
                     {(input) => (
@@ -376,39 +354,33 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
             )}
           </form.AppField>
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            <label className="grid content-start gap-2" htmlFor="voice-activation-policy">
-              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                Política de ativação (KWS)
-                <FieldHelp
-                  label="Política de ativação"
-                  text="Isolada (padrão): exige falar a wake word isoladamente antes do comando, reduzindo falsos positivos em conversas casuais. Frase única: aceita 'Pentelho tocar música ...' na mesma frase."
-                />
-              </span>
+            <div className="min-w-0">
               <form.AppField name="activationPolicy">
                 {(input) => (
-                  <input.SelectInput id="voice-activation-policy" className={field}>
+                  <input.SelectInput
+                    label="Política de ativação (KWS)"
+                    tooltip="Isolada (padrão): exige falar a wake word isoladamente antes do comando, reduzindo falsos positivos em conversas casuais. Frase única: aceita 'Pentelho tocar música ...' na mesma frase."
+                    id="voice-activation-policy"
+                  >
                     <option value="isolated">Isolada (padrão seguro)</option>
                     <option value="single_phrase">Frase única (prefixo)</option>
                   </input.SelectInput>
                 )}
               </form.AppField>
-            </label>
-            <label className="grid content-start gap-2" htmlFor="voice-vad-provider">
-              <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                Detector de Voz (VAD)
-                <FieldHelp
-                  label="Detector de Voz (VAD)"
-                  text="Earshot 2.x neural VAD em Rust puro (quantizado 8-bit com aceleração NEON/SIMD) segmenta falas antes do KWS e STT."
-                />
-              </span>
+            </div>
+            <div className="min-w-0">
               <form.AppField name="vadProvider">
                 {(input) => (
-                  <input.SelectInput id="voice-vad-provider" className={field}>
+                  <input.SelectInput
+                    label="Detector de Voz (VAD)"
+                    tooltip="Earshot 2.x neural VAD em Rust puro (quantizado 8-bit com aceleração NEON/SIMD) segmenta falas antes do KWS e STT."
+                    id="voice-vad-provider"
+                  >
                     <option value="earshot">Earshot 2.x Neural VAD (Rust)</option>
                   </input.SelectInput>
                 )}
               </form.AppField>
-            </label>
+            </div>
             <form.AppField name="maxConcurrentSessions">
               {(input) => (
                 <input.NumberInput
@@ -441,19 +413,14 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
 
               return (
                 <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="grid content-start gap-2" htmlFor="voice-tts-provider">
-                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                      Provider TTS (Local)
-                      <FieldHelp
-                        label="Provider TTS"
-                        text="Sintetizador de voz local e offline: Piper TTS (voz neural natural, recomendada para ARM64/Raspberry Pi 5) ou eSpeak NG (ultra leve)."
-                      />
-                    </span>
+                  <div className="min-w-0">
                     <form.AppField name="ttsProvider">
                       {(input) => (
-                        <select
+                        <SelectField
+                          label="Provider TTS (Local)"
+                          tooltip="Sintetizador de voz local e offline: Piper TTS (voz neural natural, recomendada para ARM64/Raspberry Pi 5) ou eSpeak NG (ultra leve)."
                           id="voice-tts-provider"
-                          className={field}
+
                           value={input.state.value}
                           onBlur={input.handleBlur}
                           onChange={(event) => {
@@ -473,27 +440,22 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                         >
                           <option value="piper">Piper TTS (Local Offline)</option>
                           <option value="espeak-ng">eSpeak NG (Local Offline)</option>
-                        </select>
+                        </SelectField>
                       )}
                     </form.AppField>
-                  </label>
-                  <label className="grid content-start gap-2" htmlFor="voice-tts-model">
-                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                      Modelo TTS
-                      <FieldHelp
-                        label="Modelo TTS"
-                        text="Modelos instalados no servidor para o provider selecionado. Instale novos modelos na página Modelos."
-                      />
-                    </span>
+                  </div>
+                  <div className="min-w-0">
                     <form.AppField name="ttsModel">
                       {(input) => {
                         const current = input.state.value;
                         const hasCurrent = installedTtsModels.some((m) => m.id === current);
 
                         return (
-                          <select
+                          <SelectField
+                            label="Modelo TTS"
+                            tooltip="Modelos instalados no servidor para o provider selecionado. Instale novos modelos na página Modelos."
                             id="voice-tts-model"
-                            className={field}
+
                             value={current}
                             onBlur={input.handleBlur}
                             onChange={(event) => {
@@ -515,26 +477,23 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                                 {model.name}
                               </option>
                             ))}
-                          </select>
+                          </SelectField>
                         );
                       }}
                     </form.AppField>
-                  </label>
-                  <label className="grid content-start gap-2" htmlFor="voice-tts-voice">
-                    <span className={cx(labelText, "inline-flex min-h-10 items-center gap-1.5")}>
-                      Voz
-                      <FieldHelp
-                        label="Voz"
-                        text="Voz instalada usada na síntese local (para Piper corresponde ao modelo .onnx instalado; para eSpeak NG seleciona o idioma/voz)."
-                      />
-                    </span>
+                  </div>
+                  <div className="min-w-0">
                     <form.AppField name="ttsVoice">
                       {(input) => {
                         const current = input.state.value;
                         const hasCurrent = installedTtsModels.some((m) => m.id === current);
 
                         return (
-                          <input.SelectInput id="voice-tts-voice" className={field}>
+                          <input.SelectInput
+                            label="Voz"
+                            tooltip="Voz instalada usada na síntese local (para Piper corresponde ao modelo .onnx instalado; para eSpeak NG seleciona o idioma/voz)."
+                            id="voice-tts-voice"
+                          >
                             {!hasCurrent && current && (
                               <option value={current}>{current} (não instalado)</option>
                             )}
@@ -550,7 +509,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                         );
                       }}
                     </form.AppField>
-                  </label>
+                  </div>
                   <form.AppField name="ttsSpeed">
                     {(input) => (
                       <input.NumberInput

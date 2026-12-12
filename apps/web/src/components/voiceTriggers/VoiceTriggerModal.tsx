@@ -12,12 +12,9 @@ import {
 import { voiceTriggerSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
-import { cx } from "../../lib/class-names";
 import type { ActionTemplateSpec, VoiceTrigger } from "../../types/voiceTriggers";
 import { Modal } from "../Modal";
-import { FieldHelp } from "../Tooltip";
 import { Alert, Button } from "../ui";
-import { field, labelText } from "../ui-styles";
 import { ResponseTtsEditor } from "./ResponseTtsEditor";
 
 type Channel = { id: string; name: string };
@@ -80,25 +77,21 @@ export function VoiceTriggerModal({
               />
             )}
           </form.AppField>
-          <label className="grid gap-2" htmlFor="voice-trigger-match">
-            <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-              Tipo de correspondência
-              <FieldHelp
-                label="Tipo de correspondência"
-                text="Frase exata: a fala deve ser idêntica. Contém a frase: dispara se a frase aparecer em qualquer parte da fala. Padrão com parâmetros: captura variáveis como {query} ou {volume}."
-                align="end"
-              />
-            </span>
+          <div className="min-w-0">
             <form.AppField name="matchType">
               {(input) => (
-                <input.SelectInput id="voice-trigger-match" className={field}>
+                <input.SelectInput
+                  label="Tipo de correspondência"
+                  tooltip="Frase exata: a fala deve ser idêntica. Contém a frase: dispara se a frase aparecer em qualquer parte da fala. Padrão com parâmetros: captura variáveis como {query} ou {volume}."
+                  id="voice-trigger-match"
+                >
                   <option value="exact">Frase exata</option>
                   <option value="contains">Contém a frase</option>
                   <option value="pattern">Padrão com parâmetros</option>
                 </input.SelectInput>
               )}
             </form.AppField>
-          </label>
+          </div>
         </div>
         <div className="mt-4">
           <form.AppField name="description">
@@ -144,17 +137,14 @@ export function VoiceTriggerModal({
           <h3 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">
             Ação e parâmetros
           </h3>
-          <label className="grid gap-2" htmlFor="voice-trigger-action">
-            <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-              Ação executada
-              <FieldHelp
-                label="Ação executada"
-                text="Ação do bot que será executada quando a frase for reconhecida (tocar som, música, vídeo, ajustar volume, mover o bot ou falar via TTS)."
-              />
-            </span>
+          <div className="min-w-0">
             <form.AppField name="action">
               {(input) => (
-                <input.SelectInput id="voice-trigger-action" className={field}>
+                <input.SelectInput
+                  label="Ação executada"
+                  tooltip="Ação do bot que será executada quando a frase for reconhecida (tocar som, música, vídeo, ajustar volume, mover o bot ou falar via TTS)."
+                  id="voice-trigger-action"
+                >
                   {voiceActions.map((action) => (
                     <option key={action.value} value={action.value}>
                       {action.label}
@@ -163,24 +153,22 @@ export function VoiceTriggerModal({
                 </input.SelectInput>
               )}
             </form.AppField>
-          </label>
+          </div>
           <div className="mt-4">
             <form.Subscribe selector={(state) => state.values.action}>
               {(action) => {
                 const definition = voiceActions.find((item) => item.value === action);
                 if (definition?.parameter === "soundId")
                   return (
-                    <label className="grid gap-2" htmlFor="voice-trigger-sound">
-                      <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-                        Som cadastrado
-                        <FieldHelp
-                          label="Som cadastrado"
-                          text="Escolha qual efeito do Soundboard será reproduzido no canal quando o trigger disparar."
-                        />
-                      </span>
+                    <div className="min-w-0">
                       <form.AppField name="soundId">
                         {(input) => (
-                          <input.SelectInput id="voice-trigger-sound" className={field} required>
+                          <input.SelectInput
+                            label="Som cadastrado"
+                            tooltip="Escolha qual efeito do Soundboard será reproduzido no canal quando o trigger disparar."
+                            id="voice-trigger-sound"
+                            required
+                          >
                             <option value="">Selecione um som</option>
                             {sounds.map((sound) => (
                               <option key={sound.id} value={sound.id}>
@@ -190,7 +178,7 @@ export function VoiceTriggerModal({
                           </input.SelectInput>
                         )}
                       </form.AppField>
-                    </label>
+                    </div>
                   );
                 if (definition?.parameter === "query")
                   return (
@@ -227,17 +215,15 @@ export function VoiceTriggerModal({
                   );
                 if (definition?.parameter === "channelId")
                   return (
-                    <label className="grid gap-2" htmlFor="voice-trigger-channel">
-                      <span className={cx(labelText, "inline-flex items-center gap-1.5")}>
-                        Canal de destino
-                        <FieldHelp
-                          label="Canal de destino"
-                          text="Canal do TeamSpeak para onde o bot será movido ao reconhecer o comando."
-                        />
-                      </span>
+                    <div className="min-w-0">
                       <form.AppField name="channelId">
                         {(input) => (
-                          <input.SelectInput id="voice-trigger-channel" className={field} required>
+                          <input.SelectInput
+                            label="Canal de destino"
+                            tooltip="Canal do TeamSpeak para onde o bot será movido ao reconhecer o comando."
+                            id="voice-trigger-channel"
+                            required
+                          >
                             <option value="">Selecione um canal</option>
                             {channels.map((channel) => (
                               <option key={channel.id} value={channel.id}>
@@ -247,7 +233,7 @@ export function VoiceTriggerModal({
                           </input.SelectInput>
                         )}
                       </form.AppField>
-                    </label>
+                    </div>
                   );
                 if (definition?.parameter === "text")
                   return (
