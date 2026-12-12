@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use crate::domain::voice::bootstrap::{resolve_piper_bin, resolve_venv_dir};
+use crate::domain::voice::bootstrap::{resolve_piper_bin, validate_native_binary};
 use crate::domain::voice::engine::{
     AudioFormat, BoundedTtsCache, CachedTtsEntry, ProviderCapabilities, ProviderCategory,
     ProviderHealth, ProviderLifecycleState, SynthesisRequest, SynthesisResult, TtsCacheKey,
@@ -25,7 +25,6 @@ use crate::shared::error::{AppError, AppResult};
 pub struct LocalTtsService {
     output_dir: PathBuf,
     explicit_piper_bin: Option<String>,
-    venv_dir: PathBuf,
     piper_models_dir: PathBuf,
     espeak_bin: String,
     cache: Arc<Mutex<BoundedTtsCache>>,
@@ -38,15 +37,12 @@ impl LocalTtsService {
         let explicit_piper_bin = std::env::var("PIPER_BIN")
             .ok()
             .filter(|v| !v.trim().is_empty());
-        let base_dir = std::env::current_dir().unwrap_or_else(|_| data_root.to_path_buf());
-        let venv_dir = resolve_venv_dir(&base_dir);
         let piper_models_dir = std::env::var("PIPER_MODELS_DIR")
             .map_or_else(|_| data_root.join("models").join("piper"), PathBuf::from);
         let espeak_bin = std::env::var("ESPEAK_BIN").unwrap_or_else(|_| "espeak-ng".to_owned());
         Self {
             output_dir,
             explicit_piper_bin,
-            venv_dir,
             piper_models_dir,
             espeak_bin,
             cache: Arc::new(Mutex::new(BoundedTtsCache::default())),
@@ -55,7 +51,7 @@ impl LocalTtsService {
 
     #[must_use]
     pub fn piper_bin(&self) -> String {
-        resolve_piper_bin(self.explicit_piper_bin.as_deref(), &self.venv_dir)
+        resolve_piper_bin(self.explicit_piper_bin.as_deref())
     }
 
     /// Returns `(cached_entries, total_cached_bytes)` for observability.
@@ -170,6 +166,7 @@ impl LocalTtsService {
         // Piper uses length_scale = 1.0 / speed (higher speed => smaller length_scale).
         let length_scale = (1.0 / req.speed.clamp(0.25, 4.0)).clamp(0.25, 4.0);
         let piper_bin = self.piper_bin();
+        validate_native_binary(&piper_bin).map_err(AppError::service_unavailable)?;
         let mut child = Command::new(&piper_bin)
             .args([
                 "--model",
@@ -219,6 +216,7 @@ impl LocalTtsService {
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let wpm = (165.0 * req.speed.clamp(0.25, 4.0)).round() as u32;
+        validate_native_binary(&self.espeak_bin).map_err(AppError::service_unavailable)?;
         let out = Command::new(&self.espeak_bin)
             .args([
                 "-v",
@@ -269,7 +267,10 @@ impl LocalTtsService {
 
     fn probe_binary(bin: &str, flag: &str) -> (bool, Option<i64>) {
         let started = Instant::now();
-        let ok = Command::new(bin)
+        let Ok(native_bin) = validate_native_binary(bin) else {
+            return (false, None);
+        };
+        let ok = Command::new(native_bin)
             .arg(flag)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -312,7 +313,7 @@ impl LocalTtsSynthesizer for LocalTtsService {
                     None
                 } else {
                     Some(format!(
-                        "Binário '{piper_bin}' não encontrado (ARM64/RPi5: instale piper-tts)"
+                        "Binário '{piper_bin}' não encontrado (ARM64/RPi5: execute a instalação nativa de voz)"
                     ))
                 },
             },

@@ -615,6 +615,7 @@ async fn stage9_live_model_manager_summary_and_safe_switch_rollback() {
     let piper_dir = state.env.storage.data_root.join("models").join("piper");
     std::fs::create_dir_all(&piper_dir).expect("mkdir piper");
     std::fs::write(piper_dir.join("pt_BR-faber-medium.onnx"), vec![1u8; 4096]).expect("write onnx");
+    std::fs::write(piper_dir.join("pt_BR-faber-medium.onnx.json"), b"{}").expect("write onnx json");
 
     // 1. GET /engine/models/summary returns live ModelManager disk accounting.
     let (status, _, summary) = send_json(

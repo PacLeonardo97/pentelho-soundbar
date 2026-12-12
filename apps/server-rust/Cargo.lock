@@ -4796,6 +4796,7 @@ dependencies = [
  "uuid",
  "webrtc",
  "whisper-rs",
+ "zip",
 ]
 
 [[package]]

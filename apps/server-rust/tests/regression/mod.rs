@@ -12,3 +12,5 @@ mod auto_channel;
 mod voice_wake_word;
 
 mod voice_diagnostics;
+
+mod voice_native;

@@ -15,7 +15,7 @@ use crate::domain::voice::engine::{
     ProviderCategory, ProviderHealth, ProviderLifecycleState, SessionCloseReason,
     SessionTransitionError, SynthesisRequest, SynthesisResult, TranscriptionRequest, TtsProvider,
     VoiceError, VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot,
-    VoiceSessionState, WakeWordDetector,
+    VoiceSessionState,
 };
 use crate::domain::voice::kws_native::NativeAcousticKwsDetector;
 use crate::domain::voice::models::{
@@ -436,8 +436,8 @@ impl VoiceTriggerService {
         Ok(mgr.storage_summary())
     }
 
-    /// Safely switches the active model for `category` through `ModelManager` with real validation
-    /// (including Whisper GGML preload) and automatic rollback on failure.
+    /// Safely switches the active model for `category` through `ModelManager` with real runtime
+    /// validation, live provider preloading, unused-model unloading, and automatic rollback on failure.
     pub fn switch_active_model(
         &self,
         data_root: &Path,
@@ -453,10 +453,26 @@ impl VoiceTriggerService {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let record = mgr
             .switch_active_model(category, model_id, |manifest| {
-                if manifest.provider == "whisper" {
-                    self.whisper
-                        .preload_model(&manifest.id)
-                        .map_err(|err| err.to_string())?;
+                match category {
+                    ProviderCategory::Stt => {
+                        if let Some(stt) = self.registry.get_stt(&manifest.provider) {
+                            stt.preload_model(&manifest.id)
+                                .map_err(|err| err.to_string())?;
+                        }
+                    }
+                    ProviderCategory::Tts if manifest.provider == "piper" => {
+                        let onnx =
+                            piper_models_dir(data_root).join(format!("{}.onnx", manifest.id));
+                        let cfg =
+                            piper_models_dir(data_root).join(format!("{}.onnx.json", manifest.id));
+                        if !onnx.is_file() || !cfg.is_file() {
+                            return Err(format!(
+                                "Modelo Piper '{}' incompleto (esperado .onnx e .onnx.json)",
+                                manifest.id
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
                 Ok(())
             })
@@ -464,9 +480,16 @@ impl VoiceTriggerService {
                 self.report_voice_error(&error, None);
                 AppError::from(error)
             })?;
+        drop(mgr);
 
         match category {
             ProviderCategory::Stt => {
+                // Reclaim RAM from any other STT providers that previously held a resident model.
+                for provider in self.registry.all_stt() {
+                    if provider.id() != record.manifest.provider {
+                        provider.unload_model();
+                    }
+                }
                 settings.stt_provider.clone_from(&record.manifest.provider);
                 settings.stt_model.clone_from(&record.manifest.id);
             }
@@ -477,6 +500,7 @@ impl VoiceTriggerService {
             }
             ProviderCategory::Kws => {
                 settings.wake_word_model.clone_from(&record.manifest.id);
+                let _ = self.reload_kws_templates();
             }
             ProviderCategory::Vad => {
                 settings.vad_provider.clone_from(&record.manifest.provider);
@@ -486,18 +510,39 @@ impl VoiceTriggerService {
         Ok(record)
     }
 
-    /// Reloads custom `.wav` wake-word templates from `data/models/kws/` into `native_kws`.
+    /// Synchronizes live runtime memory when a model is uninstalled or replaced on disk.
+    pub fn on_model_uninstalled(&self, category: ProviderCategory, model_id: &str) {
+        match category {
+            ProviderCategory::Stt => {
+                for provider in self.registry.all_stt() {
+                    if provider.is_model_loaded(model_id) {
+                        provider.unload_model();
+                    }
+                }
+            }
+            ProviderCategory::Kws => {
+                let _ = self.reload_kws_templates();
+            }
+            ProviderCategory::Tts | ProviderCategory::Vad => {}
+        }
+    }
+
+    /// Reloads custom `.wav` wake-word templates from `data/models/kws/` across registered KWS providers.
     pub fn reload_kws_templates(&self) -> usize {
-        let count = self.native_kws.reload_templates();
-        let health = self.native_kws.health();
-        self.registry.set_state(
-            ProviderCategory::Kws,
-            "native_kws",
-            health.state,
-            health.detail,
-            health.last_error,
-        );
-        count
+        let mut total = 0;
+        for detector in self.registry.all_kws() {
+            let count = detector.reload_templates();
+            total += count;
+            let health = detector.health();
+            self.registry.set_state(
+                ProviderCategory::Kws,
+                detector.id(),
+                health.state,
+                health.detail,
+                health.last_error,
+            );
+        }
+        total
     }
 
     #[must_use]
@@ -715,8 +760,8 @@ impl VoiceTriggerService {
             volume: settings.tts_volume,
             speaker_id: None,
         };
-        let primary_result = if let Some(provider) = self.registry.get_tts(&primary_provider_id) {
-            provider
+        let primary_result = match self.registry.get_tts(&primary_provider_id) {
+            Some(provider) => provider
                 .synthesize(&primary_req)
                 .map(|res| TtsSynthesisResult {
                     wav_path: res.wav_path,
@@ -728,16 +773,15 @@ impl VoiceTriggerService {
                         Some(&settings.tts_model),
                         Some(&settings.tts_voice),
                     ))
-                })
-        } else {
-            self.tts.synthesize(&TtsSynthesisRequest {
-                text: text.to_owned(),
-                provider: primary_provider_id.clone(),
-                model: settings.tts_model.clone(),
-                voice: settings.tts_voice.clone(),
-                speed: settings.tts_speed,
-                volume: settings.tts_volume,
-            })
+                }),
+            None => Err(VoiceError::recoverable(
+                &primary_provider_id,
+                format!(
+                    "Provider TTS '{primary_provider_id}' não registrado no VoiceProviderRegistry"
+                ),
+            )
+            .context("tts", Some(&settings.tts_model), Some(&settings.tts_voice))
+            .into()),
         };
 
         let primary_result = primary_result.map_err(|error| match error {
@@ -899,29 +943,64 @@ impl VoiceTriggerService {
             });
         }
 
-        let wake_probe = self.recognizer.probe();
-        if !wake_probe.available {
-            return Ok(VoiceRecognitionStatus {
-                state: "unavailable".to_owned(),
-                detail: wake_probe.error.unwrap_or_else(|| {
-                    "Reconhecedor Vosk offline indisponível para Wake Word no ambiente atual."
-                        .to_owned()
-                }),
-                last_recognized_at,
-            });
-        }
-
-        if settings.stt_provider == "whisper" {
-            let whisper_probe = self.whisper.probe(&settings.stt_model);
-            if !whisper_probe.available {
+        let kws_id = if settings.wake_word_provider.eq_ignore_ascii_case("vosk")
+            || settings.wake_word_provider.trim().is_empty()
+        {
+            "vosk_kws"
+        } else {
+            settings.wake_word_provider.as_str()
+        };
+        let kws_health = self.registry.get_kws(kws_id).map(|d| d.health());
+        if let Some(health) = kws_health {
+            if !matches!(
+                health.state,
+                ProviderLifecycleState::Operational | ProviderLifecycleState::Configured
+            ) {
                 return Ok(VoiceRecognitionStatus {
                     state: "unavailable".to_owned(),
-                    detail: whisper_probe.error.unwrap_or_else(|| {
-                        "Modelo Whisper offline indisponível no ambiente atual.".to_owned()
+                    detail: health.last_error.unwrap_or_else(|| {
+                        format!(
+                            "Provider KWS '{}' indisponível no ambiente atual.",
+                            health.display_name
+                        )
                     }),
                     last_recognized_at,
                 });
             }
+        } else {
+            return Ok(VoiceRecognitionStatus {
+                state: "unavailable".to_owned(),
+                detail: format!("Provider KWS '{kws_id}' não registrado."),
+                last_recognized_at,
+            });
+        }
+
+        let stt_health = self
+            .registry
+            .get_stt(&settings.stt_provider)
+            .map(|s| s.health());
+        if let Some(health) = stt_health {
+            if !matches!(
+                health.state,
+                ProviderLifecycleState::Operational | ProviderLifecycleState::Configured
+            ) {
+                return Ok(VoiceRecognitionStatus {
+                    state: "unavailable".to_owned(),
+                    detail: health.last_error.unwrap_or_else(|| {
+                        format!(
+                            "Provider STT '{}' indisponível no ambiente atual.",
+                            health.display_name
+                        )
+                    }),
+                    last_recognized_at,
+                });
+            }
+        } else {
+            return Ok(VoiceRecognitionStatus {
+                state: "unavailable".to_owned(),
+                detail: format!("Provider STT '{}' não registrado.", settings.stt_provider),
+                last_recognized_at,
+            });
         }
 
         if !self.decoder.is_available() {
@@ -943,21 +1022,14 @@ impl VoiceTriggerService {
             });
         }
 
-        let detail = if settings.stt_provider == "whisper" {
-            format!(
-                "Wake Word Vosk + Comando Whisper offline ({}, idioma {}, {} threads).",
-                settings.stt_model, settings.language, settings.whisper_threads
-            )
-        } else {
-            let mode_label = match settings.recognition_mode {
-                VoiceRecognitionMode::Restricted => "gramática restrita",
-                VoiceRecognitionMode::Free => "reconhecimento livre",
-            };
-            format!(
-                "Reconhecimento offline ativo com Vosk ({}, {mode_label}).",
-                settings.stt_model
-            )
+        let mode_label = match settings.recognition_mode {
+            VoiceRecognitionMode::Restricted => "gramática restrita",
+            VoiceRecognitionMode::Free => "reconhecimento livre",
         };
+        let detail = format!(
+            "KWS '{kws_id}' + STT '{}' ({}, idioma {}, {mode_label}).",
+            settings.stt_provider, settings.stt_model, settings.language
+        );
 
         Ok(VoiceRecognitionStatus {
             state: "listening".to_owned(),
@@ -1410,66 +1482,60 @@ impl VoiceTriggerService {
             .iter()
             .any(|t| t.enabled && t.match_type == VoiceMatchType::Pattern);
 
-        // Step 2: Dispatch command STT through VoiceProviderRegistry (no direct concrete coupling).
-        let hyp = if settings.stt_provider == "vosk"
-            && settings.recognition_mode == VoiceRecognitionMode::Restricted
-        {
+        // Step 2: Dispatch command STT exclusively through VoiceProviderRegistry (pure DIP).
+        let stt = self
+            .registry
+            .get_stt(&settings.stt_provider)
+            .ok_or_else(|| {
+                AppError::from(
+                    VoiceError::recoverable(
+                        &settings.stt_provider,
+                        format!(
+                            "Provider STT '{}' não registrado no VoiceProviderRegistry",
+                            settings.stt_provider
+                        ),
+                    )
+                    .context("stt", Some(&settings.stt_model), None),
+                )
+            })?;
+        let stt_req = TranscriptionRequest {
+            model_id: settings.stt_model.clone(),
+            language: settings.language.clone(),
+            threads: settings.whisper_threads,
+            timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
+            // Hardened prompt: NEVER include the wake word so Whisper never hallucinates it.
+            initial_prompt: Some(
+                "tocar música, pausar, retomar, pular, parar, volume, vídeo".to_owned(),
+            ),
+            audio: audio_frame.clone(),
+        };
+        let hyp = if settings.recognition_mode == VoiceRecognitionMode::Restricted {
             let grammar = build_restricted_grammar(&settings.wake_word, triggers);
-            let mut res = self
-                .recognizer
-                .recognize_restricted(pcm, &grammar)
+            let mut tr = stt
+                .transcribe_restricted(&stt_req, &grammar)
                 .map_err(|error| {
-                    let error =
-                        error.into_voice_error("vosk", "stt", Some(&settings.stt_model), None);
+                    let error = error.context("stt", Some(&settings.stt_model), None);
                     self.report_voice_error(&error, None);
                     AppError::from(error)
                 })?;
             if has_enabled_pattern_trigger
-                && res.text.contains("[unk]")
-                && let Some(vosk_stt) = self.registry.get_stt("vosk")
-                && let Ok(free_res) = vosk_stt.transcribe(&TranscriptionRequest {
-                    model_id: settings.stt_model.clone(),
-                    language: settings.language.clone(),
-                    threads: settings.whisper_threads,
-                    timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
-                    initial_prompt: None,
-                    audio: audio_frame.clone(),
-                })
+                && tr.text.contains("[unk]")
+                && let Ok(free_res) = stt.transcribe(&stt_req)
                 && !free_res.text.trim().is_empty()
             {
-                res = crate::domain::voice::ports::RecognitionHypothesis {
-                    text: free_res.text,
-                    confidence: free_res.confidence.unwrap_or(0.9),
-                    latency_ms: free_res.latency_ms,
-                };
+                tr = free_res;
             }
-            res
+            crate::domain::voice::ports::RecognitionHypothesis {
+                text: tr.text,
+                confidence: tr.confidence.unwrap_or(0.95),
+                latency_ms: tr.latency_ms,
+            }
         } else {
-            let stt = self
-                .registry
-                .get_stt(&settings.stt_provider)
-                .ok_or_else(|| {
-                    AppError::service_unavailable(format!(
-                        "Provider STT '{}' não registrado no VoiceProviderRegistry",
-                        settings.stt_provider
-                    ))
-                })?;
-            let tr = stt
-                .transcribe(&TranscriptionRequest {
-                    model_id: settings.stt_model.clone(),
-                    language: settings.language.clone(),
-                    threads: settings.whisper_threads,
-                    timeout_ms: DEFAULT_WHISPER_TIMEOUT_MS,
-                    // Hardened prompt: NEVER include the wake word so Whisper never hallucinates it.
-                    initial_prompt: Some(
-                        "tocar música, pausar, retomar, pular, parar, volume, vídeo".to_owned(),
-                    ),
-                    audio: audio_frame.clone(),
-                })
-                .map_err(|error| {
-                    self.report_voice_error(&error, None);
-                    AppError::from(error)
-                })?;
+            let tr = stt.transcribe(&stt_req).map_err(|error| {
+                let error = error.context("stt", Some(&settings.stt_model), None);
+                self.report_voice_error(&error, None);
+                AppError::from(error)
+            })?;
             crate::domain::voice::ports::RecognitionHypothesis {
                 text: tr.text,
                 confidence: tr.confidence.unwrap_or(0.95),

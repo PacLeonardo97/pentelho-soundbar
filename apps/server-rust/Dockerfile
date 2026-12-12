@@ -1,5 +1,25 @@
 # syntax=docker/dockerfile:1.7
 
+# Native provider installation is explicit at image build time. Build tools are
+# separate from the provider runtime; inference never invokes an interpreter.
+FROM debian:bookworm-slim AS voice-native
+ARG TARGETARCH
+RUN --mount=type=cache,id=voice-native-apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=voice-native-apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates clang-format cmake curl git patch unzip
+WORKDIR /build
+COPY scripts/setup-native-voice.sh scripts/setup-native-voice.sh
+COPY apps/server-rust/native/voice apps/server-rust/native/voice
+RUN --mount=type=cache,id=soundbot-native-voice-${TARGETARCH},target=/voice-native-cache,sharing=locked \
+    bash scripts/setup-native-voice.sh /voice-native-cache \
+    && mkdir -p /out && cp -a /voice-native-cache/install /out/voice-native
+
+FROM debian:bookworm-slim AS voice-native-runtime
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 libgomp1 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=voice-native /out/voice-native /opt/voice-native
+
 # ============================================================
 # BUILD
 # ============================================================
@@ -74,17 +94,12 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
         libgomp1 \
         libstdc++6 \
         python3 \
-        python3-venv \
         unzip \
     && curl -fsSL \
         https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
         -o /usr/local/bin/yt-dlp \
-    && chmod a+rx /usr/local/bin/yt-dlp \
-    && python3 -m venv /opt/piper-venv \
-    && /opt/piper-venv/bin/pip install --no-cache-dir --disable-pip-version-check \
-        piper-tts \
-    && /opt/piper-venv/bin/piper --help > /dev/null \
-    && chmod -R a+rX /opt/piper-venv
+    && chmod a+rx /usr/local/bin/yt-dlp
+
 
 RUN groupadd --system soundbot \
     && useradd --system \
@@ -98,6 +113,7 @@ RUN groupadd --system soundbot \
 WORKDIR /app
 
 COPY --from=builder /out/soundbot-server /usr/local/bin/soundbot-server
+COPY --from=voice-native-runtime /opt/voice-native /opt/voice-native
 
 RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdir -p "$DATA/models/whisper" "$DATA/models/piper" "$DATA/models/kws"\nchown -R soundbot:soundbot "$DATA"\nexec gosu soundbot /usr/local/bin/soundbot-server "$@"\n' > /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
@@ -108,7 +124,8 @@ ENV NODE_ENV=production \
     SERVER_PORT=3030 \
     DATA_PATH=/app/data \
     DATA_DIR=/app/data \
-    PIPER_BIN=/opt/piper-venv/bin/piper \
+    PIPER_BIN=/opt/voice-native/bin/piper_exe \
+    VOSK_WORKER_BIN=/opt/voice-native/bin/soundbot-vosk-worker \
     ESPEAK_BIN=/usr/bin/espeak-ng
 
 EXPOSE 3030

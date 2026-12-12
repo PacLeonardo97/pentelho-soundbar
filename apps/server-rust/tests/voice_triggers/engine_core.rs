@@ -1164,9 +1164,8 @@ fn stage10_native_voice_runtime_operates_with_zero_python_dependency() {
     use soundbot_server::domain::voice::vad::EarshotVadSegmenter;
 
     // 1. Native Piper binary resolution accepts explicit native path without requiring `.venv`.
-    let empty_venv = tempfile::tempdir().expect("tempdir");
     assert_eq!(
-        resolve_piper_bin(Some("/opt/piper/piper"), empty_venv.path()),
+        resolve_piper_bin(Some("/opt/piper/piper")),
         "/opt/piper/piper"
     );
 

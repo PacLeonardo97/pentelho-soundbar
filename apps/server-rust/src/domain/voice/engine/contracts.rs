@@ -291,6 +291,10 @@ pub trait WakeWordDetector: Send + Sync {
         policy: ActivationPolicy,
     ) -> Result<KwsDetection, VoiceError>;
     fn reset(&self);
+    /// Reloads custom wake-word acoustic templates from disk when supported.
+    fn reload_templates(&self) -> usize {
+        0
+    }
 }
 
 /// Speech-to-Text contract strictly separated from KWS and session orchestration.
@@ -299,6 +303,24 @@ pub trait SttProvider: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities;
     fn health(&self) -> ProviderHealth;
     fn transcribe(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, VoiceError>;
+    /// Optional restricted-grammar transcription; defaults to free `transcribe`.
+    fn transcribe_restricted(
+        &self,
+        req: &TranscriptionRequest,
+        _grammar: &[String],
+    ) -> Result<TranscriptionResult, VoiceError> {
+        self.transcribe(req)
+    }
+    /// Preloads `model_id` into live runtime memory when supported by the provider.
+    fn preload_model(&self, _model_id: &str) -> Result<(), VoiceError> {
+        Ok(())
+    }
+    /// Releases any resident model from live runtime memory to reclaim RAM.
+    fn unload_model(&self) {}
+    /// Returns `true` if `model_id` is currently resident in live runtime memory.
+    fn is_model_loaded(&self, _model_id: &str) -> bool {
+        false
+    }
 }
 
 /// Text-to-Speech contract decoupled from playback sinks.

@@ -188,7 +188,7 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
         pcm_16k_mono: &[i16],
         wake_word: &str,
         sensitivity: f64,
-        _policy: ActivationPolicy,
+        policy: ActivationPolicy,
     ) -> Result<KwsDetection, VoiceError> {
         let started = Instant::now();
         let wake_norm = normalize_text(wake_word);
@@ -231,9 +231,40 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
             .context("kws", None, None));
         }
 
+        let query_frames = extract_mfcc_frames(pcm_16k_mono);
+        if query_frames.len() < 8 {
+            return Ok(KwsDetection {
+                detected: false,
+                provider_id: "native_kws".to_owned(),
+                wake_word: wake_word.to_owned(),
+                score: Some(0.0),
+                latency_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                trailing_command_text: None,
+            });
+        }
+
         let mut best_score = 0.0f64;
         for tpl in matching {
-            let sim = dtw_cosine_similarity(&query_frames, &tpl.mfcc_frames);
+            let sim = match policy {
+                ActivationPolicy::Isolated => {
+                    dtw_cosine_similarity(&query_frames, &tpl.mfcc_frames)
+                }
+                ActivationPolicy::SinglePhrase => {
+                    // For single-phrase utterances ("Pentelho, toca música..."), scan leading
+                    // prefix windows sized around the wake-word template duration.
+                    let tpl_len = tpl.mfcc_frames.len();
+                    let mut best_prefix = dtw_cosine_similarity(&query_frames, &tpl.mfcc_frames);
+                    for num in [7usize, 10, 13, 16] {
+                        let win_len = ((tpl_len * num) / 10).clamp(8, query_frames.len());
+                        let prefix_sim =
+                            dtw_cosine_similarity(&query_frames[..win_len], &tpl.mfcc_frames);
+                        if prefix_sim > best_prefix {
+                            best_prefix = prefix_sim;
+                        }
+                    }
+                    best_prefix
+                }
+            };
             if sim > best_score {
                 best_score = sim;
             }
@@ -252,6 +283,10 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
     }
 
     fn reset(&self) {}
+
+    fn reload_templates(&self) -> usize {
+        Self::reload_templates(self)
+    }
 }
 
 /// Extracts CMVN-normalized 12-band MFCC feature vectors from 16 kHz mono PCM, trimming
@@ -419,4 +454,102 @@ fn cosine_distance(a: &[f64; NUM_MFCC], b: &[f64; NUM_MFCC]) -> f64 {
         return 1.0;
     }
     (1.0 - (dot / denom).clamp(-1.0, 1.0)).clamp(0.0, 2.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn synth_syllable_sweep(samples: usize, f0: f64, f1: f64, amp: f64) -> Vec<i16> {
+        let mut out = Vec::with_capacity(samples);
+        let mut phase = 0.0f64;
+        for i in 0..samples {
+            let t = i as f64 / samples.max(1) as f64;
+            let freq = f0 + (f1 - f0) * t;
+            // Three-syllable amplitude envelope mimicking "Pen-te-lho"
+            let env = (t * 3.0 * PI).sin().abs().powf(0.6);
+            phase += 2.0 * PI * freq / 16_000.0;
+            let s = (phase.sin() + 0.45 * (2.2 * phase).sin()) * env * amp;
+            out.push(s.clamp(-30_000.0, 30_000.0) as i16);
+        }
+        out
+    }
+
+    fn write_wav_16k_mono(path: &Path, samples: &[i16]) {
+        let data_len = u32::try_from(samples.len() * 2).expect("len");
+        let mut buf = Vec::with_capacity(44 + samples.len() * 2);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_len).to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&16_000u32.to_le_bytes());
+        buf.extend_from_slice(&32_000u32.to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_len.to_le_bytes());
+        for &s in samples {
+            buf.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, buf).expect("write wav");
+    }
+
+    #[test]
+    fn native_kws_detects_pentelho_isolated_and_single_phrase_while_rejecting_noise_and_tones() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kws_dir = dir.path().join("models").join("kws");
+        std::fs::create_dir_all(&kws_dir).expect("mkdir kws");
+        let pentelho = synth_syllable_sweep(9_600, 220.0, 680.0, 14_000.0);
+        write_wav_16k_mono(&kws_dir.join("pentelho_01.wav"), &pentelho);
+
+        let detector = NativeAcousticKwsDetector::from_env(dir.path());
+        assert_eq!(detector.reload_templates(), 1);
+
+        let pentelho_var = synth_syllable_sweep(10_400, 225.0, 670.0, 11_000.0);
+        let isolated = detector
+            .detect(&pentelho_var, "Pentelho", 0.70, ActivationPolicy::Isolated)
+            .expect("isolated detect");
+        assert!(
+            isolated.detected,
+            "expected positive match, score={:?}",
+            isolated.score
+        );
+
+        let mut single_phrase = pentelho_var;
+        single_phrase.extend(vec![0i16; 1_600]);
+        single_phrase.extend(synth_syllable_sweep(32_000, 900.0, 1_900.0, 9_000.0));
+        let sp_res = detector
+            .detect(
+                &single_phrase,
+                "Pentelho",
+                0.70,
+                ActivationPolicy::SinglePhrase,
+            )
+            .expect("single phrase detect");
+        assert!(
+            sp_res.detected,
+            "expected single-phrase prefix match, score={:?}",
+            sp_res.score
+        );
+
+        let silence = vec![0i16; 16_000];
+        let sil_res = detector
+            .detect(&silence, "Pentelho", 0.70, ActivationPolicy::Isolated)
+            .expect("silence");
+        assert!(!sil_res.detected);
+
+        let unrelated = synth_syllable_sweep(9_600, 2_400.0, 4_200.0, 14_000.0);
+        let unrel_res = detector
+            .detect(&unrelated, "Pentelho", 0.85, ActivationPolicy::Isolated)
+            .expect("unrelated");
+        assert!(
+            !unrel_res.detected,
+            "unexpected false positive on unrelated pattern, score={:?}",
+            unrel_res.score
+        );
+    }
 }

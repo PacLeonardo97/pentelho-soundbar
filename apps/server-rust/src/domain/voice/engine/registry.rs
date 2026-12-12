@@ -154,6 +154,24 @@ impl VoiceProviderRegistry {
     }
 
     #[must_use]
+    pub fn all_stt(&self) -> Vec<Arc<dyn SttProvider>> {
+        let guard = self
+            .stt
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.values().cloned().collect()
+    }
+
+    #[must_use]
+    pub fn all_kws(&self) -> Vec<Arc<dyn WakeWordDetector>> {
+        let guard = self
+            .kws
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.values().cloned().collect()
+    }
+
+    #[must_use]
     pub fn get_tts(&self, provider_id: &str) -> Option<Arc<dyn TtsProvider>> {
         let guard = self
             .tts

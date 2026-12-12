@@ -1048,6 +1048,12 @@ pub async fn delete_model(
         &settings,
         state.voice.whisper(),
     )?;
+    let category = match provider.as_str() {
+        "piper" | "espeak-ng" => ProviderCategory::Tts,
+        "native_kws" | "rustpotter" | "kws_onnx" => ProviderCategory::Kws,
+        _ => ProviderCategory::Stt,
+    };
+    state.voice.on_model_uninstalled(category, &id);
     state.broadcast(
         "voice_triggers.models.updated",
         json!({ "provider": provider, "id": id }),
