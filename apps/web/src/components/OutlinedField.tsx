@@ -80,7 +80,7 @@ export function OutlinedField({
           </label>
         )}
         {tooltip && (
-          <span className="absolute right-3 top-[18px] z-20">
+          <span className="absolute right-3 top-[18px] z-20 hover:z-50 focus-within:z-50">
             <FieldHelp
               label={typeof label === "string" ? label : "campo"}
               text={tooltip}
