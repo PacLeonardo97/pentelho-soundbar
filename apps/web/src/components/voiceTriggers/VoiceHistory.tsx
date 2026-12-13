@@ -1,10 +1,9 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 
-import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import type { VoiceHistoryPage } from "../../types/voiceTriggers";
-import { CountBadge, Empty, Panel, SectionHeading } from "../ui";
+import { CountBadge, Empty, Panel, SectionHeading, StatusBadge } from "../ui";
 import { VideoPagination } from "../video/VideoPagination";
 
 const statusCopy = {
@@ -65,18 +64,18 @@ export function VoiceHistory() {
                 <time className="tabular-nums" dateTime={entry.executedAt}>
                   {new Date(entry.executedAt).toLocaleString("pt-BR")}
                 </time>
-                <span
-                  className={cx(
-                    "rounded-full border px-2 py-0.5",
+                <StatusBadge
+                  size="sm"
+                  tone={
                     entry.status === "error"
-                      ? "border-rose-700 text-rose-300"
+                      ? "danger"
                       : entry.status === "ignored"
-                        ? "border-slate-600 text-slate-300"
-                        : "border-emerald-700 text-emerald-300",
-                  )}
+                        ? "neutral"
+                        : "success"
+                  }
                 >
                   {statusCopy[entry.status]}
-                </span>
+                </StatusBadge>
               </div>
             </li>
           ))}

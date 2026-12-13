@@ -5,7 +5,16 @@ import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { voiceActionLabels } from "../../features/voice-triggers/model";
 import { useApi } from "../../hooks/useApi";
 import type { VoiceTrigger } from "../../types/voiceTriggers";
-import { Alert, Button, CountBadge, Empty, Panel, SectionHeading, Switch } from "../ui";
+import {
+  Alert,
+  Button,
+  CountBadge,
+  Empty,
+  Panel,
+  SectionHeading,
+  StatusBadge,
+  Switch,
+} from "../ui";
 
 export function VoiceTriggerList({
   onCreate,
@@ -69,11 +78,7 @@ export function VoiceTriggerList({
                           ? "Contém"
                           : "Com parâmetros"}
                     </span>
-                    {!trigger.enabled && (
-                      <span className="rounded-full border border-slate-600 px-2 py-0.5 text-xs text-slate-400">
-                        Desativado
-                      </span>
-                    )}
+                    {!trigger.enabled && <StatusBadge tone="neutral">Desativado</StatusBadge>}
                   </div>
                   {trigger.description && (
                     <p className="mt-1 text-sm leading-relaxed text-slate-400">

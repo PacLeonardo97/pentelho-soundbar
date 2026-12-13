@@ -11,7 +11,14 @@ import {
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { PageHeader, Panel, SectionHeading, type TabItem, Tabs } from "../../components/ui";
+import {
+  PageHeader,
+  Panel,
+  SectionHeading,
+  StatusBadge,
+  type TabItem,
+  Tabs,
+} from "../../components/ui";
 import {
   VoiceEngineProviders,
   VoiceEngineSessions,
@@ -156,16 +163,9 @@ function VoiceSetupChecklist({ onOpenTab }: { onOpenTab: (tab: VoiceTab) => void
               <strong className="block text-xs text-slate-100">{step.label}</strong>
               <span className="text-[11px] text-slate-400">{step.hint}</span>
             </div>
-            <span
-              className={cx(
-                "rounded-full border px-2 py-0.5 text-[11px]",
-                step.ready
-                  ? "border-emerald-700 text-emerald-300"
-                  : "border-amber-700 text-amber-300",
-              )}
-            >
+            <StatusBadge size="sm" tone={step.ready ? "success" : "warning"}>
               {step.ready ? "Pronto" : "Configurar"}
-            </span>
+            </StatusBadge>
           </li>
         ))}
       </ul>

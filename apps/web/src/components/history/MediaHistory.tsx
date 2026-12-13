@@ -3,29 +3,13 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AudioLines, Music2 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
-import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import { HistorySourceLink } from "../HistorySourceLink";
 import { CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoPagination } from "../video/VideoPagination";
+import { ActivityStatusBadge } from "./ActivityStatusBadge";
 
 type MediaHistoryKind = "sound" | "music";
-
-const statusLabel: Record<string, string> = {
-  queued: "Na fila",
-  playing: "Tocando",
-  completed: "Concluído",
-  error: "Falhou",
-  cancelled: "Cancelado",
-  interrupted: "Interrompido",
-  stopped: "Parado",
-};
-
-const statusTone: Record<string, string> = {
-  completed: "border-emerald-700 text-emerald-300",
-  playing: "border-blue-600 text-blue-200",
-  error: "border-rose-700 text-rose-300",
-};
 
 const copy: Record<MediaHistoryKind, { description: string; empty: string }> = {
   sound: {
@@ -106,14 +90,7 @@ export function MediaHistory({ kind }: { kind: MediaHistoryKind }) {
                     <small className="text-xs text-rose-300">{item.error_message}</small>
                   )}
                 </div>
-                <span
-                  className={cx(
-                    "shrink-0 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs",
-                    statusTone[item.status] || "border-slate-600 text-slate-300",
-                  )}
-                >
-                  {statusLabel[item.status] || item.status}
-                </span>
+                <ActivityStatusBadge status={item.status} />
               </li>
             );
           })}

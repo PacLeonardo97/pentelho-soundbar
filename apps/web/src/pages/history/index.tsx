@@ -2,30 +2,10 @@ import type { ActivityHistoryEntry, PaginatedResponse } from "@soundbot/shared";
 import { Activity, AudioLines, Mic, Music2, Video } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
+import { ActivityStatusBadge } from "../../components/history/ActivityStatusBadge";
 import { HistorySourceLink } from "../../components/HistorySourceLink";
 import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
 import { useApi } from "../../hooks/useApi";
-import { cx } from "../../lib/class-names";
-
-const statusLabel: Record<string, string> = {
-  queued: "Na fila",
-  playing: "Tocando",
-  completed: "Concluído",
-  simulated: "Simulado",
-  ignored: "Ignorado",
-  error: "Falhou",
-  cancelled: "Cancelado",
-  interrupted: "Interrompido",
-  stopped: "Parado",
-};
-
-const statusTone: Record<string, string> = {
-  completed: "border-emerald-700 text-emerald-300",
-  simulated: "border-sky-700 text-sky-300",
-  ignored: "border-amber-700 text-amber-300",
-  playing: "border-blue-600 text-blue-200",
-  error: "border-rose-700 text-rose-300",
-};
 
 export function History() {
   const [params, setParams] = useSearchParams();
@@ -145,14 +125,7 @@ export function History() {
                         <small className="text-xs text-rose-300">{item.error_message}</small>
                       )}
                     </div>
-                    <span
-                      className={cx(
-                        "ml-15 shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs sm:ml-0",
-                        statusTone[item.status] || "border-slate-600 text-slate-300",
-                      )}
-                    >
-                      {statusLabel[item.status] || item.status}
-                    </span>
+                    <ActivityStatusBadge status={item.status} className="ml-15 sm:ml-0" />
                   </li>
                 ))}
             </ul>

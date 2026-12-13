@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ComponentPropsWithRef } from "react";
 
 import { cx } from "../../lib/class-names";
 
@@ -9,12 +9,12 @@ const variants = {
   danger: "border-rose-800 bg-transparent text-rose-300 hover:enabled:bg-rose-950",
 };
 
-export function Button({
-  variant = "primary",
-  icon = false,
-  className,
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof variants; icon?: boolean }) {
+export type ButtonProps = ComponentPropsWithRef<"button"> & {
+  variant?: keyof typeof variants;
+  icon?: boolean;
+};
+
+export function Button({ variant = "primary", icon = false, className, ...props }: ButtonProps) {
   return (
     <button
       {...props}

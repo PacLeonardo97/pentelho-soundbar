@@ -4,7 +4,7 @@ import { Activity, RefreshCw, Server, Speech } from "lucide-react";
 import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import type { VoiceProvider, VoiceRecognitionStatus } from "../../types/voiceTriggers";
-import { Button, Empty, Panel, SectionHeading } from "../ui";
+import { Button, Empty, Panel, SectionHeading, StatusBadge } from "../ui";
 
 const stateCopy: Record<VoiceRecognitionStatus["state"], string> = {
   listening: "Reconhecimento ativo",
@@ -99,16 +99,9 @@ export function VoiceProviders() {
                   <strong className="block truncate text-sm text-slate-100">{provider.name}</strong>
                   <span className="text-xs uppercase text-slate-500">{provider.kind}</span>
                 </div>
-                <span
-                  className={cx(
-                    "rounded-full border px-2 py-0.5 text-xs",
-                    provider.available
-                      ? "border-emerald-700 text-emerald-300"
-                      : "border-rose-700 text-rose-300",
-                  )}
-                >
+                <StatusBadge tone={provider.available ? "success" : "danger"}>
                   {provider.available ? "Disponível" : "Indisponível"}
-                </span>
+                </StatusBadge>
               </div>
               <div className="mt-1.5 pl-8 text-xs text-slate-400">
                 {provider.latencyMs === null ? (

@@ -3,24 +3,24 @@ import type {
   SubsystemHealthStatus,
   WorkerProcessInfo,
 } from "../../types/diagnostics";
-import { Empty, Panel, SectionHeading } from "../ui";
+import { Empty, Panel, SectionHeading, StatusBadge, type StatusBadgeTone } from "../ui";
 
-const statusStyle: Record<SubsystemHealthStatus, { label: string; cls: string }> = {
+const statusStyle: Record<SubsystemHealthStatus, { label: string; tone: StatusBadgeTone }> = {
   healthy: {
     label: "Saudável",
-    cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+    tone: "success",
   },
   degraded: {
     label: "Degradado",
-    cls: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+    tone: "warning",
   },
   unavailable: {
     label: "Indisponível",
-    cls: "border-rose-500/30 bg-rose-500/10 text-rose-300",
+    tone: "danger",
   },
   disabled: {
     label: "Desativado",
-    cls: "border-slate-500/30 bg-slate-500/10 text-slate-400",
+    tone: "neutral",
   },
 };
 
@@ -51,11 +51,9 @@ export function SubsystemHealthGrid({ subsystems, workers }: SubsystemHealthGrid
                     {sub.category}
                   </div>
                 </div>
-                <span
-                  className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}
-                >
+                <StatusBadge tone={badge.tone} size="sm">
                   {badge.label}
-                </span>
+                </StatusBadge>
               </div>
               <p className="text-sm text-slate-300">{sub.summary}</p>
               <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-slate-500">

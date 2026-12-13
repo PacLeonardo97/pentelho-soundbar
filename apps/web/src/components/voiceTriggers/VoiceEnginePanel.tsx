@@ -10,22 +10,58 @@ import type {
   VoiceEngineProviderHealth,
   VoiceEngineSessionSnapshot,
 } from "../../types/voiceTriggers";
-import { Alert, Button, Empty, FileInput, Panel, SectionHeading, TextField } from "../ui";
+import {
+  Alert,
+  Button,
+  Empty,
+  FileInput,
+  Panel,
+  SectionHeading,
+  StatusBadge,
+  type StatusBadgeTone,
+  TextField,
+} from "../ui";
 import { labelText } from "../ui-styles";
 import { ProviderConfigModal } from "./ProviderConfigModal";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 const providerStateBadge: Record<
   VoiceEngineProviderHealth["state"],
-  { label: string; className: string }
+  {
+    label: string;
+    tone: StatusBadgeTone;
+    pulse?: boolean;
+  }
 > = {
-  operational: { label: "Operacional", className: "border-emerald-700 text-emerald-300" },
-  initialized: { label: "Inicializado", className: "border-sky-700 text-sky-300" },
-  configured: { label: "Configurado", className: "border-indigo-700 text-indigo-300" },
-  registered: { label: "Registrado", className: "border-slate-600 text-slate-300" },
-  recovering: { label: "Recuperando", className: "border-amber-700 text-amber-300" },
-  unavailable: { label: "Desativado", className: "border-slate-600 text-slate-400" },
-  failed: { label: "Requer atenção", className: "border-rose-700 text-rose-300" },
+  operational: {
+    label: "Operacional",
+    tone: "success",
+  },
+  initialized: {
+    label: "Inicializado",
+    tone: "info",
+  },
+  configured: {
+    label: "Configurado",
+    tone: "primary",
+  },
+  registered: {
+    label: "Registrado",
+    tone: "neutral",
+  },
+  recovering: {
+    label: "Recuperando",
+    tone: "warning",
+    pulse: true,
+  },
+  unavailable: {
+    label: "Desativado",
+    tone: "neutral",
+  },
+  failed: {
+    label: "Requer atenção",
+    tone: "danger",
+  },
 };
 
 const categoryOrder: VoiceEngineProviderHealth["category"][] = ["vad", "kws", "stt", "tts"];
@@ -104,10 +140,21 @@ export function VoiceEngineProviders() {
                     {items.map((item) => {
                       const isCommercialDisabled =
                         item.capabilities.commercialOptIn && item.state === "unavailable";
-                      const badge = isCommercialDisabled
-                        ? { label: "Desativado", className: "border-slate-600 text-slate-400" }
+
+                      const badge: {
+                        label: string;
+                        tone: StatusBadgeTone;
+                        pulse?: boolean;
+                      } = isCommercialDisabled
+                        ? {
+                            label: "Desativado",
+                            tone: "neutral",
+                          }
                         : item.state === "unavailable"
-                          ? { label: "Indisponível", className: "border-amber-700 text-amber-300" }
+                          ? {
+                              label: "Indisponível",
+                              tone: "warning",
+                            }
                           : providerStateBadge[item.state];
 
                       return (
@@ -121,19 +168,17 @@ export function VoiceEngineProviders() {
                               {item.displayName}
                             </strong>
                             {item.capabilities.commercialOptIn && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-700/70 px-2 py-0.5 text-[11px] text-amber-300">
-                                <ShieldAlert size={11} />
+                              <StatusBadge
+                                tone="warning"
+                                size="sm"
+                                icon={<ShieldAlert size={11} />}
+                              >
                                 Opt-in
-                              </span>
+                              </StatusBadge>
                             )}
-                            <span
-                              className={cx(
-                                "rounded-full border px-2 py-0.5 text-xs",
-                                badge.className,
-                              )}
-                            >
+                            <StatusBadge tone={badge.tone} pulse={badge.pulse}>
                               {badge.label}
-                            </span>
+                            </StatusBadge>
                             <Button
                               variant="subtle"
                               icon

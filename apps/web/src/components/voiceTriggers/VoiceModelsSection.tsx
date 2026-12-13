@@ -4,10 +4,17 @@ import { useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { useApi } from "../../hooks/useApi";
-import { cx } from "../../lib/class-names";
 import { useVoiceModelDownloads, voiceModelDownloadKey } from "../../state/voice-model-downloads";
 import type { VoiceModelDownloadProgress, VoiceModelInfo } from "../../types/voiceTriggers";
-import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
+import {
+  Alert,
+  Button,
+  Empty,
+  Panel,
+  SectionHeading,
+  StatusBadge,
+  type StatusBadgeTone,
+} from "../ui";
 import { ExternalModelModal } from "./ExternalModelModal";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
@@ -206,12 +213,12 @@ function modelStatusLabel(model: VoiceModelInfo, dl?: VoiceModelDownloadProgress
   return model.installed ? "Instalado" : "Não instalado";
 }
 
-function modelStatusTone(model: VoiceModelInfo, dl?: VoiceModelDownloadProgress) {
-  if (isDownloadActive(dl)) return "border-sky-600 text-sky-300";
-  if (dl?.status === "error") return "border-rose-700 text-rose-300";
-  if (model.installed) return "border-emerald-700 text-emerald-300";
+function modelStatusTone(model: VoiceModelInfo, dl?: VoiceModelDownloadProgress): StatusBadgeTone {
+  if (isDownloadActive(dl)) return "info";
+  if (dl?.status === "error") return "danger";
+  if (model.installed) return "success";
 
-  return "border-slate-600 text-slate-400";
+  return "neutral";
 }
 
 function VoiceModelRow({
@@ -256,16 +263,8 @@ function VoiceModelRow({
                 {model.language}
               </span>
               <span className="text-xs text-slate-500">{model.sizeLabel}</span>
-              {model.active && (
-                <span className="rounded-full border border-indigo-600/70 bg-indigo-950/50 px-2.5 py-0.5 text-xs font-medium text-indigo-200">
-                  Ativo
-                </span>
-              )}
-              {model.loaded && (
-                <span className="rounded-full border border-emerald-600/70 bg-emerald-950/50 px-2.5 py-0.5 text-xs font-medium text-emerald-200">
-                  Carregado em memória
-                </span>
-              )}
+              {model.active && <StatusBadge tone="primary">Ativo</StatusBadge>}
+              {model.loaded && <StatusBadge tone="success">Carregado em memória</StatusBadge>}
             </div>
             <p className="text-sm text-slate-400">{model.description}</p>
             <small className="font-mono text-xs text-slate-500">{model.id}</small>
@@ -337,15 +336,14 @@ function VoiceModelActions({
 }) {
   return (
     <div className="flex shrink-0 items-center gap-2">
-      <span
-        className={cx(
-          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs tabular-nums",
-          modelStatusTone(model, dl),
-        )}
+      <StatusBadge
+        tone={modelStatusTone(model, dl)}
+        pulse={active}
+        icon={model.installed && !active ? <CheckCircle2 size={13} /> : undefined}
+        className="tabular-nums"
       >
-        {model.installed && !active && <CheckCircle2 size={13} />}
         {modelStatusLabel(model, dl)}
-      </span>
+      </StatusBadge>
 
       {active && (
         <Button variant="secondary" disabled={cancelDisabled} onClick={onCancel}>

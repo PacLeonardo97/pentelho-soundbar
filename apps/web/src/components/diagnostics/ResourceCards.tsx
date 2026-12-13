@@ -7,7 +7,7 @@ import type {
   SystemResourceSnapshot,
   WsTelemetrySnapshot,
 } from "../../types/diagnostics";
-import { Panel, SectionHeading } from "../ui";
+import { Panel, SectionHeading, StatusBadge, type StatusBadgeTone } from "../ui";
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null || !Number.isFinite(bytes)) return "—";
@@ -44,18 +44,18 @@ function formatUptime(seconds: number | null): string {
   return `${m}m ${s}s`;
 }
 
-const sourceBadge: Record<MeasurementSource, { label: string; cls: string }> = {
+const sourceBadge: Record<MeasurementSource, { label: string; tone: StatusBadgeTone }> = {
   measured: {
     label: "Medido",
-    cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+    tone: "success",
   },
   estimated: {
     label: "Estimado",
-    cls: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+    tone: "warning",
   },
   unavailable: {
     label: "Indisponível",
-    cls: "border-slate-500/30 bg-slate-500/10 text-slate-400",
+    tone: "neutral",
   },
 };
 
@@ -63,12 +63,9 @@ function ProvenanceBadge({ metric }: { metric: MetricValue<number> }) {
   const badge = sourceBadge[metric.source];
 
   return (
-    <span
-      title={metric.note}
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}
-    >
+    <StatusBadge title={metric.note} tone={badge.tone} size="sm">
       {badge.label}
-    </span>
+    </StatusBadge>
   );
 }
 
@@ -208,9 +205,9 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
 
         <Panel className="grid gap-2">
           <SectionHeading title="Telemetria REST">
-            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+            <StatusBadge tone="success" size="sm">
               Medido
-            </span>
+            </StatusBadge>
           </SectionHeading>
           <div className="grid grid-cols-3 gap-2 text-sm tabular-nums">
             <div>
@@ -235,9 +232,9 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
 
         <Panel className="grid gap-2">
           <SectionHeading title="Telemetria WebSocket">
-            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+            <StatusBadge tone="success" size="sm">
               Medido
-            </span>
+            </StatusBadge>
           </SectionHeading>
           <div className="grid grid-cols-3 gap-2 text-sm tabular-nums">
             <div>

@@ -6,7 +6,16 @@ import { MetricsHistoryChart } from "../../components/diagnostics/MetricsHistory
 import { ResourceCards } from "../../components/diagnostics/ResourceCards";
 import { StructuredLogsPanel } from "../../components/diagnostics/StructuredLogsPanel";
 import { SubsystemHealthGrid } from "../../components/diagnostics/SubsystemHealthGrid";
-import { Alert, Button, PageHeader, Panel, type TabItem, Tabs } from "../../components/ui";
+import {
+  Alert,
+  Button,
+  PageHeader,
+  Panel,
+  StatusBadge,
+  type StatusBadgeTone,
+  type TabItem,
+  Tabs,
+} from "../../components/ui";
 import {
   diagnosticsKeys,
   downloadSanitizedDiagnostics,
@@ -22,22 +31,22 @@ import type {
 
 type DiagnosticsTab = "overview" | "subsystems" | "history" | "logs";
 
-const overallBanner: Record<SubsystemHealthStatus, { label: string; cls: string }> = {
+const overallBanner: Record<SubsystemHealthStatus, { label: string; tone: StatusBadgeTone }> = {
   healthy: {
     label: "Sistema operacional",
-    cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+    tone: "success",
   },
   degraded: {
     label: "Operando em estado degradado",
-    cls: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+    tone: "warning",
   },
   unavailable: {
     label: "Subsistema crítico indisponível",
-    cls: "border-rose-500/30 bg-rose-500/10 text-rose-300",
+    tone: "danger",
   },
   disabled: {
     label: "Parcialmente desativado",
-    cls: "border-slate-500/30 bg-slate-500/10 text-slate-300",
+    tone: "neutral",
   },
 };
 
@@ -47,9 +56,7 @@ function DiagnosticsStatusBanner({ snapshot }: { snapshot: DiagnosticsSnapshot }
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#293244] bg-[#101725] px-4 py-3 text-xs">
       <div className="flex flex-wrap items-center gap-3">
-        <span className={`rounded-full border px-2.5 py-0.5 font-medium ${banner.cls}`}>
-          {banner.label}
-        </span>
+        <StatusBadge tone={banner.tone}>{banner.label}</StatusBadge>
         <span className="text-slate-400">
           v{snapshot.appVersion} · commit{" "}
           <code className="text-slate-200">{snapshot.buildGitSha.slice(0, 8)}</code>
