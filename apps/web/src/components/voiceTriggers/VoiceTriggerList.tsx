@@ -39,6 +39,19 @@ export function VoiceTriggerList({
   const remove = useMutation({ mutationFn: voiceTriggerApi.remove, onSuccess: refresh });
   const mutationError = change.error ?? duplicate.error;
 
+  const sortedTriggers =
+    triggers && Array.isArray([...triggers])
+      ? [...triggers].sort((a, b) => {
+          if (a.enabled !== b.enabled) {
+            return a.enabled ? -1 : 1;
+          }
+
+          return a.name.localeCompare(b.name, "pt-BR", {
+            sensitivity: "base",
+          });
+        })
+      : [];
+
   return (
     <Panel aria-labelledby="voice-trigger-list-title">
       <SectionHeading
@@ -66,7 +79,7 @@ export function VoiceTriggerList({
         <Empty>Nenhum trigger cadastrado. Crie o primeiro para começar.</Empty>
       ) : (
         <ul className="grid gap-3">
-          {triggers.map((trigger) => (
+          {sortedTriggers.map((trigger) => (
             <li
               key={trigger.id}
               className="rounded-xl border border-[#2c3749] bg-[#111a29] p-4 sm:p-5"
