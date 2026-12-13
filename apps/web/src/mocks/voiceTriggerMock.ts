@@ -93,6 +93,7 @@ export function createVoiceTriggerMock() {
     ttsVolume: 80,
     unrecognizedResponseTts: "não entendi",
   };
+  const kwsAudio = new Map<string, string>();
   const models: VoiceModelInfo[] = [
     {
       id: "vosk-model-small-pt-0.3",
@@ -466,6 +467,35 @@ export function createVoiceTriggerMock() {
     };
   }
 
+  function importKwsModel(body: unknown): VoiceModelInfo {
+    const input = body as { filename?: string; wakeWord?: string; dataBase64?: string };
+    const word = input.wakeWord
+      ?.normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    if (!word || !input.dataBase64 || !input.filename?.toLowerCase().endsWith(".wav"))
+      throw new Error("Informe a palavra de ativação e uma amostra WAV");
+
+    const id = `${word.replaceAll(" ", "_")}__${crypto.randomUUID()}.wav`;
+    const sample: VoiceModelInfo = {
+      id,
+      name: `KWS (${word})`,
+      provider: "native_kws",
+      kind: "kws",
+      language: "pt-BR",
+      description: "Amostra simulada de desenvolvimento; não foi instalada no servidor",
+      sizeLabel: "Simulado",
+      installed: true,
+      removable: true,
+    };
+    models.unshift(sample);
+    kwsAudio.set(id, input.dataBase64);
+
+    return clone(sample);
+  }
+
   function deleteModel(provider: string, id: string): unknown {
     const found = models.find((model) => model.provider === provider && model.id === id);
 
@@ -477,6 +507,7 @@ export function createVoiceTriggerMock() {
       throw new Error("Não é possível remover um modelo que está ativo ou carregado em memória.");
     }
 
+    kwsAudio.delete(id);
     found.installed = false;
     found.removable = false;
 
@@ -649,6 +680,13 @@ export function createVoiceTriggerMock() {
   function handleDynamicRoute(pathname: string, method: string, body?: unknown): unknown {
     const modelDeleteMatch = pathname.match(/^\/voice-triggers\/models\/([^/]+)\/([^/]+)$/);
 
+    if (modelDeleteMatch && method === "GET" && modelDeleteMatch[1] === "native_kws") {
+      const audioBase64 = kwsAudio.get(decodeURIComponent(modelDeleteMatch[2] ?? ""));
+      if (!audioBase64) throw new Error("Amostra KWS não encontrada");
+
+      return { audioBase64 };
+    }
+
     if (modelDeleteMatch && method === "DELETE") {
       return deleteModel(
         decodeURIComponent(modelDeleteMatch[1] ?? ""),
@@ -682,6 +720,7 @@ export function createVoiceTriggerMock() {
       "GET /voice-triggers/models": () => clone(models),
       "GET /voice-triggers/templates": () => listTemplates(),
       "POST /voice-triggers/tts/preview": () => previewTts(body),
+      "POST /voice-triggers/models/import-kws": () => importKwsModel(body),
       "POST /voice-triggers/models/install": () => installModel(body),
       "POST /voice-triggers/models/install-external": () => installExternalModel(body),
       "POST /voice-triggers/models/cancel": () => ({ cancelled: true }),

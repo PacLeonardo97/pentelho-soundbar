@@ -3,12 +3,16 @@ import { Cpu, Mic, Pencil, Play, Radio, RefreshCw, ShieldAlert, Square } from "l
 import { useEffect, useRef, useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
+import { groupKwsModels } from "../../features/voice-triggers/kws-models";
+import { useAppForm } from "../../forms/form";
+import { useApi } from "../../hooks/useApi";
 import { type MicRecordingHandle, startBrowserMicRecording } from "../../lib/audio-recorder";
 import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import type {
   VoiceEngineProviderHealth,
   VoiceEngineSessionSnapshot,
+  VoiceModelInfo,
 } from "../../types/voiceTriggers";
 import {
   Alert,
@@ -270,11 +274,14 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 function VoiceEngineAudioTester() {
+  const { data: models = [] } = useApi<VoiceModelInfo[]>("/voice-triggers/models");
+  const kwsForm = useAppForm({ defaultValues: { word: "" } });
   const [wavBase64, setWavBase64] = useState<string | null>(null);
   const [wavName, setWavName] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const recorderRef = useRef<MicRecordingHandle | null>(null);
+  const audioGeneration = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -294,12 +301,25 @@ function VoiceEngineAudioTester() {
     mutationFn: () => {
       if (!wavBase64) return Promise.reject(new Error("Selecione um arquivo WAV primeiro"));
 
-      return voiceTriggerApi.testStandaloneKws({ audioBase64: wavBase64 });
+      const word = kwsForm.getFieldValue("word");
+
+      return voiceTriggerApi.testStandaloneKws({
+        audioBase64: wavBase64,
+        ...(word ? { provider: "native_kws", wakeWord: word } : {}),
+      });
     },
   });
 
   const toggleMicRecording = async () => {
     setMicError(null);
+    kwsTest.reset();
+    sttTest.reset();
+    audioGeneration.current++;
+    if (!recording) {
+      setWavBase64(null);
+      setWavName(null);
+    }
+
     if (recording && recorderRef.current) {
       const handle = recorderRef.current;
       recorderRef.current = null;
@@ -326,6 +346,20 @@ function VoiceEngineAudioTester() {
 
   return (
     <div className="grid gap-2 border-t border-[#2c3749] pt-4">
+      <kwsForm.AppField name="word" listeners={{ onChange: () => kwsTest.reset() }}>
+        {(field) => (
+          <field.SelectInput id="lab-kws-word" label="Modelo Wake Word para testar">
+            <option value="">Modelo ativo nas configurações</option>
+            {groupKwsModels(models.filter((model) => !model.validationError)).map(
+              ({ word, samples }) => (
+                <option key={word} value={word}>
+                  {word} ({samples.length} amostras) · KWS nativo
+                </option>
+              ),
+            )}
+          </field.SelectInput>
+        )}
+      </kwsForm.AppField>
       <label className={labelText} htmlFor="engine-wav-upload">
         Testar STT e Wake Word com microfone ou arquivo WAV (PCM 16-bit)
       </label>
@@ -340,9 +374,21 @@ function VoiceEngineAudioTester() {
 
             if (!file) return;
 
+            kwsTest.reset();
+            sttTest.reset();
             setWavName(file.name);
 
-            void readFileAsBase64(file).then(setWavBase64);
+            setWavBase64(null);
+
+            const generation = ++audioGeneration.current;
+            void readFileAsBase64(file)
+              .then((audio) => {
+                if (generation === audioGeneration.current) setWavBase64(audio);
+              })
+              .catch((error: unknown) => {
+                if (generation === audioGeneration.current)
+                  setMicError(error instanceof Error ? error.message : "Falha ao ler WAV");
+              });
           }}
         />
         <Button

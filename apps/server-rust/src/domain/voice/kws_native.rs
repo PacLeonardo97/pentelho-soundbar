@@ -7,7 +7,7 @@
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use crate::domain::voice::engine::audio_convert::parse_wav_to_canonical_16k_mono;
@@ -16,6 +16,21 @@ use crate::domain::voice::engine::{
     ProviderLifecycleState, VoiceError, WakeWordDetector,
 };
 use crate::domain::voice::trigger_engine::normalize_text;
+
+/// New enrollments encode phrases as `ola_pentelho__<uuid>.wav`.
+/// Preserve the legacy `pentelho_1.wav` prefix convention.
+pub fn keyword_from_template_id(id: &str) -> String {
+    let stem = id.strip_suffix(".wav").unwrap_or(id);
+    let keyword = if let Some((word, _)) = stem.split_once("__") {
+        word.replace('_', " ")
+    } else {
+        stem.split(['_', '-', '.'])
+            .next()
+            .unwrap_or(stem)
+            .to_owned()
+    };
+    normalize_text(&keyword)
+}
 
 const FFT_LEN: usize = 512;
 const FRAME_LEN: usize = 400; // 25 ms @ 16 kHz
@@ -37,7 +52,7 @@ pub struct EnrolledKeywordTemplate {
 pub struct NativeAcousticKwsDetector {
     kws_dir: PathBuf,
     templates: Arc<RwLock<Vec<EnrolledKeywordTemplate>>>,
-    active_template: Arc<RwLock<Option<String>>>,
+    reload_lock: Arc<Mutex<()>>,
 }
 
 impl NativeAcousticKwsDetector {
@@ -47,7 +62,7 @@ impl NativeAcousticKwsDetector {
         let detector = Self {
             kws_dir: dir,
             templates: Arc::new(RwLock::new(Vec::new())),
-            active_template: Arc::default(),
+            reload_lock: Arc::default(),
         };
         detector.reload_templates();
         detector
@@ -58,12 +73,16 @@ impl NativeAcousticKwsDetector {
         Self {
             kws_dir: PathBuf::new(),
             templates: Arc::new(RwLock::new(templates)),
-            active_template: Arc::default(),
+            reload_lock: Arc::default(),
         }
     }
 
     /// Scans `data/models/kws/*.wav` and loads/extracts MFCC templates into memory.
     pub fn reload_templates(&self) -> usize {
+        let _reload = self
+            .reload_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.kws_dir.as_os_str().is_empty() {
             return self
                 .templates
@@ -82,6 +101,10 @@ impl NativeAcousticKwsDetector {
         if let Ok(entries) = std::fs::read_dir(&self.kws_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
+                let Ok(path) = crate::shared::security::assert_scoped_path(&self.kws_dir, &path)
+                else {
+                    continue;
+                };
                 if !path.is_file() {
                     continue;
                 }
@@ -114,10 +137,10 @@ impl NativeAcousticKwsDetector {
                     continue;
                 }
                 // Derive normalized keyword prefix from filename (e.g. "pentelho_1.wav" -> "pentelho").
-                let prefix = stem.split(['_', '-', '.']).next().unwrap_or(stem);
+                let keyword = keyword_from_template_id(stem);
                 loaded.push(EnrolledKeywordTemplate {
                     name: stem.to_owned(),
-                    keyword_norm: normalize_text(prefix),
+                    keyword_norm: keyword,
                     mfcc_frames,
                 });
             }
@@ -159,6 +182,10 @@ impl NativeAcousticKwsDetector {
 }
 
 impl WakeWordDetector for NativeAcousticKwsDetector {
+    fn model_wake_word(&self, model_id: &str) -> Option<String> {
+        Some(keyword_from_template_id(model_id))
+    }
+
     fn activate_model(&self, model_id: &str) -> Result<(), VoiceError> {
         self.reload_templates();
         let name = model_id.strip_suffix(".wav").unwrap_or(model_id);
@@ -175,10 +202,6 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
             )
             .context("kws", Some(model_id), None));
         }
-        *self
-            .active_template
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.to_owned());
         Ok(())
     }
     fn id(&self) -> &'static str {
@@ -264,15 +287,11 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
             .templates
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active = self
-            .active_template
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The listening session supplies the active word. Every enrolled sample of
+        // that word participates, including in non-mutating laboratory tests.
         let matching: Vec<&EnrolledKeywordTemplate> = templates
             .iter()
-            .filter(|t| {
-                t.keyword_norm == wake_norm && active.as_ref().is_none_or(|name| &t.name == name)
-            })
+            .filter(|t| t.keyword_norm == wake_norm)
             .collect();
         if matching.is_empty() {
             return Err(VoiceError::recoverable(

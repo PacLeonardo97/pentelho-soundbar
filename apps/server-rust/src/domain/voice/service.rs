@@ -229,6 +229,9 @@ impl VoiceTriggerService {
                         VoiceError::recoverable("model_manager", "Provider KWS não registrado")
                     })?;
                     detector.activate_model(&manifest.id)?;
+                    if let Some(word) = detector.model_wake_word(&manifest.id) {
+                        settings.wake_word = word;
+                    }
                     settings.wake_word_provider.clone_from(&manifest.provider);
                     settings.wake_word_model.clone_from(&manifest.id);
                 }

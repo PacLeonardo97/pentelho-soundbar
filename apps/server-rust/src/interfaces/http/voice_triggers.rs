@@ -67,6 +67,7 @@ pub struct CancelVoiceModelRequest {
 pub struct ImportKwsModelRequest {
     pub filename: String,
     pub data_base64: String,
+    pub wake_word: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -258,7 +259,9 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/voice-triggers/models/import-kws",
-            post(import_kws_model),
+            post(import_kws_model).layer(axum::extract::DefaultBodyLimit::max(
+                (MAX_KWS_MODEL_BYTES * 4) / 3 + 4096,
+            )),
         )
         .route(
             "/api/voice-triggers/engine/models/summary",
@@ -271,7 +274,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/voice-triggers/models/cancel", post(cancel_model))
         .route(
             "/api/voice-triggers/models/{provider}/{id}",
-            axum::routing::delete(delete_model),
+            get(preview_kws_sample).delete(delete_model),
         )
         .route("/api/voice-triggers/simulate", post(simulate_voice_trigger))
         .route("/api/voice-triggers/history", get(list_voice_history))
@@ -762,7 +765,13 @@ pub async fn test_standalone_kws(
     let provider_id = body
         .provider
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "vosk_kws".to_owned());
+        .unwrap_or_else(|| {
+            if settings.wake_word_provider == "vosk" {
+                "vosk_kws".to_owned()
+            } else {
+                settings.wake_word_provider.clone()
+            }
+        });
     let wake_word = body
         .wake_word
         .filter(|s| !s.trim().is_empty())
@@ -908,11 +917,16 @@ pub async fn preview_tts_template(
 )]
 pub async fn list_models(State(state): State<AppState>) -> AppResult<Json<Vec<VoiceModelInfo>>> {
     let settings = state.voice.repo().get_settings()?;
-    Ok(Json(list_voice_models_with_runtime(
-        &state.env.storage.data_root,
-        &settings,
-        state.voice.whisper(),
-    )))
+    let models = tokio::task::spawn_blocking(move || {
+        list_voice_models_with_runtime(
+            &state.env.storage.data_root,
+            &settings,
+            state.voice.whisper(),
+        )
+    })
+    .await
+    .map_err(|_| AppError::bad_request("Falha ao consultar modelos"))?;
+    Ok(Json(models))
 }
 
 #[utoipa::path(
@@ -981,19 +995,88 @@ pub async fn import_kws_model(
     let trimmed = body.data_base64.trim();
     if trimmed.is_empty() || trimmed.len() > max_b64 {
         return Err(AppError::bad_request(
-            "Conteúdo base64 do modelo KWS inválido ou acima de 50 MiB",
+            "Conteúdo base64 do modelo KWS inválido ou acima de 10 MiB",
         ));
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(trimmed)
         .map_err(|err| AppError::bad_request(format!("Base64 inválido: {err}")))?;
-    let info = import_kws_model_bytes(&state.env.storage.data_root, &body.filename, &bytes)?;
-    state.voice.reload_kws_templates();
+    let filename = if let Some(word) = body.wake_word {
+        let normalized = crate::domain::voice::trigger_engine::normalize_text(&word);
+        if normalized.is_empty()
+            || normalized.len() > 80
+            || !normalized
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ' ')
+        {
+            return Err(AppError::bad_request(
+                "Informe uma palavra de ativação válida com até 80 caracteres",
+            ));
+        }
+        format!(
+            "{}__{}.wav",
+            normalized.replace(' ', "_"),
+            uuid::Uuid::new_v4().simple()
+        )
+    } else {
+        body.filename
+    };
+    let root = state.env.storage.data_root.clone();
+    let info =
+        tokio::task::spawn_blocking(move || import_kws_model_bytes(&root, &filename, &bytes))
+            .await
+            .map_err(|_| AppError::bad_request("Falha ao processar amostra KWS"))??;
+    let voice = state.voice.clone();
+    tokio::task::spawn_blocking(move || voice.reload_kws_templates())
+        .await
+        .map_err(|_| AppError::bad_request("Amostra salva, mas houve falha ao recarregar KWS"))?;
     state.broadcast(
         "voice_triggers.models.updated",
         json!({ "provider": info.provider, "id": info.id }),
     );
     Ok(Json(info))
+}
+
+/// Authenticated, bounded preview of a single enrolled native sample.
+#[utoipa::path(get, path = "/api/voice-triggers/models/{provider}/{id}",
+    params(("provider" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = serde_json::Value), (status = 400, body = crate::shared::error::ErrorBody), (status = 404, body = crate::shared::error::ErrorBody))
+)]
+pub async fn preview_kws_sample(
+    State(state): State<AppState>,
+    Path((provider, id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    if provider != "native_kws"
+        || id.contains("..")
+        || !std::path::Path::new(&id)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(AppError::bad_request(
+            "Identificador de amostra KWS inválido",
+        ));
+    }
+    let root = state.env.storage.data_root.join("models/kws");
+    if !root.is_dir() {
+        return Err(AppError::not_found("Amostra KWS não encontrada"));
+    }
+    let path = crate::shared::security::assert_scoped_path(&root, &root.join(&id))?;
+    if !path.is_file() {
+        return Err(AppError::not_found("Amostra KWS não encontrada"));
+    }
+    if tokio::fs::metadata(&path).await?.len() > MAX_KWS_MODEL_BYTES as u64 {
+        return Err(AppError::bad_request("Amostra KWS excede 10 MiB"));
+    }
+    let bytes = tokio::fs::read(path).await?;
+    if bytes.len() > MAX_KWS_MODEL_BYTES {
+        return Err(AppError::bad_request("Amostra KWS excede 10 MiB"));
+    }
+    Ok(Json(
+        json!({ "audioBase64": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+    ))
 }
 
 #[utoipa::path(
@@ -1061,20 +1144,29 @@ pub async fn delete_model(
     State(state): State<AppState>,
     Path((provider, id)): Path<(String, String)>,
 ) -> AppResult<Json<OkResponse>> {
-    let settings = state.voice.repo().get_settings()?;
-    remove_installed_model_checked(
-        &state.env.storage.data_root,
-        &provider,
-        &id,
-        &settings,
-        state.voice.whisper(),
-    )?;
-    let category = match provider.as_str() {
-        "piper" | "espeak-ng" => ProviderCategory::Tts,
-        "native_kws" | "rustpotter" | "kws_onnx" => ProviderCategory::Kws,
-        _ => ProviderCategory::Stt,
-    };
-    state.voice.on_model_uninstalled(category, &id);
+    let voice = state.voice.clone();
+    let data_root = state.env.storage.data_root.clone();
+    let removed_provider = provider.clone();
+    let removed_id = id.clone();
+    tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let settings = voice.repo().get_settings()?;
+        remove_installed_model_checked(
+            &data_root,
+            &removed_provider,
+            &removed_id,
+            &settings,
+            voice.whisper(),
+        )?;
+        let category = match removed_provider.as_str() {
+            "piper" | "espeak-ng" => ProviderCategory::Tts,
+            "native_kws" | "rustpotter" | "kws_onnx" => ProviderCategory::Kws,
+            _ => ProviderCategory::Stt,
+        };
+        voice.on_model_uninstalled(category, &removed_id);
+        Ok(())
+    })
+    .await
+    .map_err(|error| voice_worker_error("model_manager", &error))??;
     state.broadcast(
         "voice_triggers.models.updated",
         json!({ "provider": provider, "id": id }),

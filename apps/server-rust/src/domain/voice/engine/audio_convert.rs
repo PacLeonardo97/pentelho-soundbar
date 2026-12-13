@@ -92,8 +92,8 @@ pub fn convert_pcm_to_16k_mono(
     Ok(out)
 }
 
-/// Parses and validates a standard RIFF/WAVE 16-bit PCM file and converts it to canonical
-/// 16 kHz mono signed 16-bit PCM. Rejects malformed headers, non-PCM encodings, and
+/// Parses standard RIFF/WAVE PCM (8/16/24/32 bit) or IEEE float32 and converts to
+/// canonical 16 kHz mono signed 16-bit PCM. Rejects malformed headers, unsupported encodings, and
 /// oversized files (> 10 MiB or > 30 s).
 pub fn parse_wav_to_canonical_16k_mono(
     bytes: &[u8],
@@ -127,7 +127,13 @@ pub fn parse_wav_to_canonical_16k_mono(
             bytes[offset + 7],
         ]) as usize;
         let payload_start = offset + 8;
-        let payload_end = payload_start.saturating_add(chunk_size).min(bytes.len());
+        let payload_end = payload_start.saturating_add(chunk_size);
+        if payload_end > bytes.len() {
+            return Err(VoiceError::recoverable(
+                "audio_convert",
+                "Arquivo WAV truncado: chunk incompleto",
+            ));
+        }
         let payload = &bytes[payload_start..payload_end];
 
         if chunk_id == b"fmt " && payload.len() >= 16 {
@@ -147,22 +153,10 @@ pub fn parse_wav_to_canonical_16k_mono(
     let (audio_format, channels, sample_rate, bits_per_sample) = fmt_info.ok_or_else(|| {
         VoiceError::recoverable("audio_convert", "Chunk 'fmt ' ausente no arquivo WAV")
     })?;
-    if audio_format != 1 || bits_per_sample != 16 {
-        return Err(VoiceError::recoverable(
-            "audio_convert",
-            format!(
-                "WAV deve ser PCM 16-bit (recebido format={audio_format}, bits={bits_per_sample})"
-            ),
-        ));
-    }
     let raw_data = data_slice.ok_or_else(|| {
         VoiceError::recoverable("audio_convert", "Chunk 'data' ausente no arquivo WAV")
     })?;
-
-    let mut samples = Vec::with_capacity(raw_data.len() / 2);
-    for &pair in raw_data.as_chunks::<2>().0 {
-        samples.push(i16::from_le_bytes(pair));
-    }
+    let samples = decode_wav_samples(raw_data, audio_format, bits_per_sample, channels)?;
 
     let canonical = convert_pcm_to_16k_mono(&samples, sample_rate, channels)?;
     Ok((
@@ -173,4 +167,48 @@ pub fn parse_wav_to_canonical_16k_mono(
             bits_per_sample: u8::try_from(bits_per_sample).unwrap_or(16),
         },
     ))
+}
+
+fn decode_wav_samples(
+    data: &[u8],
+    encoding: u16,
+    bits: u16,
+    channels: u16,
+) -> Result<Vec<i16>, VoiceError> {
+    if !((encoding == 1 && matches!(bits, 8 | 16 | 24 | 32)) || (encoding == 3 && bits == 32)) {
+        return Err(VoiceError::recoverable(
+            "audio_convert",
+            format!(
+                "Formato WAV não suportado (format={encoding}, bits={bits}). Use PCM 8/16/24/32 bits ou float32."
+            ),
+        ));
+    }
+    let width = usize::from(bits / 8);
+    if !matches!(channels, 1 | 2) || !data.len().is_multiple_of(width * usize::from(channels)) {
+        return Err(VoiceError::recoverable(
+            "audio_convert",
+            "WAV inválido: canais ou frames de áudio incompletos",
+        ));
+    }
+    data.chunks_exact(width)
+        .map(|sample| {
+            if encoding == 3 {
+                let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+                if !value.is_finite() {
+                    return Err(VoiceError::recoverable(
+                        "audio_convert",
+                        "WAV float32 contém valores de áudio inválidos",
+                    ));
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                return Ok((value.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16);
+            }
+            Ok(match width {
+                1 => (i16::from(sample[0]) - 128) * 256,
+                2 => i16::from_le_bytes([sample[0], sample[1]]),
+                3 => i16::from_le_bytes([sample[1], sample[2]]),
+                _ => i16::from_le_bytes([sample[2], sample[3]]),
+            })
+        })
+        .collect()
 }

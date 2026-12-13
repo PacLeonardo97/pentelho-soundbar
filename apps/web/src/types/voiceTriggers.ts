@@ -213,6 +213,7 @@ export type VoiceModelInfo = {
   active?: boolean;
   loaded?: boolean;
   download?: VoiceModelDownloadProgress;
+  validationError?: string;
 };
 
 export type VoiceRecognitionStatus = {

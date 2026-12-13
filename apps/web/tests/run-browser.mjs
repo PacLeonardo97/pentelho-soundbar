@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const workspace = fileURLToPath(new URL("../", import.meta.url));
 const fixtures = process.argv[2]
   ? [process.argv[2]]
-  : ["torrent-form", "modal-browser", "voice-provider"];
+  : ["torrent-form", "modal-browser", "voice-provider", "kws-models"];
 const candidates = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/chromium",

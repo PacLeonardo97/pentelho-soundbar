@@ -173,6 +173,7 @@ function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: s
       useVoiceModelDownloads.getState().clear(info.provider, info.id);
     refresh("/voice-triggers/models");
     refresh("/voice-triggers/providers");
+    refresh("/voice-triggers/engine/providers");
     refresh("/voice-triggers/status");
 
     return true;

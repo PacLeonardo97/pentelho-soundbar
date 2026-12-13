@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
+import { groupKwsModels, kwsWord } from "../../features/voice-triggers/kws-models";
 import { voiceSettingsSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
@@ -130,9 +131,15 @@ function VoiceSettingsForm({
   });
   const form = useVoiceSettingsForm(defaults, (value) => save.mutateAsync(value));
 
-  const installedWakeWordModels = models.filter(
-    (m) => m.installed && (m.provider === "vosk" || m.kind === "kws"),
-  );
+  const installedWakeWordModels = [
+    ...models.filter((m) => m.installed && m.provider === "vosk"),
+    ...groupKwsModels(models.filter((model) => !model.validationError)).map(
+      ({ word, samples }) => ({
+        ...(samples.find((sample) => sample.id === initial.wakeWordModel) ?? samples[0]!),
+        name: `${word} (${samples.length} amostras)`,
+      }),
+    ),
+  ];
 
   return (
     <Panel
@@ -182,6 +189,11 @@ function VoiceSettingsForm({
                 listeners={{
                   onChange: ({ value }) => {
                     const provider = value === "vosk" || value === "vosk_kws" ? "vosk" : value;
+                    const native = installedWakeWordModels.find(
+                      (model) => model.provider === provider,
+                    );
+                    if (provider === "native_kws" && native)
+                      form.setFieldValue("wakeWord", kwsWord(native.id));
                     form.setFieldValue(
                       "wakeWordModel",
                       installedWakeWordModels.find((model) => model.provider === provider)?.id ??
@@ -205,7 +217,15 @@ function VoiceSettingsForm({
             <div className="min-w-0">
               <form.Subscribe selector={(state) => state.values.wakeWordProvider}>
                 {(provider) => (
-                  <form.AppField name="wakeWordModel">
+                  <form.AppField
+                    name="wakeWordModel"
+                    listeners={{
+                      onChange: ({ value }) => {
+                        if (form.getFieldValue("wakeWordProvider") === "native_kws")
+                          form.setFieldValue("wakeWord", kwsWord(value));
+                      },
+                    }}
+                  >
                     {(input) => {
                       const current = input.state.value;
                       const available = installedWakeWordModels.filter(
@@ -218,11 +238,14 @@ function VoiceSettingsForm({
                       return (
                         <input.SelectInput
                           label="Modelo de Wake Word"
-                          tooltip="Modelo de reconhecimento ou template WAV da palavra de ativação. O KWS nativo requer amostras cadastradas em Providers & Integrações."
+                          tooltip="Modelo de reconhecimento ou template WAV da palavra de ativação. O KWS nativo requer amostras cadastradas na aba Modelos."
                           id="voice-wake-model"
                         >
                           {!hasCurrent && current && (
                             <option value={current}>{current} (não instalado)</option>
+                          )}
+                          {!current && available.length > 0 && (
+                            <option value="">Selecione um modelo</option>
                           )}
                           {!available.length && (
                             <option value="">Instale um modelo ou importe uma amostra WAV</option>
@@ -239,16 +262,23 @@ function VoiceSettingsForm({
                 )}
               </form.Subscribe>
             </div>
-            <form.AppField name="wakeWord">
-              {(input) => (
-                <input.TextInput
-                  id="voice-wake-word"
-                  label="Palavra de ativação"
-                  tooltip="Palavra ou expressão curta falada antes do comando para acordar o bot (ex.: Pentelho). Usada nos triggers que exigem wake word."
-                  required
-                />
+            <form.Subscribe selector={(state) => state.values.wakeWordProvider}>
+              {(provider) => (
+                <>
+                  <form.AppField name="wakeWord">
+                    {(input) => (
+                      <input.TextInput
+                        id="voice-wake-word"
+                        label="Palavra de ativação"
+                        tooltip="Palavra ou expressão curta falada antes do comando para acordar o bot (ex.: Pentelho). Usada nos triggers que exigem wake word."
+                        required
+                        readOnly={provider === "native_kws"}
+                      />
+                    )}
+                  </form.AppField>
+                </>
               )}
-            </form.AppField>
+            </form.Subscribe>
             <form.AppField name="wakeWordSensitivity">
               {(input) => (
                 <input.NumberInput

@@ -89,8 +89,15 @@ export const voiceTriggerApi = {
     api<VoiceModelDownloadProgress>("/voice-triggers/models/install", "POST", { modelId }),
   installExternalModel: (input: InstallExternalVoiceModelInput) =>
     api<VoiceModelDownloadProgress>("/voice-triggers/models/install-external", "POST", input),
-  importKwsModel: (payload: { filename: string; dataBase64: string }) =>
+  importKwsModel: (payload: { filename: string; dataBase64: string; wakeWord?: string }) =>
     api<VoiceModelInfo>("/voice-triggers/models/import-kws", "POST", payload),
+  previewKwsSample: (id: string, signal?: AbortSignal) =>
+    api<{ audioBase64: string }>(
+      `/voice-triggers/models/native_kws/${encodeURIComponent(id)}`,
+      "GET",
+      undefined,
+      { signal },
+    ),
   cancelModelDownload: (provider: string, id: string) =>
     api<{ ok: true }>("/voice-triggers/models/cancel", "POST", { provider, id }),
   removeModel: (provider: string, id: string) =>

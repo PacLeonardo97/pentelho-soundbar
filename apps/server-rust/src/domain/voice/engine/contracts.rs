@@ -280,6 +280,11 @@ pub trait VadProvider: Send {
 
 /// Keyword Spotting (Wake Word) contract strictly separated from STT.
 pub trait WakeWordDetector: Send + Sync {
+    /// Acoustic enrollment can bind a model to a word; grammar-based engines need not.
+    fn model_wake_word(&self, _model_id: &str) -> Option<String> {
+        None
+    }
+
     fn activate_model(&self, model_id: &str) -> Result<(), VoiceError> {
         Err(
             VoiceError::recoverable(self.id(), "Provider KWS não suporta ativação de modelos")

@@ -16,9 +16,11 @@ import {
   type StatusBadgeTone,
 } from "../ui";
 import { ExternalModelModal } from "./ExternalModelModal";
+import { KwsModelModal } from "./KwsModelModal";
+import { KwsModels } from "./KwsModels";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
-type KindFilter = "all" | "tts" | "stt";
+type KindFilter = "all" | "tts" | "stt" | "kws";
 
 function formatBytes(bytes: number) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -38,6 +40,7 @@ function compareVoiceModels(a: VoiceModelInfo, b: VoiceModelInfo) {
 export function VoiceModelsSection() {
   const client = useQueryClient();
   const [filter, setFilter] = useState<KindFilter>("all");
+  const [kwsOpen, setKwsOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const { data: models, isPending, error } = useApi<VoiceModelInfo[]>("/voice-triggers/models");
@@ -123,6 +126,7 @@ export function VoiceModelsSection() {
               ["all", "Todos"],
               ["tts", "TTS (Voz / Piper & eSpeak)"],
               ["stt", "STT (Vosk & Whisper)"],
+              ["kws", "KWS (Wake Word)"],
             ] as const
           ).map(([value, label]) => (
             <Button
@@ -141,6 +145,9 @@ export function VoiceModelsSection() {
               {installedCount} de {mergedModels.length} instalados
             </span>
           )}
+          <Button variant="primary" onClick={() => setKwsOpen(true)}>
+            Criar modelo Wake Word
+          </Button>
           <Button variant="primary" onClick={() => setModalOpen(true)}>
             <Globe size={16} />
             Baixar modelo externo
@@ -161,7 +168,7 @@ export function VoiceModelsSection() {
 
       <Panel>
         <SectionHeading
-          title="Modelos offline (Vosk, Whisper, Piper & externos)"
+          title="Modelos offline (KWS, Whisper, Piper & externos)"
           description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nos seletores de Voice Triggers."
         />
         {isPending && !models && <p role="status">Carregando modelos de voz…</p>}
@@ -171,27 +178,31 @@ export function VoiceModelsSection() {
         )}
 
         <ul className="divide-y divide-[#2c3749]">
-          {items.map((model) => {
-            const key = voiceModelDownloadKey(model.provider, model.id);
+          <KwsModels models={items} />
+          {items
+            .filter((model) => model.provider !== "native_kws")
+            .map((model) => {
+              const key = voiceModelDownloadKey(model.provider, model.id);
 
-            return (
-              <VoiceModelRow
-                key={key}
-                model={model}
-                isRemoving={removingKey === key}
-                installDisabled={install.isPending || remove.isPending}
-                removeDisabled={remove.isPending}
-                cancelDisabled={cancel.isPending}
-                onInstall={() => install.mutate(model.id)}
-                onRemove={() => remove.mutate({ provider: model.provider, id: model.id })}
-                onCancel={() => cancel.mutate({ provider: model.provider, id: model.id })}
-                onClearError={() => clearDownload(model.provider, model.id)}
-              />
-            );
-          })}
+              return (
+                <VoiceModelRow
+                  key={key}
+                  model={model}
+                  isRemoving={removingKey === key}
+                  installDisabled={install.isPending || remove.isPending}
+                  removeDisabled={remove.isPending}
+                  cancelDisabled={cancel.isPending}
+                  onInstall={() => install.mutate(model.id)}
+                  onRemove={() => remove.mutate({ provider: model.provider, id: model.id })}
+                  onCancel={() => cancel.mutate({ provider: model.provider, id: model.id })}
+                  onClearError={() => clearDownload(model.provider, model.id)}
+                />
+              );
+            })}
         </ul>
       </Panel>
 
+      {kwsOpen && <KwsModelModal onClose={() => setKwsOpen(false)} />}
       {modalOpen && <ExternalModelModal onClose={() => setModalOpen(false)} />}
     </>
   );
