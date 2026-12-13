@@ -1,3 +1,4 @@
+export { ConfirmDialog, type ConfirmDialogProps } from "../ConfirmDialog";
 export { FileInput, type FileInputProps } from "../FileInput";
 export { Slider, type SliderProps } from "../Slider";
 export { Switch, type SwitchProps } from "../Switch";

@@ -9,7 +9,16 @@ import { Action } from "../../components/Action";
 import { MediaHistory } from "../../components/history/MediaHistory";
 import { MusicPlayer } from "../../components/music/MusicPlayer";
 import { MediaQueue } from "../../components/queue/MediaQueue";
-import { Alert, Button, Empty, FileInput, PageHeader, Panel, TextField } from "../../components/ui";
+import {
+  Alert,
+  Button,
+  ConfirmDialog,
+  Empty,
+  FileInput,
+  PageHeader,
+  Panel,
+  TextField,
+} from "../../components/ui";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
@@ -19,6 +28,8 @@ export function Sounds() {
   const change = useResourceMutation();
   const { data = [] } = useApi<Sound[]>("/sounds");
   const [search, setSearch] = useState("");
+  const [soundToDelete, setSoundToDelete] = useState<Sound | null>(null);
+
   const mutation = useMutation({
     mutationFn: async (files: File[]) => {
       let uploaded = 0;
@@ -45,6 +56,19 @@ export function Sounds() {
       };
     },
   });
+
+  const deleteSound = useMutation({
+    mutationFn: (soundId: Sound["id"]) =>
+      change.mutateAsync({
+        path: `/sounds/${soundId}`,
+        method: "DELETE",
+      }),
+
+    onSuccess: () => {
+      setSoundToDelete(null);
+    },
+  });
+
   const form = useAppForm({
     defaultValues: { files: [] as File[] },
     validators: {
@@ -57,6 +81,7 @@ export function Sounds() {
       form.reset();
     },
   });
+
   const files = useSelector(form.store, (state) => state.values.files);
   const setFiles = (files: File[]) => {
     form.setFieldValue("files", files);
@@ -168,14 +193,9 @@ export function Sounds() {
                   </Button>
                   <Button
                     variant="danger"
-                    onClick={async () => {
-                      if (confirm(`Excluir ${x.name}?`)) {
-                        try {
-                          await change.mutateAsync({ path: `/sounds/${x.id}`, method: "DELETE" });
-                        } catch (e) {
-                          alert(String(e));
-                        }
-                      }
+                    onClick={() => {
+                      deleteSound.reset();
+                      setSoundToDelete(x);
                     }}
                   >
                     Excluir
@@ -196,6 +216,29 @@ export function Sounds() {
           <MediaQueue id="sounds-queue-title" />
         </div>
       </div>
+      <ConfirmDialog
+        open={soundToDelete !== null}
+        title="Excluir som?"
+        description={
+          <>
+            O som <strong className="text-slate-100">{soundToDelete?.name}</strong> será removido
+            permanentemente da biblioteca.
+          </>
+        }
+        variant="danger"
+        confirmLabel="Excluir som"
+        pending={deleteSound.isPending}
+        error={deleteSound.error?.message}
+        onCancel={() => {
+          setSoundToDelete(null);
+          deleteSound.reset();
+        }}
+        onConfirm={() => {
+          if (soundToDelete) {
+            deleteSound.mutate(soundToDelete.id);
+          }
+        }}
+      />
     </>
   );
 }
