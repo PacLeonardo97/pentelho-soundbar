@@ -118,8 +118,8 @@ export function VoiceEngineProviders() {
               const items = data
                 .filter((p) => p.category === category)
                 .sort((a, b) => {
-                  const aOperational = a.state === "operational";
-                  const bOperational = b.state === "operational";
+                  const aOperational = a.state === "operational" || a.state === "initialized";
+                  const bOperational = b.state === "operational" || b.state === "initialized";
 
                   if (aOperational !== bOperational) {
                     return aOperational ? -1 : 1;

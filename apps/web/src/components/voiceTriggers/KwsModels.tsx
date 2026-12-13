@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Mic } from "lucide-react";
 import { useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { groupKwsModels } from "../../features/voice-triggers/kws-models";
 import { useApi } from "../../hooks/useApi";
 import type { VoiceEngineProviderHealth, VoiceModelInfo } from "../../types/voiceTriggers";
-import { Button, ConfirmDialog, CountBadge, StatusBadge } from "../ui";
+import { Accordion, Button, ConfirmDialog, CountBadge, StatusBadge } from "../ui";
 import { KwsModelModal } from "./KwsModelModal";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
@@ -16,49 +17,79 @@ export function KwsModels({ models }: { models: VoiceModelInfo[] }) {
 
   return (
     <>
-      {groupKwsModels(models).map(({ word, samples }) => (
-        <li key={word} className="grid gap-3 py-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <strong>Wake Word: {word}</strong>
-            <CountBadge value={samples.length} />
-            <span>amostras</span>
-            <StatusBadge
-              tone={samples.some((sample) => !sample.validationError) ? "success" : "danger"}
-            >
-              {samples.some((sample) => !sample.validationError)
-                ? "Modelo validado"
-                : "Amostras inválidas"}
-            </StatusBadge>
-            <StatusBadge
-              tone={
-                native?.state === "operational" ? "success" : health.isPending ? "info" : "danger"
+      {groupKwsModels(models).map(({ word, samples }) => {
+        const hasValidSamples = samples.some((sample) => !sample.validationError);
+        const hasInvalidSamples = samples.some((sample) => sample.validationError);
+        const isActive = samples.some((sample) => sample.active);
+        const isOperational = native?.state === "operational";
+
+        return (
+          <li key={word} className="py-3">
+            <Accordion
+              header={
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <div
+                    className="
+                      grid size-11 shrink-0 place-items-center
+                      rounded-xl bg-[#223252] text-indigo-300
+                    "
+                  >
+                    <Mic size={19} />
+                  </div>
+
+                  <div className="grid min-w-0 flex-1 gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong className="break-all text-slate-100">Wake Word: {word}</strong>
+
+                      <CountBadge value={samples.length} />
+
+                      <span className="text-sm text-slate-400">
+                        {samples.length === 1 ? "amostra" : "amostras"}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge tone={hasValidSamples ? "success" : "danger"}>
+                        {hasValidSamples ? "Modelo validado" : "Amostras inválidas"}
+                      </StatusBadge>
+
+                      <StatusBadge
+                        tone={isOperational ? "success" : health.isPending ? "info" : "danger"}
+                      >
+                        {isOperational
+                          ? "KWS operacional"
+                          : health.isPending
+                            ? "Consultando motor KWS"
+                            : "Motor KWS indisponível"}
+                      </StatusBadge>
+
+                      {hasInvalidSamples && (
+                        <StatusBadge tone="warning">Há amostras inválidas</StatusBadge>
+                      )}
+
+                      {isActive && <StatusBadge tone="primary">Ativo</StatusBadge>}
+                    </div>
+                  </div>
+                </div>
               }
             >
-              {native?.state === "operational"
-                ? "KWS operacional"
-                : health.isPending
-                  ? "Consultando motor KWS"
-                  : "Motor KWS indisponível"}
-            </StatusBadge>
-            {samples.some((sample) => sample.validationError) && (
-              <StatusBadge tone="warning">Há amostras inválidas</StatusBadge>
-            )}
-            {samples.some((sample) => sample.active) && (
-              <StatusBadge tone="primary">Ativo</StatusBadge>
-            )}
-          </div>
-          <p className="text-sm text-slate-400">
-            KWS nativo · MFCC/DTW · Use o seletor de Wake Word para ativar e o Laboratório & Sessões
-            para testar o reconhecimento.
-          </p>
-          <Button variant="secondary" onClick={() => setEditing(word)}>
-            Adicionar amostras: {word}
-          </Button>
-          {samples.map((sample) => (
-            <StoredSample key={sample.id} sample={sample} />
-          ))}
-        </li>
-      ))}
+              <p className="text-sm text-slate-400">
+                KWS nativo · MFCC/DTW · Use o seletor de Wake Word para ativar e o Laboratório &
+                Sessões para testar o reconhecimento.
+              </p>
+
+              <Button variant="secondary" onClick={() => setEditing(word)}>
+                Adicionar amostras: {word}
+              </Button>
+
+              {samples.map((sample) => (
+                <StoredSample key={sample.id} sample={sample} />
+              ))}
+            </Accordion>
+          </li>
+        );
+      })}
+
       {editing !== undefined && (
         <KwsModelModal word={editing} onClose={() => setEditing(undefined)} />
       )}

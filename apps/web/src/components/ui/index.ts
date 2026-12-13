@@ -4,6 +4,7 @@ export { Slider, type SliderProps } from "../Slider";
 export { StatusBadge, type StatusBadgeProps, type StatusBadgeTone } from "../StatusBadge";
 export { Switch, type SwitchProps } from "../Switch";
 export { TextField, type TextFieldProps } from "../TextField";
+export { Accordion, type AccordionProps } from "./Accordion";
 export { Alert } from "./Alert";
 export { Button, type ButtonProps } from "./Button";
 export { CountBadge } from "./CountBadge";

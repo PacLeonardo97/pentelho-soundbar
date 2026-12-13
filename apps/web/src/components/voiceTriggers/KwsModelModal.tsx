@@ -64,6 +64,7 @@ export function KwsModelModal({ word = "", onClose }: { word?: string; onClose: 
           title={word ? `Adicionar amostras: ${word}` : "Criar modelo Wake Word"}
           onClose={onClose}
           closeDisabled={pending}
+          className="max-w-2xl"
         >
           <form
             className="grid gap-4"
