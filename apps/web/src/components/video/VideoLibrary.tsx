@@ -7,7 +7,7 @@ import { useAppForm } from "../../forms/form";
 import type { VideoItem } from "../../types/video";
 import { videoResolution, videoSize, videoTime } from "../../types/video";
 import { Modal } from "../Modal";
-import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
+import { Button, ConfirmDialog, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoActions } from "./VideoActions";
 import { VideoPagination } from "./VideoPagination";
 import { VideoThumbnail } from "./VideoThumbnail";
@@ -30,6 +30,11 @@ function ProcessingState({ video }: { video: VideoItem }) {
 export function VideoLibrary() {
   const model = useVideoLibrary();
   const [editing, setEditing] = useState<VideoItem | null>(null);
+  const [videoToDelete, setVideoToDelete] = useState<VideoItem | null>(null);
+
+  const [deletePending, setDeletePending] = useState(false);
+
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const form = useAppForm({
     defaultValues: { title: "", description: "" },
     validators: {
@@ -44,6 +49,25 @@ export function VideoLibrary() {
   function startEdit(video: VideoItem) {
     setEditing(video);
     form.reset({ title: video.title, description: video.description ?? "" });
+  }
+
+  async function handleDeleteVideo() {
+    if (!videoToDelete) return;
+
+    setDeletePending(true);
+    setDeleteError(null);
+
+    try {
+      const success = await model.remove(videoToDelete);
+
+      if (success) {
+        setVideoToDelete(null);
+      } else {
+        setDeleteError("Não foi possível excluir o vídeo.");
+      }
+    } finally {
+      setDeletePending(false);
+    }
   }
 
   return (
@@ -101,10 +125,11 @@ export function VideoLibrary() {
                       <Button
                         variant="danger"
                         icon
+                        disabled={model.busy}
                         aria-label={`Excluir ${video.title}`}
                         onClick={() => {
-                          if (window.confirm(`Excluir “${video.title}” permanentemente?`))
-                            void model.remove(video);
+                          setDeleteError(null);
+                          setVideoToDelete(video);
                         }}
                       >
                         <Trash2 size={16} />
@@ -152,6 +177,26 @@ export function VideoLibrary() {
           </div>
         </Modal>
       )}
+
+      <ConfirmDialog
+        open={videoToDelete !== null}
+        title="Excluir vídeo?"
+        description={
+          <>
+            O vídeo <strong className="text-slate-100">{videoToDelete?.title}</strong> será removido
+            permanentemente da biblioteca.
+          </>
+        }
+        variant="danger"
+        confirmLabel="Excluir vídeo"
+        pending={deletePending}
+        error={deleteError}
+        onCancel={() => {
+          setVideoToDelete(null);
+          setDeleteError(null);
+        }}
+        onConfirm={() => void handleDeleteVideo()}
+      />
     </>
   );
 }

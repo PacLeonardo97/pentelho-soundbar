@@ -801,3 +801,46 @@ Existing gaps are migration debt, not authorization to add parallel implementati
 - The native voice recognition runtime (Earshot/Energy VAD, pure-Rust `native_kws` MFCC+DTW, isolated Whisper) and `espeak-ng` must remain free of Python dependencies (`vosk` is removed from Docker). `python3` in Docker is preserved for `yt-dlp` and `/opt/piper-venv` (`piper-tts` / `OHF-Voice/piper1-gpl`) so modern PiperHub multi-codepoint voices (`cadu`, `razo`) work without regression.
 - Commercial/remote TTS providers are strictly opt-in, disabled by default, enforce HTTPS + SSRF validation, redact API keys in logs/responses/process args, and fall back to local offline TTS on failure.
 - Model storage accounting and safe model switching with automatic rollback are managed through `ModelManager` (`GET /api/voice-triggers/engine/models/summary`, `POST /api/voice-triggers/engine/models/switch`).
+
+### Mandatory shared UI components
+
+All frontend implementations must reuse the existing
+shared UI components.
+
+| Purpose                          | Required component  |
+| -------------------------------- | ------------------- |
+| Text and numeric inputs          | TextField           |
+| Multiline text inputs            | TextField           |
+| Selection controls               | SelectField         |
+| Boolean toggles                  | Switch              |
+| Range controls                   | Slider              |
+| File selection and drag-and-drop | FileInput           |
+| Confirmation dialogs             | ConfirmDialog       |
+| Semantic status indicators       | StatusBadge         |
+| Activity history status          | ActivityStatusBadge |
+| Buttons                          | Button              |
+| Counters                         | CountBadge          |
+
+Native input, select, textarea and dialog elements
+must only be implemented inside their corresponding
+shared UI components.
+
+Browser confirmation APIs are prohibited.
+
+StatusBadge must be used for semantic status indicators,
+including operational, loading, availability, playback,
+download and error states.
+
+Do not use StatusBadge for categories, metadata,
+provider names, languages or counters.
+
+Keep domain-specific status mappings outside the
+generic StatusBadge component.
+
+Do not duplicate existing component styling.
+
+Do not bypass architectural ESLint restrictions through
+inline disable directives, aliases or alternative APIs.
+
+Any new shared UI primitive or architectural exception
+requires explicit technical justification and approval.

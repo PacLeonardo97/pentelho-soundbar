@@ -1,11 +1,11 @@
 import type { UnifiedQueueItem } from "@soundbot/shared";
 import { AudioLines, GripVertical, ListMusic, Trash2 } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import { useMediaQueue } from "../../features/queue/hooks";
 import { formatDuration } from "../../types/music";
 import { videoProvider, videoSize, videoTime } from "../../types/video";
-import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
+import { Button, ConfirmDialog, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 import { VideoThumbnail } from "../video/VideoThumbnail";
 import { PrefetchBadge } from "./PrefetchBadge";
 
@@ -64,6 +64,26 @@ function ItemVisual({ item }: { item: UnifiedQueueItem }) {
 export function MediaQueue({ id = "media-queue-title" }: { id?: string }) {
   const model = useMediaQueue();
   const dragged = useRef<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearPending, setClearPending] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
+
+  async function handleClearQueue() {
+    setClearPending(true);
+    setClearError(null);
+
+    try {
+      const success = await model.clearQueue();
+
+      if (success) {
+        setConfirmClear(false);
+      } else {
+        setClearError("Não foi possível limpar a fila de reprodução.");
+      }
+    } finally {
+      setClearPending(false);
+    }
+  }
 
   async function drop(target: number) {
     const source = model.queue.findIndex((item) => item.id === dragged.current);
@@ -137,7 +157,8 @@ export function MediaQueue({ id = "media-queue-title" }: { id?: string }) {
               variant="danger"
               disabled={model.busy}
               onClick={() => {
-                if (window.confirm("Limpar toda a fila de reprodução?")) void model.clearQueue();
+                setClearError(null);
+                setConfirmClear(true);
               }}
             >
               Limpar fila
@@ -145,6 +166,20 @@ export function MediaQueue({ id = "media-queue-title" }: { id?: string }) {
           </div>
         </>
       )}
+      <ConfirmDialog
+        open={confirmClear}
+        title="Limpar fila de reprodução?"
+        description="Todos os itens pendentes serão removidos da fila de reprodução."
+        variant="danger"
+        confirmLabel="Limpar fila"
+        pending={clearPending}
+        error={clearError}
+        onCancel={() => {
+          setConfirmClear(false);
+          setClearError(null);
+        }}
+        onConfirm={() => void handleClearQueue()}
+      />
     </Panel>
   );
 }
