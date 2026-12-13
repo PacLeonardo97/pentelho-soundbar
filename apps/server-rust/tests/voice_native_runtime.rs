@@ -87,3 +87,247 @@ fn cadu_synthesis_and_resident_vosk_recognition_work_without_python_on_path() {
     worker.stop();
     assert!(!worker.is_running());
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires native setup and installed Cadu/Vosk models; run explicitly with --ignored"]
+fn native_model_lifecycle_loads_replaces_rolls_back_and_unloads() {
+    use soundbot_server::domain::voice::{
+        ports::{LocalTtsSynthesizer, SpeechRecognizer},
+        tts::LocalTtsService,
+        vosk::VoskRecognizer,
+    };
+    use std::os::unix::fs::symlink;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let temp = tempfile::tempdir().unwrap();
+    let models = temp.path().join("models");
+    std::fs::create_dir_all(models.join("piper")).unwrap();
+    for id in ["first", "second"] {
+        symlink(
+            root.join("data/models/vosk-model-small-pt-0.3"),
+            models.join(id),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir(models.join("corrupted")).unwrap();
+    let recognizer = VoskRecognizer::new(
+        root.join("target/voice-native/install/bin/soundbot-vosk-worker")
+            .to_string_lossy()
+            .into_owned(),
+        models.join("first"),
+        "first".into(),
+    );
+    recognizer.preload_model("first").unwrap();
+    assert!(recognizer.is_model_loaded("first"));
+    recognizer.preload_model("second").unwrap();
+    assert!(recognizer.is_model_loaded("second"));
+    assert!(!recognizer.is_model_loaded("first"));
+    assert!(recognizer.preload_model("corrupted").is_err());
+    assert!(
+        recognizer.is_model_loaded("second"),
+        "failed candidate must preserve the resident model"
+    );
+    recognizer.unload_model();
+    assert!(!recognizer.is_model_loaded("second"));
+    recognizer.recognize_free(&vec![0; 1600]).unwrap();
+    assert!(
+        recognizer.is_model_loaded("second"),
+        "lazy loading must retain the selected model after eviction"
+    );
+    recognizer.unload_model();
+    let piper = models.join("piper");
+    for suffix in ["onnx", "onnx.json"] {
+        symlink(
+            root.join(format!("data/models/piper/pt_BR-cadu-medium.{suffix}")),
+            piper.join(format!("valid.{suffix}")),
+        )
+        .unwrap();
+        std::fs::write(
+            piper.join(format!("corrupted.{suffix}")),
+            b"corrupted model",
+        )
+        .unwrap();
+    }
+    let tts = LocalTtsService::from_env(temp.path());
+    tts.validate_model("piper", "valid").unwrap();
+    assert!(tts.validate_model("piper", "corrupted").is_err());
+    assert_eq!(
+        std::fs::read_dir(temp.path().join("tts-cache"))
+            .unwrap()
+            .count(),
+        0,
+        "validation must clean up generated audio"
+    );
+    let database = soundbot_server::infrastructure::db::Database::open_in_memory().unwrap();
+    let voice = soundbot_server::domain::voice::service::VoiceTriggerService::new(
+        database.clone(),
+        temp.path(),
+    );
+    voice
+        .switch_active_model(
+            temp.path(),
+            soundbot_server::domain::voice::engine::ProviderCategory::Tts,
+            "valid",
+        )
+        .unwrap();
+    assert_eq!(voice.repo().get_settings().unwrap().tts_model, "valid");
+    assert!(
+        voice
+            .switch_active_model(
+                temp.path(),
+                soundbot_server::domain::voice::engine::ProviderCategory::Tts,
+                "corrupted"
+            )
+            .is_err()
+    );
+    assert_eq!(voice.repo().get_settings().unwrap().tts_model, "valid");
+    assert_runtime_persistence_rollback(&voice, &database, &tts, temp.path(), &piper);
+}
+
+#[test]
+#[ignore = "requires native Piper and Cadu; synthesized fixtures do not validate human accents"]
+fn native_kws_accepts_pentelho_with_noise_and_rejects_unrelated_synthesized_phrases() {
+    use soundbot_server::domain::voice::{
+        engine::{ActivationPolicy, WakeWordDetector},
+        kws_native::{EnrolledKeywordTemplate, NativeAcousticKwsDetector, extract_mfcc_frames},
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let temp = tempfile::tempdir().unwrap();
+    let synth = |text: &str| {
+        let wav = temp.path().join("fixture.wav");
+        let mut child = Command::new(root.join("target/voice-native/install/bin/piper_exe"))
+            .arg("--model")
+            .arg(root.join("data/models/piper/pt_BR-cadu-medium.onnx"))
+            .args(["--noise_scale", "0", "--noise_w", "0"])
+            .arg("--output_file")
+            .arg(&wav)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{text}\n").as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        parse_wav_to_canonical_16k_mono(&std::fs::read(wav).unwrap())
+            .unwrap()
+            .0
+    };
+    let sensitivity = soundbot_server::domain::voice::configuration::VoiceSettings::default()
+        .wake_word_sensitivity;
+    let positive = synth("Pentelho.");
+    let detector = NativeAcousticKwsDetector::with_templates(vec![EnrolledKeywordTemplate {
+        name: "pentelho".into(),
+        keyword_norm: "pentelho".into(),
+        mfcc_frames: extract_mfcc_frames(&positive),
+    }]);
+    let mut noise_seed = 23u32;
+    let noisy: Vec<i16> = positive
+        .iter()
+        .map(|sample| {
+            noise_seed = noise_seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            let noise = i16::try_from(noise_seed % 601).unwrap() - 300;
+            sample.saturating_add(noise)
+        })
+        .collect();
+    for audio in [&positive, &noisy] {
+        assert!(
+            detector
+                .detect(audio, "Pentelho", sensitivity, ActivationPolicy::Isolated)
+                .unwrap()
+                .detected
+        );
+    }
+    let command = synth("Pentelho, toque música.");
+    let result = detector
+        .detect(
+            &command,
+            "Pentelho",
+            sensitivity,
+            ActivationPolicy::SinglePhrase,
+        )
+        .unwrap();
+    assert!(result.detected, "leading wake word: {result:?}");
+    for phrase in [
+        "Bom dia.",
+        "Toque música.",
+        "Pente de cabelo.",
+        "Vermelho.",
+        "Toque música, Pentelho.",
+    ] {
+        let result = detector
+            .detect(
+                &synth(phrase),
+                "Pentelho",
+                sensitivity,
+                ActivationPolicy::SinglePhrase,
+            )
+            .unwrap();
+        assert!(
+            !result.detected,
+            "false activation for {phrase}: {result:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn assert_runtime_persistence_rollback(
+    voice: &soundbot_server::domain::voice::service::VoiceTriggerService,
+    database: &soundbot_server::infrastructure::db::Database,
+    tts: &soundbot_server::domain::voice::tts::LocalTtsService,
+    data_root: &std::path::Path,
+    piper: &std::path::Path,
+) {
+    use soundbot_server::domain::voice::ports::LocalTtsSynthesizer;
+    voice
+        .switch_active_model(
+            data_root,
+            soundbot_server::domain::voice::engine::ProviderCategory::Stt,
+            "first",
+        )
+        .unwrap();
+    database.with_conn(|connection| {
+        connection.execute_batch("CREATE TRIGGER fail_voice_save BEFORE UPDATE ON voice_settings BEGIN SELECT RAISE(FAIL, 'intentional persistence failure'); END;")?;
+        Ok(())
+    }).unwrap();
+    let failure = voice
+        .switch_active_model(
+            data_root,
+            soundbot_server::domain::voice::engine::ProviderCategory::Stt,
+            "second",
+        )
+        .unwrap_err()
+        .into_voice_error("vosk", "model_manager", Some("second"), None);
+    assert_eq!(failure.code, "persistence_failed");
+    assert_eq!(voice.repo().get_settings().unwrap().stt_model, "first");
+    assert!(
+        voice
+            .provider_registry()
+            .get_stt("vosk")
+            .unwrap()
+            .is_model_loaded("first"),
+        "persist failure must restore the real Vosk runtime"
+    );
+    // Replacing a model under the same ID must invalidate its previously successful speech cache.
+    let request = soundbot_server::domain::voice::ports::TtsSynthesisRequest {
+        text: "Teste.".into(),
+        provider: "piper".into(),
+        model: "valid".into(),
+        voice: "valid".into(),
+        speed: 1.0,
+        volume: 50,
+    };
+    tts.synthesize(&request).unwrap();
+    std::fs::remove_file(piper.join("valid.onnx")).unwrap();
+    std::fs::write(piper.join("valid.onnx"), b"broken replacement").unwrap();
+    assert!(
+        tts.synthesize(&request).is_err(),
+        "cache must not hide a broken replacement"
+    );
+}

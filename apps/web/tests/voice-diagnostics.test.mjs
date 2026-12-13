@@ -96,3 +96,44 @@ test("model download failure retains its original diagnostic from WebSocket", ()
   assert.equal(useVoiceModelDownloads.getState().byKey["piper:test"].diagnostic, diagnostic);
   useVoiceModelDownloads.getState().clear("piper", "test");
 });
+
+test("Polly credential payload preserves saved secrets and validates complete replacements", async () => {
+  const { remoteProviderPayload, remoteProviderSchema } =
+    await import("../src/features/voice-triggers/provider-config.ts");
+  const value = {
+    enabled: true,
+    endpointUrl: "https://polly.sa-east-1.amazonaws.com/v1/speech",
+    apiKey: "",
+    clearApiKey: false,
+    region: "sa-east-1",
+    voiceId: "Camila",
+    timeoutMs: 8000,
+    awsAccessKeyId: "",
+    awsSecretAccessKey: "",
+    awsSessionToken: "",
+  };
+  assert.equal(remoteProviderPayload(value, true).apiKey, undefined);
+  assert.equal(remoteProviderPayload(value, true).clearApiKey, false);
+  assert.equal(
+    remoteProviderSchema.safeParse({ ...value, awsAccessKeyId: "access" }).success,
+    false,
+  );
+
+  const replacement = {
+    ...value,
+    clearApiKey: true,
+    awsAccessKeyId: "access",
+    awsSecretAccessKey: "secret",
+    awsSessionToken: "session",
+  };
+  assert.equal(remoteProviderSchema.safeParse(replacement).success, true);
+
+  const payload = remoteProviderPayload(replacement, true);
+  assert.deepEqual(JSON.parse(payload.apiKey), {
+    accessKeyId: "access",
+    secretAccessKey: "secret",
+    sessionToken: "session",
+  });
+  assert.equal(payload.clearApiKey, false);
+  assert.equal(remoteProviderPayload({ ...value, clearApiKey: true }, true).clearApiKey, true);
+});

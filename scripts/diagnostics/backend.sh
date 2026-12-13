@@ -115,7 +115,7 @@ CpuPeriod:     {{.HostConfig.CpuPeriod}}' "$CONTAINER_ID" 2>/dev/null || true
 
   section "BUILD METADATA (SAFE NON-SECRET ENV KEYS)"
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER_ID" 2>/dev/null \
-    | grep -E '^(NODE_ENV|BUILD_GIT_SHA|LOG_LEVEL|SERVER_PORT|DATA_PATH|DATA_DIR|VOSK_|PIPER_|ESPEAK_|WHISPER_)' || true
+    | grep -E '^(NODE_ENV|BUILD_GIT_SHA|LOG_LEVEL|SERVER_PORT|DATA_PATH|DATA_DIR|VOSK_WORKER_BIN|VOSK_MODEL_PATH|VOSK_MODEL_NAME|PIPER_BIN|PIPER_MODELS_DIR|ESPEAK_BIN|WHISPER_WORKER_BIN|WHISPER_MODELS_DIR|WHISPER_THREADS)=' || true
 
   section "HEALTHCHECK LOGS (LAST 5)"
   docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}[{{.Start}}] exit={{.ExitCode}} {{.Output}}{{end}}{{end}}' "$CONTAINER_ID" 2>/dev/null | tail -n 15 || true
@@ -131,9 +131,8 @@ CpuPeriod:     {{.HostConfig.CpuPeriod}}' "$CONTAINER_ID" 2>/dev/null || true
     echo "--- Runtime Tools ---"
     ffmpeg -version 2>/dev/null | head -n 1 || true
     espeak-ng --version 2>/dev/null | head -n 1 || true
-    /opt/voice-venv/bin/python3 --version 2>/dev/null || true
-    /opt/voice-venv/bin/python3 -c "import vosk; print(\"vosk:\", getattr(vosk, \"__version__\", \"ok\"))" 2>/dev/null || true
-    /opt/voice-venv/bin/piper --help >/dev/null 2>&1 && echo "piper: ok" || echo "piper: unavailable"
+    /opt/voice-native/bin/soundbot-vosk-worker --version 2>/dev/null || true
+    /opt/voice-native/bin/piper_exe --help >/dev/null 2>&1 && echo "piper: native runtime available" || echo "piper: unavailable"
     echo "--- Whisper Models (/app/data/models/whisper) ---"
     if [ -d /app/data/models/whisper ]; then
       ls -lh /app/data/models/whisper/

@@ -280,6 +280,12 @@ pub trait VadProvider: Send {
 
 /// Keyword Spotting (Wake Word) contract strictly separated from STT.
 pub trait WakeWordDetector: Send + Sync {
+    fn activate_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        Err(
+            VoiceError::recoverable(self.id(), "Provider KWS não suporta ativação de modelos")
+                .context("kws", Some(model_id), None),
+        )
+    }
     fn id(&self) -> &'static str;
     fn capabilities(&self) -> ProviderCapabilities;
     fn health(&self) -> ProviderHealth;
@@ -312,8 +318,11 @@ pub trait SttProvider: Send + Sync {
         self.transcribe(req)
     }
     /// Preloads `model_id` into live runtime memory when supported by the provider.
-    fn preload_model(&self, _model_id: &str) -> Result<(), VoiceError> {
-        Ok(())
+    fn preload_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        Err(
+            VoiceError::recoverable(self.id(), "Provider não suporta carregamento de modelos")
+                .context("stt", Some(model_id), None),
+        )
     }
     /// Releases any resident model from live runtime memory to reclaim RAM.
     fn unload_model(&self) {}
@@ -325,6 +334,18 @@ pub trait SttProvider: Send + Sync {
 
 /// Text-to-Speech contract decoupled from playback sinks.
 pub trait TtsProvider: Send + Sync {
+    fn fallback_request(&self, primary: &SynthesisRequest) -> SynthesisRequest {
+        let mut request = primary.clone();
+        self.id().clone_into(&mut request.provider_id);
+        request
+    }
+    fn validate_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        Err(
+            VoiceError::recoverable(self.id(), "Provider não suporta validação de modelos")
+                .context("tts", Some(model_id), None),
+        )
+    }
+    fn invalidate_model(&self, _model_id: &str) {}
     fn id(&self) -> &'static str;
     fn capabilities(&self) -> ProviderCapabilities;
     fn health(&self) -> ProviderHealth;

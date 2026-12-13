@@ -1,7 +1,7 @@
 //! Background model installation, downloads and extraction.
 use super::{
     AppError, AppResult, AppState, Command, Duration, InstallExternalVoiceModelRequest,
-    MODEL_CATALOG, Path, Stdio, VoiceModelDownloadProgress, VoiceSettings, WhisperRecognizer,
+    MODEL_CATALOG, Path, Stdio, VoiceModelDownloadProgress, VoiceSettings, WhisperRuntime,
     assert_scoped_path, clear_download_progress, derive_model_id_from_url, extract_piperhub_links,
     extract_zip_to_dir, has_onnx_ext, is_download_cancelled, is_valid_ggml_file, is_valid_model_id,
     models_root_dir, piper_models_dir, register_download_cancel, remove_download_cancel,
@@ -222,7 +222,7 @@ pub fn remove_installed_model_checked(
     provider: &str,
     model_id: &str,
     settings: &VoiceSettings,
-    whisper: &WhisperRecognizer,
+    whisper: &dyn WhisperRuntime,
 ) -> AppResult<()> {
     let id = model_id.trim();
     let in_use = (provider == "vosk"
@@ -231,6 +231,7 @@ pub fn remove_installed_model_checked(
         || (provider == "whisper"
             && ((settings.stt_provider == "whisper" && id == settings.stt_model)
                 || whisper.is_model_loaded(id)))
+        || (provider == settings.wake_word_provider && id == settings.wake_word_model)
         || (provider == settings.tts_provider
             && (id == settings.tts_model || id == settings.tts_voice));
     if in_use {
@@ -270,6 +271,16 @@ pub fn remove_installed_model(data_root: &Path, provider: &str, model_id: &str) 
             std::fs::remove_file(&target)?;
             Ok(())
         }
+        "native_kws" => {
+            let root = models_root_dir(data_root).join("kws");
+            let target = root.join(id);
+            assert_scoped_path(&root, &target)?;
+            if !target.is_file() {
+                return Err(AppError::not_found("Template KWS não instalado"));
+            }
+            std::fs::remove_file(&target)?;
+            Ok(())
+        }
         "piper" => {
             let root = piper_models_dir(data_root);
             let onnx = root.join(format!("{id}.onnx"));
@@ -285,7 +296,7 @@ pub fn remove_installed_model(data_root: &Path, provider: &str, model_id: &str) 
             Ok(())
         }
         _ => Err(AppError::bad_request(
-            "Apenas modelos 'vosk', 'whisper' ou 'piper' podem ser removidos",
+            "Provider de modelo não suporta remoção",
         )),
     }
 }

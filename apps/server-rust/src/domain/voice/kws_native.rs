@@ -3,7 +3,7 @@
 //! Zero Python, zero external FFI, zero `candle-core` breakage, ARM64/RPi5 & macOS native.
 //! Enrolls 16 kHz (or any WAV converted via `audio_convert`) reference samples of the wake word
 //! (e.g. `"Pentelho"`) stored under `data/models/kws/*.wav` and computes calibrated acoustic
-//! similarity scores in `[0.0, 1.0]` in < 5 ms per utterance.
+//! similarity scores in `[0.0, 1.0]` with bounded frame and DTW windows.
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use crate::domain::voice::engine::{
 };
 use crate::domain::voice::trigger_engine::normalize_text;
 
+const FFT_LEN: usize = 512;
 const FRAME_LEN: usize = 400; // 25 ms @ 16 kHz
 const HOP_LEN: usize = 160; // 10 ms @ 16 kHz
 const NUM_MEL_BANDS: usize = 20;
@@ -36,6 +37,7 @@ pub struct EnrolledKeywordTemplate {
 pub struct NativeAcousticKwsDetector {
     kws_dir: PathBuf,
     templates: Arc<RwLock<Vec<EnrolledKeywordTemplate>>>,
+    active_template: Arc<RwLock<Option<String>>>,
 }
 
 impl NativeAcousticKwsDetector {
@@ -45,6 +47,7 @@ impl NativeAcousticKwsDetector {
         let detector = Self {
             kws_dir: dir,
             templates: Arc::new(RwLock::new(Vec::new())),
+            active_template: Arc::default(),
         };
         detector.reload_templates();
         detector
@@ -55,12 +58,24 @@ impl NativeAcousticKwsDetector {
         Self {
             kws_dir: PathBuf::new(),
             templates: Arc::new(RwLock::new(templates)),
+            active_template: Arc::default(),
         }
     }
 
     /// Scans `data/models/kws/*.wav` and loads/extracts MFCC templates into memory.
     pub fn reload_templates(&self) -> usize {
-        if self.kws_dir.as_os_str().is_empty() || !self.kws_dir.is_dir() {
+        if self.kws_dir.as_os_str().is_empty() {
+            return self
+                .templates
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len();
+        }
+        if !self.kws_dir.is_dir() {
+            self.templates
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
             return 0;
         }
         let mut loaded = Vec::new();
@@ -80,6 +95,14 @@ impl NativeAcousticKwsDetector {
                 let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
+                if loaded.len() >= 64 {
+                    break;
+                }
+                if !std::fs::metadata(&path)
+                    .is_ok_and(|metadata| metadata.len() <= 10 * 1024 * 1024)
+                {
+                    continue;
+                }
                 let Ok(bytes) = std::fs::read(&path) else {
                     continue;
                 };
@@ -87,7 +110,7 @@ impl NativeAcousticKwsDetector {
                     continue;
                 };
                 let mfcc_frames = extract_mfcc_frames(&pcm);
-                if mfcc_frames.len() < 4 {
+                if mfcc_frames.len() < 8 {
                     continue;
                 }
                 // Derive normalized keyword prefix from filename (e.g. "pentelho_1.wav" -> "pentelho").
@@ -111,7 +134,7 @@ impl NativeAcousticKwsDetector {
     /// Enrolls a single 16 kHz mono PCM sample in memory for `keyword` (used by tests & live enrollment).
     pub fn enroll_pcm(&self, name: impl Into<String>, keyword: &str, pcm_16k_mono: &[i16]) -> bool {
         let mfcc_frames = extract_mfcc_frames(pcm_16k_mono);
-        if mfcc_frames.len() < 4 {
+        if mfcc_frames.len() < 8 {
             return false;
         }
         let mut guard = self
@@ -136,6 +159,28 @@ impl NativeAcousticKwsDetector {
 }
 
 impl WakeWordDetector for NativeAcousticKwsDetector {
+    fn activate_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        self.reload_templates();
+        let name = model_id.strip_suffix(".wav").unwrap_or(model_id);
+        if !self
+            .templates
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|template| template.name == name)
+        {
+            return Err(VoiceError::recoverable(
+                "native_kws",
+                "Template acústico ausente ou inválido",
+            )
+            .context("kws", Some(model_id), None));
+        }
+        *self
+            .active_template
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.to_owned());
+        Ok(())
+    }
     fn id(&self) -> &'static str {
         "native_kws"
     }
@@ -177,7 +222,7 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
             category: ProviderCategory::Kws,
             state,
             capabilities: self.capabilities(),
-            latency_ms: Some(2),
+            latency_ms: None,
             detail,
             last_error,
         }
@@ -219,9 +264,15 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
             .templates
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = self
+            .active_template
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let matching: Vec<&EnrolledKeywordTemplate> = templates
             .iter()
-            .filter(|t| t.keyword_norm == wake_norm)
+            .filter(|t| {
+                t.keyword_norm == wake_norm && active.as_ref().is_none_or(|name| &t.name == name)
+            })
             .collect();
         if matching.is_empty() {
             return Err(VoiceError::recoverable(
@@ -253,11 +304,15 @@ impl WakeWordDetector for NativeAcousticKwsDetector {
                     // For single-phrase utterances ("Pentelho, toca música..."), scan leading
                     // prefix windows sized around the wake-word template duration.
                     let tpl_len = tpl.mfcc_frames.len();
-                    let mut best_prefix = dtw_cosine_similarity(&query_frames, &tpl.mfcc_frames);
-                    for num in [7usize, 10, 13, 16] {
-                        let win_len = ((tpl_len * num) / 10).clamp(8, query_frames.len());
-                        let prefix_sim =
-                            dtw_cosine_similarity(&query_frames[..win_len], &tpl.mfcc_frames);
+                    let mut best_prefix = 0.0f64;
+                    let min_len = ((tpl_len * 7) / 10).clamp(8, query_frames.len());
+                    let max_len = ((tpl_len * 16) / 10).clamp(8, query_frames.len());
+                    for win_len in (min_len..=max_len).step_by(2) {
+                        // Normalize each candidate independently: command phonemes must not
+                        // alter the wake word's CMVN statistics.
+                        let mut prefix = query_frames[..win_len].to_vec();
+                        normalize_mfcc(&mut prefix);
+                        let prefix_sim = dtw_cosine_similarity(&prefix, &tpl.mfcc_frames);
                         if prefix_sim > best_prefix {
                             best_prefix = prefix_sim;
                         }
@@ -326,29 +381,49 @@ pub fn extract_mfcc_frames(pcm: &[i16]) -> Vec<[f64; NUM_MFCC]> {
         return Vec::new();
     };
 
-    // 3. Precompute Hamming window + Mel center frequencies (300 Hz .. 7600 Hz)
+    // Integrate triangular Mel bands over FFT power, rather than sampling single
+    // frequencies (which makes features unstable under small pitch/prosody changes).
     let hamming: Vec<f64> = (0..FRAME_LEN)
         .map(|n| 0.54 - 0.46 * (2.0 * PI * n as f64 / (FRAME_LEN - 1) as f64).cos())
         .collect();
-    let mel_freqs = mel_band_center_freqs_hz(NUM_MEL_BANDS, 300.0, 7600.0);
+    let roots: Vec<_> = (0..FFT_LEN / 2)
+        .map(|i| {
+            let angle = -2.0 * PI * i as f64 / FFT_LEN as f64;
+            (angle.cos(), angle.sin())
+        })
+        .collect();
+    let edges = mel_band_center_freqs_hz(NUM_MEL_BANDS + 2, 0.0, 8000.0);
+    let mut filters = vec![[0.0f64; FFT_LEN / 2 + 1]; NUM_MEL_BANDS];
+    for (band, filter) in filters.iter_mut().enumerate() {
+        let (left, center, right) = (edges[band], edges[band + 1], edges[band + 2]);
+        for (bin, weight) in filter.iter_mut().enumerate() {
+            let frequency = bin as f64 * 16_000.0 / FFT_LEN as f64;
+            *weight = ((frequency - left) / (center - left))
+                .min((right - frequency) / (right - center))
+                .clamp(0.0, 1.0);
+        }
+    }
 
     let mut frames = Vec::new();
     let mut cursor = first_pos;
     while cursor <= last_pos && cursor + FRAME_LEN <= pre.len() && frames.len() < MAX_FRAMES {
+        let mut real = [0.0f64; FFT_LEN];
+        let mut imaginary = [0.0f64; FFT_LEN];
+        for n in 0..FRAME_LEN {
+            real[n] = pre[cursor + n] * hamming[n];
+        }
+        fft_power_spectrum(&mut real, &mut imaginary, &roots);
         let mut log_energies = [0.0f64; NUM_MEL_BANDS];
-        for (b, &freq_hz) in mel_freqs.iter().enumerate() {
-            // Goertzel-like single-frequency DFT energy at each Mel center frequency
-            let omega = 2.0 * PI * freq_hz / 16_000.0;
-            let mut re = 0.0f64;
-            let mut im = 0.0f64;
-            for n in 0..FRAME_LEN {
-                let w = pre[cursor + n] * hamming[n];
-                let angle = omega * n as f64;
-                re += w * angle.cos();
-                im -= w * angle.sin();
-            }
-            let power = (re * re + im * im) / FRAME_LEN as f64;
-            log_energies[b] = (power + 1.0).ln();
+        for (band, filter) in filters.iter().enumerate() {
+            let energy = filter
+                .iter()
+                .enumerate()
+                .map(|(bin, weight)| {
+                    weight * (real[bin] * real[bin] + imaginary[bin] * imaginary[bin])
+                })
+                .sum::<f64>()
+                / FFT_LEN as f64;
+            log_energies[band] = energy.max(1e-10).ln();
         }
 
         // DCT-II for coefficients C1..C12 (skipping C0 DC energy for volume invariance)
@@ -365,26 +440,7 @@ pub fn extract_mfcc_frames(pcm: &[i16]) -> Vec<[f64; NUM_MFCC]> {
         cursor += HOP_LEN;
     }
 
-    // 4. Cepstral Mean & Variance Normalization (CMVN)
-    if frames.len() >= 2 {
-        let n = frames.len() as f64;
-        for d in 0..NUM_MFCC {
-            let mean = frames.iter().map(|f| f[d]).sum::<f64>() / n;
-            let var = frames
-                .iter()
-                .map(|f| {
-                    let diff = f[d] - mean;
-                    diff * diff
-                })
-                .sum::<f64>()
-                / n;
-            let std_dev = var.sqrt().max(1e-6);
-            for f in &mut frames {
-                f[d] = (f[d] - mean) / std_dev;
-            }
-        }
-    }
-
+    normalize_mfcc(&mut frames);
     frames
 }
 
@@ -456,9 +512,74 @@ fn cosine_distance(a: &[f64; NUM_MFCC], b: &[f64; NUM_MFCC]) -> f64 {
     (1.0 - (dot / denom).clamp(-1.0, 1.0)).clamp(0.0, 2.0)
 }
 
+#[allow(clippy::cast_precision_loss)]
+fn normalize_mfcc(frames: &mut [[f64; NUM_MFCC]]) {
+    if frames.len() >= 2 {
+        let n = frames.len() as f64;
+        for d in 0..NUM_MFCC {
+            let mean = frames.iter().map(|f| f[d]).sum::<f64>() / n;
+            let var = frames
+                .iter()
+                .map(|f| {
+                    let diff = f[d] - mean;
+                    diff * diff
+                })
+                .sum::<f64>()
+                / n;
+            let std_dev = var.sqrt().max(1e-6);
+            for f in frames.iter_mut() {
+                f[d] = (f[d] - mean) / std_dev;
+            }
+        }
+    }
+}
+
+fn fft_power_spectrum(real: &mut [f64; 512], imaginary: &mut [f64; 512], roots: &[(f64, f64)]) {
+    for index in 0usize..512 {
+        let reversed = index.reverse_bits() >> (usize::BITS - 9);
+        if reversed > index {
+            real.swap(index, reversed);
+            imaginary.swap(index, reversed);
+        }
+    }
+    let mut width = 2;
+    while width <= 512 {
+        for start in (0..512).step_by(width) {
+            for offset in 0..width / 2 {
+                let (cosine, sine) = roots[offset * 512 / width];
+                let left = start + offset;
+                let right = left + width / 2;
+                let re = cosine * real[right] - sine * imaginary[right];
+                let im = sine * real[right] + cosine * imaginary[right];
+                real[right] = real[left] - re;
+                imaginary[right] = imaginary[left] - im;
+                real[left] += re;
+                imaginary[left] += im;
+            }
+        }
+        width *= 2;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fft_integrates_impulse_energy_without_spectral_loss() {
+        let mut real = [0.0; 512];
+        let mut imaginary = [0.0; 512];
+        real[0] = 1.0;
+        let roots: Vec<_> = (0u32..256)
+            .map(|index| {
+                let angle = -2.0 * PI * f64::from(index) / 512.0;
+                (angle.cos(), angle.sin())
+            })
+            .collect();
+        fft_power_spectrum(&mut real, &mut imaginary, &roots);
+        assert!(real.iter().all(|value| (*value - 1.0).abs() < 1e-10));
+        assert!(imaginary.iter().all(|value| value.abs() < 1e-10));
+    }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn synth_syllable_sweep(samples: usize, f0: f64, f1: f64, amp: f64) -> Vec<i16> {

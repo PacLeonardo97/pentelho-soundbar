@@ -1,329 +1,12 @@
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::infrastructure::db::Database;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::pagination::{PaginatedResponse, Pagination};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum VoiceRecognitionMode {
-    #[default]
-    Restricted,
-    Free,
-}
-
-impl VoiceRecognitionMode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Restricted => "restricted",
-            Self::Free => "free",
-        }
-    }
-
-    #[must_use]
-    pub fn from_db(raw: &str) -> Self {
-        match raw {
-            "free" => Self::Free,
-            _ => Self::Restricted,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum VoiceMatchType {
-    Exact,
-    Contains,
-    Pattern,
-}
-
-impl VoiceMatchType {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Exact => "exact",
-            Self::Contains => "contains",
-            Self::Pattern => "pattern",
-        }
-    }
-
-    #[must_use]
-    pub fn from_db(raw: &str) -> Self {
-        match raw {
-            "exact" => Self::Exact,
-            "pattern" => Self::Pattern,
-            _ => Self::Contains,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceActionParameters {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sound_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub volume: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub video_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub channel_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceSettings {
-    pub enabled: bool,
-    pub language: String,
-    #[serde(default)]
-    pub recognition_mode: VoiceRecognitionMode,
-    #[serde(default = "default_wake_word_provider")]
-    pub wake_word_provider: String,
-    #[serde(default = "default_wake_word_model")]
-    pub wake_word_model: String,
-    pub wake_word: String,
-    pub wake_word_sensitivity: f64,
-    pub wake_word_timeout_seconds: u32,
-    pub stt_provider: String,
-    pub stt_model: String,
-    #[serde(default = "default_whisper_threads")]
-    pub whisper_threads: u8,
-    pub tts_enabled: bool,
-    pub tts_provider: String,
-    pub tts_model: String,
-    pub tts_voice: String,
-    pub tts_speed: f64,
-    pub tts_volume: u8,
-    #[serde(default = "default_unrecognized_response_tts")]
-    pub unrecognized_response_tts: String,
-    #[serde(default = "default_vad_provider")]
-    pub vad_provider: String,
-    #[serde(default = "default_activation_policy")]
-    pub activation_policy: String,
-    #[serde(default = "default_true")]
-    pub tts_fallback_enabled: bool,
-    #[serde(default = "default_max_concurrent_sessions")]
-    pub max_concurrent_sessions: u8,
-}
-
-fn default_vad_provider() -> String {
-    "earshot".to_owned()
-}
-
-fn default_activation_policy() -> String {
-    "isolated".to_owned()
-}
-
-const fn default_max_concurrent_sessions() -> u8 {
-    4
-}
-
-fn default_wake_word_provider() -> String {
-    "vosk".to_owned()
-}
-
-fn default_wake_word_model() -> String {
-    "vosk-model-small-pt-0.3".to_owned()
-}
-
-const fn default_whisper_threads() -> u8 {
-    2
-}
-
-fn default_unrecognized_response_tts() -> String {
-    "não entendi".to_owned()
-}
-
-impl Default for VoiceSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            language: "pt-BR".to_owned(),
-            recognition_mode: VoiceRecognitionMode::Restricted,
-            wake_word_provider: default_wake_word_provider(),
-            wake_word_model: default_wake_word_model(),
-            wake_word: "Pentelho".to_owned(),
-            wake_word_sensitivity: 0.70,
-            wake_word_timeout_seconds: 6,
-            stt_provider: "vosk".to_owned(),
-            stt_model: "vosk-model-small-pt-0.3".to_owned(),
-            whisper_threads: default_whisper_threads(),
-            tts_enabled: false,
-            tts_provider: "piper".to_owned(),
-            tts_model: "pt_BR-faber-medium".to_owned(),
-            tts_voice: "pt_BR-faber-medium".to_owned(),
-            tts_speed: 1.0,
-            tts_volume: 80,
-            unrecognized_response_tts: default_unrecognized_response_tts(),
-            vad_provider: default_vad_provider(),
-            activation_policy: default_activation_policy(),
-            tts_fallback_enabled: true,
-            max_concurrent_sessions: default_max_concurrent_sessions(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceTrigger {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub phrases: Vec<String>,
-    pub match_type: VoiceMatchType,
-    pub action: String,
-    pub parameters: VoiceActionParameters,
-    pub priority: i64,
-    pub cooldown_seconds: i64,
-    pub min_confidence: f64,
-    pub require_wake_word: bool,
-    pub permissions: Vec<String>,
-    pub response_tts: String,
-    pub enabled: bool,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceTriggerInput {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub phrases: Vec<String>,
-    pub match_type: VoiceMatchType,
-    pub action: String,
-    #[serde(default)]
-    pub parameters: VoiceActionParameters,
-    #[serde(default = "default_priority")]
-    pub priority: i64,
-    #[serde(default = "default_cooldown")]
-    pub cooldown_seconds: i64,
-    #[serde(default = "default_min_confidence")]
-    pub min_confidence: f64,
-    #[serde(default = "default_true")]
-    pub require_wake_word: bool,
-    #[serde(default)]
-    pub permissions: Vec<String>,
-    #[serde(default)]
-    pub response_tts: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-const fn default_priority() -> i64 {
-    100
-}
-
-const fn default_cooldown() -> i64 {
-    5
-}
-
-const fn default_min_confidence() -> f64 {
-    0.75
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum VoiceHistoryStatus {
-    Simulated,
-    Completed,
-    Error,
-    Ignored,
-}
-
-impl VoiceHistoryStatus {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Simulated => "simulated",
-            Self::Completed => "completed",
-            Self::Error => "error",
-            Self::Ignored => "ignored",
-        }
-    }
-
-    #[must_use]
-    pub fn from_db(raw: &str) -> Self {
-        match raw {
-            "simulated" => Self::Simulated,
-            "completed" => Self::Completed,
-            "error" => Self::Error,
-            _ => Self::Ignored,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceHistoryEntry {
-    pub id: String,
-    pub trigger_id: Option<String>,
-    pub trigger_name: String,
-    pub phrase_matched: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub spoken_text: Option<String>,
-    pub action: Option<String>,
-    pub status: VoiceHistoryStatus,
-    pub confidence: f64,
-    pub latency_ms: i64,
-    pub executed_at: String,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct NewVoiceHistoryEntry {
-    pub trigger_id: Option<String>,
-    pub trigger_name: String,
-    pub phrase_matched: String,
-    pub spoken_text: Option<String>,
-    pub action: Option<String>,
-    pub status: VoiceHistoryStatus,
-    pub confidence: f64,
-    pub latency_ms: i64,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredProviderConfigData {
-    #[serde(default)]
-    pub endpoint_url: String,
-    #[serde(default)]
-    pub api_key: Option<String>,
-    #[serde(default)]
-    pub region: Option<String>,
-    #[serde(default)]
-    pub voice_id: Option<String>,
-    #[serde(default = "default_provider_timeout_ms")]
-    pub timeout_ms: u64,
-}
-
-const fn default_provider_timeout_ms() -> u64 {
-    8_000
-}
-
-#[derive(Debug, Clone)]
-pub struct StoredProviderConfig {
-    pub category: String,
-    pub provider_id: String,
-    pub enabled: bool,
-    pub data: StoredProviderConfigData,
-    pub updated_at: String,
-}
+pub use crate::domain::voice::configuration::*;
 
 #[derive(Clone)]
 pub struct VoiceTriggersRepository {
@@ -841,4 +524,66 @@ fn map_trigger_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<VoiceTrigger> {
         created_at: r.get(14)?,
         updated_at: r.get(15)?,
     })
+}
+
+impl VoiceRepository for VoiceTriggersRepository {
+    fn get_settings(&self) -> AppResult<VoiceSettings> {
+        Self::get_settings(self)
+    }
+    fn save_settings(&self, settings: &VoiceSettings) -> AppResult<VoiceSettings> {
+        Self::save_settings(self, settings)
+    }
+    fn list_triggers(&self) -> AppResult<Vec<VoiceTrigger>> {
+        Self::list_triggers(self)
+    }
+    fn get_trigger(&self, id: &str) -> AppResult<Option<VoiceTrigger>> {
+        Self::get_trigger(self, id)
+    }
+    fn create_trigger(&self, input: &VoiceTriggerInput) -> AppResult<VoiceTrigger> {
+        Self::create_trigger(self, input)
+    }
+    fn update_trigger(
+        &self,
+        id: &str,
+        input: &VoiceTriggerInput,
+    ) -> AppResult<Option<VoiceTrigger>> {
+        Self::update_trigger(self, id, input)
+    }
+    fn set_trigger_enabled(&self, id: &str, enabled: bool) -> AppResult<Option<VoiceTrigger>> {
+        Self::set_trigger_enabled(self, id, enabled)
+    }
+    fn duplicate_trigger(&self, id: &str) -> AppResult<Option<VoiceTrigger>> {
+        Self::duplicate_trigger(self, id)
+    }
+    fn delete_trigger(&self, id: &str) -> AppResult<bool> {
+        Self::delete_trigger(self, id)
+    }
+    fn record_history(&self, entry: &NewVoiceHistoryEntry) -> AppResult<VoiceHistoryEntry> {
+        Self::record_history(self, entry)
+    }
+    fn list_history(
+        &self,
+        pagination: Pagination,
+    ) -> AppResult<PaginatedResponse<VoiceHistoryEntry>> {
+        Self::list_history(self, pagination)
+    }
+    fn last_recognized_at(&self) -> AppResult<Option<String>> {
+        Self::last_recognized_at(self)
+    }
+    fn get_provider_config(
+        &self,
+        category: &str,
+        provider_id: &str,
+    ) -> AppResult<Option<StoredProviderConfig>> {
+        Self::get_provider_config(self, category, provider_id)
+    }
+    fn save_provider_config(
+        &self,
+        category: &str,
+        provider_id: &str,
+        enabled: bool,
+        data: &StoredProviderConfigData,
+    ) -> AppResult<StoredProviderConfig> {
+        Self::save_provider_config(self, category, provider_id, enabled, data)
+    }
 }

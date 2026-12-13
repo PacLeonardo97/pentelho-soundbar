@@ -17,9 +17,9 @@ use uuid::Uuid;
 
 use super::{
     ActionDispatcher, AppState, Instant, LiveVoiceOutcome, NewVoiceHistoryEntry,
-    RawTeamspeakVoicePacket, StreamforgeVoiceAudioDecoder, TriggerRejection, VoiceHistoryStatus,
-    VoiceTriggerService, WAKE_WORD_PROMPT_TEXT, command_dispatch_lock, is_bot_speaking,
-    run_confirmed_action, speak_tts_and_clear_vad, spoken_error_for_action,
+    RawTeamspeakVoicePacket, TriggerRejection, VoiceHistoryStatus, VoiceTriggerService,
+    WAKE_WORD_PROMPT_TEXT, command_dispatch_lock, is_bot_speaking, run_confirmed_action,
+    speak_tts_and_clear_vad, spoken_error_for_action,
 };
 use crate::infrastructure::observability::spawn_supervised_task;
 
@@ -30,6 +30,7 @@ const SETTINGS_CACHE_TTL: Duration = Duration::from_secs(1);
 struct CompletedUtterance {
     correlation_id: Uuid,
     enqueued_at: Instant,
+    captured_at: Instant,
     speaker_id: u16,
     speaker_uid: Option<String>,
     speaker_name: Option<String>,
@@ -52,7 +53,9 @@ impl VoiceTriggerService {
 
         let ingress_state = state.clone();
         spawn_supervised_task("voice_ingress_vad", async move {
-            let decoder = StreamforgeVoiceAudioDecoder::new();
+            let decoder = ingress_state.voice.decoder.clone();
+            let mut batch_started = std::collections::HashMap::new();
+            let mut decoder_cutoff = decoder.reset_cutoff();
             let mut cached_enabled = false;
             let mut last_settings_refresh = Instant::now()
                 .checked_sub(Duration::from_secs(60))
@@ -70,7 +73,10 @@ impl VoiceTriggerService {
 
                 if last_settings_refresh.elapsed() >= SETTINGS_CACHE_TTL {
                     match ingress_state.voice.repo().get_settings() {
-                        Ok(s) => cached_enabled = s.enabled,
+                        Ok(s) => {
+                            ingress_state.voice.apply_settings_live(&s);
+                            cached_enabled = s.enabled;
+                        }
                         Err(err) => {
                             tracing::warn!(
                                 target: "soundbot::voice::ingress",
@@ -85,7 +91,25 @@ impl VoiceTriggerService {
                     continue;
                 }
 
+                let reset_cutoff = decoder.reset_cutoff();
+                if reset_cutoff != decoder_cutoff {
+                    batch_started.clear();
+                    decoder_cutoff = reset_cutoff;
+                }
+                if reset_cutoff.is_some_and(|cutoff| packet.received_at < cutoff) {
+                    continue;
+                }
                 let end_of_speech = packet.opus_payload.is_empty();
+                if batch_started.len() >= 32 {
+                    batch_started.retain(|_, started: &mut Instant| {
+                        started.elapsed() < Duration::from_secs(30)
+                    });
+                }
+                if batch_started.len() < 32 || batch_started.contains_key(&packet.client_id) {
+                    batch_started
+                        .entry(packet.client_id)
+                        .or_insert(packet.received_at);
+                }
                 let pcm_opt = match decoder.ingest_packet(&packet).await {
                     Ok(samples) => samples,
                     Err(err) => {
@@ -110,18 +134,24 @@ impl VoiceTriggerService {
 
                 let mut completed_segments = Vec::new();
                 if let Some(samples) = pcm_opt {
-                    completed_segments.extend(
-                        ingress_state
-                            .voice
-                            .segment_pcm_samples(packet.client_id, &samples),
-                    );
+                    let captured_at = batch_started
+                        .remove(&packet.client_id)
+                        .unwrap_or(packet.received_at);
+                    completed_segments.extend(ingress_state.voice.segment_pcm_frames_at(
+                        packet.client_id,
+                        &samples,
+                        captured_at,
+                    ));
                 }
                 if end_of_speech
-                    && let Some(flushed) = ingress_state.voice.flush_vad_utterance(packet.client_id)
+                    && let Some(flushed) = ingress_state.voice.flush_vad_frame(packet.client_id)
                 {
                     completed_segments.push(flushed);
                 }
 
+                if end_of_speech {
+                    batch_started.remove(&packet.client_id);
+                }
                 if completed_segments.is_empty() {
                     continue;
                 }
@@ -133,7 +163,9 @@ impl VoiceTriggerService {
                 let speaker_uid = speaker.as_ref().map(|u| u.uid.clone());
                 let speaker_name = speaker.as_ref().map(|u| u.name.clone());
 
-                for pcm in completed_segments {
+                for segment in completed_segments {
+                    let captured_at = segment.captured_at;
+                    let pcm = segment.samples_i16;
                     let correlation_id = Uuid::new_v4();
                     let duration_ms = (pcm.len() * 1000) / 16_000;
                     let queue_depth =
@@ -141,6 +173,7 @@ impl VoiceTriggerService {
                     let item = CompletedUtterance {
                         correlation_id,
                         enqueued_at: Instant::now(),
+                        captured_at,
                         speaker_id: packet.client_id,
                         speaker_uid: speaker_uid.clone(),
                         speaker_name: speaker_name.clone(),
@@ -227,7 +260,7 @@ impl VoiceTriggerService {
                 let roles_for_task = utterance.speaker_roles;
                 let pcm = utterance.pcm;
 
-                let captured_at = utterance.enqueued_at;
+                let captured_at = utterance.captured_at;
                 let process_started = Instant::now();
                 let outcomes = match tokio::task::spawn_blocking(move || {
                     voice_svc.evaluate_segmented_utterance_at(

@@ -125,6 +125,9 @@ impl VoiceSessionOrchestrator {
     pub fn set_command_window(&mut self, window: Duration) {
         self.command_window = window.max(Duration::from_secs(1));
     }
+    pub fn set_max_concurrent_sessions(&mut self, max: usize) {
+        self.max_concurrent_sessions = max.max(1);
+    }
 
     /// Removes expired cooldowns and times out expired `ListeningCommand` sessions.
     pub fn sweep_expired(&mut self, now: Instant) -> Vec<VoiceSessionSnapshot> {

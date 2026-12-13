@@ -554,6 +554,19 @@ fn stage9_model_manager_safe_rollback_active_delete_guard_and_storage_summary() 
         Some("ggml-base-q5_1.bin")
     );
 
+    let original = soundbot_server::domain::voice::engine::VoiceError::recoverable(
+        "whisper",
+        "Timeout no worker isolado",
+    );
+    let preserved = mgr
+        .switch_active_model_with_diagnostic(ProviderCategory::Stt, "ggml-corrupt.bin", |_| {
+            Err(original.clone())
+        })
+        .unwrap_err();
+    assert_eq!(preserved.correlation_id, original.correlation_id);
+    assert_eq!(preserved.code, original.code);
+    assert_eq!(preserved.technical_details, original.technical_details);
+
     // Switching to valid model succeeds and demotes previous active to Installed
     let activated = mgr
         .switch_active_model(ProviderCategory::Stt, "ggml-tiny.bin", |_| Ok(()))
@@ -757,14 +770,45 @@ fn stage4_kws_model_import_validates_extension_blocks_traversal_and_writes_atomi
     assert!(import_kws_model_bytes(dir.path(), "pentelho.exe", b"data").is_err());
     assert!(import_kws_model_bytes(dir.path(), "pentelho.rpw", b"").is_err());
 
-    // Valid .rpw and .onnx files imported atomically with no leftover .part files
+    // Import only a validated, executable acoustic template; never accept arbitrary legacy bytes.
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.rpw", b"RPW-MODEL-DATA").is_err());
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.onnx", b"invalid").is_err());
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.wav", b"invalid").is_err());
+    let pcm = super::generate_speech_and_silence_pcm();
+    let raw: Vec<_> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let wav = soundbot_server::domain::voice::tts_commercial::normalize_remote_audio_to_wav(
+        CommercialTtsKind::AmazonPolly,
+        &raw,
+    )
+    .unwrap()
+    .0;
     let info =
-        import_kws_model_bytes(dir.path(), "pentelho.rpw", b"RPW-MODEL-DATA").expect("import .rpw");
-    assert_eq!(info.id, "pentelho.rpw");
-    assert_eq!(info.provider, "rustpotter");
+        import_kws_model_bytes(dir.path(), "pentelho.wav", &wav).expect("import validated WAV");
+    assert_eq!(info.id, "pentelho.wav");
+    assert_eq!(info.provider, "native_kws");
     assert_eq!(info.kind, "kws");
-    assert!(dir.path().join("models/kws/pentelho.rpw").is_file());
-    assert!(!dir.path().join("models/kws/pentelho.rpw.part").exists());
+    assert!(dir.path().join("models/kws/pentelho.wav").is_file());
+    assert!(!dir.path().join("models/kws/pentelho.wav.part").exists());
+    let service = soundbot_server::domain::voice::service::VoiceTriggerService::new(
+        soundbot_server::infrastructure::db::Database::open_in_memory().unwrap(),
+        dir.path(),
+    );
+    service
+        .switch_active_model(dir.path(), ProviderCategory::Kws, "pentelho.wav")
+        .unwrap();
+    assert_eq!(
+        service.repo().get_settings().unwrap().wake_word_model,
+        "pentelho.wav"
+    );
+    assert!(
+        service
+            .switch_active_model(dir.path(), ProviderCategory::Kws, "missing.wav")
+            .is_err()
+    );
+    assert_eq!(
+        service.repo().get_settings().unwrap().wake_word_model,
+        "pentelho.wav"
+    );
 }
 
 #[test]

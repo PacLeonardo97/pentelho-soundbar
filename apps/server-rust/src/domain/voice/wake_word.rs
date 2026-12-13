@@ -124,6 +124,12 @@ impl VoskWakeWordDetector {
 }
 
 impl WakeWordDetector for VoskWakeWordDetector {
+    fn activate_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        self.recognizer
+            .preload_model(model_id)
+            .map_err(|err| err.into_voice_error("vosk_kws", "kws", Some(model_id), None))
+    }
+
     fn id(&self) -> &'static str {
         "vosk_kws"
     }
@@ -146,7 +152,7 @@ impl WakeWordDetector for VoskWakeWordDetector {
             display_name: "Vosk Restricted-Grammar KWS (Transitional)".to_owned(),
             category: ProviderCategory::Kws,
             state: if probe.available {
-                ProviderLifecycleState::Operational
+                self.recognizer.lifecycle_state()
             } else {
                 ProviderLifecycleState::Unavailable
             },

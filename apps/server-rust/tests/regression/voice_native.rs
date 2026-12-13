@@ -153,3 +153,140 @@ fn voice_service_dispatches_stt_purely_through_provider_registry_and_handles_mod
         "uninstalling an active loaded model must unload it from live runtime"
     );
 }
+
+#[test]
+fn ipc_deadline_covers_saturated_stdin_and_cancellation_bypasses_request_lock() {
+    use soundbot_server::domain::voice::{
+        engine::WorkerSupervisorPolicy, worker_ipc::SupervisedIpcWorker,
+    };
+    use std::{
+        process::Command,
+        sync::{Arc, Mutex, mpsc},
+        time::{Duration, Instant},
+    };
+    let mut worker = SupervisedIpcWorker::new(
+        "blocked",
+        WorkerSupervisorPolicy::default(),
+        Duration::from_secs(2),
+    );
+    worker
+        .ensure_started(|| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "exec sleep 5"]);
+            cmd
+        })
+        .unwrap();
+    let started = Instant::now();
+    let error = worker
+        .request::<_, serde_json::Value>(
+            &"x".repeat(2 * 1024 * 1024),
+            Some(Duration::from_millis(100)),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.into_voice_error("blocked", "worker", None, None).code,
+        "timeout"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!worker.is_running());
+
+    let mut worker = SupervisedIpcWorker::new(
+        "cancel",
+        WorkerSupervisorPolicy::default(),
+        Duration::from_secs(20),
+    );
+    worker
+        .ensure_started(|| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "exec sleep 20"]);
+            cmd
+        })
+        .unwrap();
+    let cancel = worker.cancellation_handle();
+    let shared = Arc::new(Mutex::new(worker));
+    let (entered, ready) = mpsc::channel();
+    let request_worker = shared.clone();
+    let request = std::thread::spawn(move || {
+        let mut worker = request_worker.lock().unwrap();
+        entered.send(()).unwrap();
+        worker.request::<_, serde_json::Value>(&serde_json::json!({"op":"ping"}), None)
+    });
+    ready.recv_timeout(Duration::from_secs(1)).unwrap();
+    let started = Instant::now();
+    cancel.cancel();
+    assert_eq!(
+        request
+            .join()
+            .unwrap()
+            .unwrap_err()
+            .into_voice_error("cancel", "worker", None, None)
+            .code,
+        "cancelled"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!shared.lock().unwrap().is_running());
+    assert_eq!(shared.lock().unwrap().health().consecutive_crashes, 0);
+}
+
+#[test]
+fn ipc_rejects_oversized_frames_and_invalid_json_and_reaps_worker() {
+    use soundbot_server::domain::voice::{
+        engine::WorkerSupervisorPolicy, worker_ipc::SupervisedIpcWorker,
+    };
+    use std::{process::Command, time::Duration};
+    for script in [
+        "printf '%0300000d\\n' 0; exec sleep 5",
+        "printf 'not-json\\n'; exec sleep 5",
+    ] {
+        let mut worker = SupervisedIpcWorker::new(
+            "invalid",
+            WorkerSupervisorPolicy::default(),
+            Duration::from_secs(2),
+        );
+        worker
+            .ensure_started(|| {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args(["-c", script]);
+                cmd
+            })
+            .unwrap();
+        let error = worker
+            .request::<_, serde_json::Value>(&serde_json::json!({"op":"ping"}), None)
+            .unwrap_err();
+        assert!(
+            error
+                .into_voice_error("invalid", "worker", None, None)
+                .technical_details
+                .contains("IPC")
+        );
+        assert!(!worker.is_running());
+        assert_eq!(worker.health().consecutive_crashes, 1);
+    }
+}
+
+#[test]
+fn orchestration_depends_on_ports_and_composition_root_owns_native_providers() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let service = std::fs::read_to_string(root.join("src/domain/voice/service.rs")).unwrap();
+    for concrete in [
+        "WhisperRecognizer",
+        "NativeAcousticKwsDetector",
+        "LocalTtsService",
+        "CommercialTtsAdapter",
+        "EarshotVadSegmenter",
+        "VoskRecognizer",
+        "VoiceTriggersRepository",
+        "infrastructure::",
+    ] {
+        assert!(
+            !service.contains(concrete),
+            "orchestrator depends on {concrete}"
+        );
+    }
+    let root =
+        std::fs::read_to_string(root.join("src/infrastructure/voice_composition.rs")).unwrap();
+    assert!(root.contains("register_stt"));
+    assert!(root.contains("register_kws"));
+    assert!(root.contains("register_vad"));
+    assert!(root.contains("register_tts"));
+}

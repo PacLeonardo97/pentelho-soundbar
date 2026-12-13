@@ -184,7 +184,7 @@ pub struct VoiceProviderConfigResponse {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateVoiceProviderConfigRequest {
     pub enabled: bool,
@@ -313,12 +313,27 @@ pub async fn patch_voice_settings(
 ) -> AppResult<Json<VoiceSettings>> {
     validate_voice_settings(&state, &mut settings)?;
     let previous = state.voice.repo().get_settings().ok();
+    if settings.enabled
+        && previous.as_ref().is_some_and(|prev| {
+            prev.wake_word_provider != settings.wake_word_provider
+                || prev.wake_word_model != settings.wake_word_model
+        })
+    {
+        let voice = state.voice.clone();
+        let provider = settings.wake_word_provider.clone();
+        let model = settings.wake_word_model.clone();
+        tokio::task::spawn_blocking(move || voice.activate_kws_model(&provider, &model))
+            .await
+            .map_err(|error| voice_worker_error("kws", &error))??;
+    }
     let saved = state.voice.repo().save_settings(&settings)?;
     state.voice.apply_settings_live(&saved);
     if let Some(prev) = previous
         && (prev.stt_provider != saved.stt_provider || prev.stt_model != saved.stt_model)
     {
-        state.voice.whisper().unload();
+        state
+            .voice
+            .on_model_uninstalled(ProviderCategory::Stt, &prev.stt_model);
     }
     if let Ok(val) = serde_json::to_value(&saved) {
         state.broadcast("voice_triggers.settings.updated", val);
@@ -527,6 +542,12 @@ pub async fn update_voice_provider_config(
                 "Informe a API Key / Credencial para ativar '{}'",
                 kind.display_name()
             )));
+        }
+        if kind == CommercialTtsKind::AmazonPolly {
+            crate::domain::voice::tts_commercial::validate_polly_credentials(
+                next_api_key.as_deref().unwrap_or(""),
+            )
+            .map_err(AppError::bad_request)?;
         }
     }
 
@@ -1267,12 +1288,25 @@ fn validate_voice_settings(state: &AppState, settings: &mut VoiceSettings) -> Ap
         ));
     }
 
+    if state
+        .voice
+        .provider_registry()
+        .create_vad(&settings.vad_provider)
+        .is_none()
+    {
+        return Err(AppError::bad_request("Provider VAD não registrado"));
+    }
     if settings.language.len() < 2 || settings.language.len() > 20 {
         return Err(AppError::bad_request("Idioma inválido"));
     }
-    if settings.wake_word_provider != "vosk" {
+    if state
+        .voice
+        .provider_registry()
+        .get_kws(&settings.wake_word_provider)
+        .is_none()
+    {
         return Err(AppError::bad_request(
-            "Apenas o provider offline 'vosk' é suportado para Wake Word",
+            "Provider de Wake Word não registrado",
         ));
     }
     if settings.wake_word_model.is_empty() {
@@ -1291,16 +1325,17 @@ fn validate_voice_settings(state: &AppState, settings: &mut VoiceSettings) -> Ap
             "Timeout da wake word deve estar entre 1 e 60 segundos",
         ));
     }
-    if !matches!(settings.stt_provider.as_str(), "vosk" | "whisper") {
+    if !state
+        .voice
+        .provider_registry()
+        .get_stt(&settings.stt_provider)
+        .is_some_and(|provider| provider.capabilities().offline)
+    {
         return Err(AppError::bad_request(
-            "Apenas providers STT offline ('vosk' ou 'whisper') são suportados (sem OpenAI ou nuvem)",
+            "Selecione um provider STT offline registrado",
         ));
     }
-    if !(1..=8).contains(&settings.whisper_threads) {
-        return Err(AppError::bad_request(
-            "Quantidade de threads do Whisper deve estar entre 1 e 8",
-        ));
-    }
+    validate_voice_parameters(settings)?;
     if settings.stt_model.is_empty() {
         return Err(AppError::bad_request("Modelo STT obrigatório"));
     }
@@ -1331,14 +1366,6 @@ fn validate_voice_settings(state: &AppState, settings: &mut VoiceSettings) -> Ap
     if settings.tts_model.is_empty() || settings.tts_voice.is_empty() {
         return Err(AppError::bad_request("Modelo e voz TTS são obrigatórios"));
     }
-    if !(0.25..=4.0).contains(&settings.tts_speed) {
-        return Err(AppError::bad_request(
-            "Velocidade TTS deve estar entre 0.25 e 4.0",
-        ));
-    }
-    if settings.tts_volume > 100 {
-        return Err(AppError::bad_request("Volume TTS deve estar entre 0 e 100"));
-    }
     Ok(())
 }
 
@@ -1353,4 +1380,27 @@ fn voice_worker_error(category: &str, error: &tokio::task::JoinError) -> AppErro
     )
     .context(category, None, None)
     .into()
+}
+
+fn validate_voice_parameters(settings: &VoiceSettings) -> AppResult<()> {
+    if !(1..=8).contains(&settings.whisper_threads) {
+        return Err(AppError::bad_request(
+            "Quantidade de threads do Whisper deve estar entre 1 e 8",
+        ));
+    }
+
+    if !(0.25..=4.0).contains(&settings.tts_speed) {
+        return Err(AppError::bad_request(
+            "Velocidade TTS deve estar entre 0.25 e 4.0",
+        ));
+    }
+    if settings.tts_volume > 100 {
+        return Err(AppError::bad_request("Volume TTS deve estar entre 0 e 100"));
+    }
+    if !(1..=32).contains(&settings.max_concurrent_sessions) {
+        return Err(AppError::bad_request(
+            "Limite de sessões deve estar entre 1 e 32",
+        ));
+    }
+    Ok(())
 }

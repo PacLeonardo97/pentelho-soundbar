@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use crate::domain::voice::trigger_engine::normalize_text;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -15,9 +15,7 @@ use crate::domain::voice::engine::{
 use crate::domain::voice::ports::{
     RecognitionHypothesis, SpeechRecognizer, VOICE_SAMPLE_RATE_HZ, VoiceProvider,
 };
-use crate::domain::voice::trigger_engine::normalize_text;
 use crate::domain::voice::worker_ipc::SupervisedIpcWorker;
-use crate::infrastructure::repositories::voice_triggers::VoiceTrigger;
 use crate::shared::error::{AppError, AppResult};
 
 pub const DEFAULT_VOSK_MODEL_NAME: &str = "vosk-model-small-pt-0.3";
@@ -51,6 +49,8 @@ pub struct VoskRecognizer {
     model_path: PathBuf,
     model_name: String,
     worker: Arc<Mutex<SupervisedIpcWorker>>,
+    loaded_model: Arc<Mutex<Option<(String, PathBuf)>>>,
+    operation: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for VoskRecognizer {
@@ -87,6 +87,8 @@ impl VoskRecognizer {
             model_path,
             model_name,
             worker: Self::new_worker(),
+            loaded_model: Arc::default(),
+            operation: Arc::default(),
         }
     }
 
@@ -97,6 +99,8 @@ impl VoskRecognizer {
             model_path,
             model_name,
             worker: Self::new_worker(),
+            loaded_model: Arc::default(),
+            operation: Arc::default(),
         }
     }
 
@@ -115,17 +119,26 @@ impl VoskRecognizer {
         pcm_16k_mono: &[i16],
         grammar: Option<&[String]>,
     ) -> AppResult<RecognitionHypothesis> {
-        if !self.model_path.is_dir() {
+        let mut worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (model_name, model_path) = self
+            .loaded_model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| (self.model_name.clone(), self.model_path.clone()));
+        if !model_path.is_dir() {
             return Err(AppError::service_unavailable(format!(
                 "Modelo Vosk '{}' não encontrado em {}",
-                self.model_name,
-                self.model_path.display()
+                model_name,
+                model_path.display()
             )));
         }
 
         let worker_bin = self.worker_bin();
         validate_native_binary(&worker_bin).map_err(AppError::service_unavailable)?;
-        let model_path = self.model_path.clone();
         let started = Instant::now();
 
         let mut bytes = Vec::with_capacity(pcm_16k_mono.len() * 2);
@@ -135,10 +148,6 @@ impl VoskRecognizer {
         let pcm_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
 
         let parsed: VoskJsonOutput = {
-            let mut worker = self
-                .worker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             worker.ensure_started(|| {
                 let mut cmd = Command::new(&worker_bin);
                 cmd.arg(&model_path).arg(VOICE_SAMPLE_RATE_HZ.to_string());
@@ -162,6 +171,10 @@ impl VoskRecognizer {
                     .unwrap_or_else(|| "erro desconhecido".to_owned())
             )));
         }
+        *self
+            .loaded_model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((model_name, model_path));
 
         let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
 
@@ -190,6 +203,17 @@ impl VoskSttProvider {
 }
 
 impl SttProvider for VoskSttProvider {
+    fn preload_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        self.recognizer
+            .preload_model(model_id)
+            .map_err(|err| err.into_voice_error("vosk", "stt", Some(model_id), None))
+    }
+    fn unload_model(&self) {
+        self.recognizer.unload_model();
+    }
+    fn is_model_loaded(&self, model_id: &str) -> bool {
+        self.recognizer.is_model_loaded(model_id)
+    }
     fn id(&self) -> &'static str {
         "vosk"
     }
@@ -212,7 +236,7 @@ impl SttProvider for VoskSttProvider {
             display_name: "Vosk Offline STT".to_owned(),
             category: ProviderCategory::Stt,
             state: if probe.available {
-                ProviderLifecycleState::Operational
+                self.recognizer.lifecycle_state()
             } else {
                 ProviderLifecycleState::Unavailable
             },
@@ -226,7 +250,7 @@ impl SttProvider for VoskSttProvider {
     fn transcribe(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, VoiceError> {
         let hyp = self
             .recognizer
-            .recognize_free(&req.audio.samples_i16)
+            .recognize_model(&req.model_id, &req.audio.samples_i16, None)
             .map_err(|err| {
                 VoiceError::recoverable("vosk", err.to_string()).context(
                     "stt",
@@ -252,7 +276,7 @@ impl SttProvider for VoskSttProvider {
     ) -> Result<TranscriptionResult, VoiceError> {
         let hyp = self
             .recognizer
-            .recognize_restricted(&req.audio.samples_i16, grammar)
+            .recognize_model(&req.model_id, &req.audio.samples_i16, Some(grammar))
             .map_err(|err| {
                 VoiceError::recoverable("vosk", err.to_string()).context(
                     "stt",
@@ -273,15 +297,76 @@ impl SttProvider for VoskSttProvider {
 }
 
 impl SpeechRecognizer for VoskRecognizer {
+    fn lifecycle_state(&self) -> ProviderLifecycleState {
+        if self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_running()
+        {
+            ProviderLifecycleState::Initialized
+        } else {
+            ProviderLifecycleState::Configured
+        }
+    }
+
+    fn recognize_model(
+        &self,
+        model_id: &str,
+        pcm: &[i16],
+        grammar: Option<&[String]>,
+    ) -> AppResult<RecognitionHypothesis> {
+        let _operation = crate::domain::voice::ports::try_voice_operation(&self.operation, "vosk")?;
+        if !model_id.is_empty() && !self.is_model_loaded(model_id) {
+            self.preload_native_model(model_id)?;
+        }
+        self.run_vosk(pcm, grammar)
+    }
+    fn preload_model(&self, model_id: &str) -> AppResult<()> {
+        let _operation = crate::domain::voice::ports::try_voice_operation(&self.operation, "vosk")?;
+        self.preload_native_model(model_id)
+    }
+    fn unload_model(&self) {
+        let _operation = self
+            .operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        worker.stop();
+    }
+    fn is_model_loaded(&self, model_id: &str) -> bool {
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        worker.is_running()
+            && self
+                .loaded_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|(id, _)| id == model_id)
+    }
     fn recognize_restricted(
         &self,
         pcm_16k_mono: &[i16],
         grammar: &[String],
     ) -> AppResult<RecognitionHypothesis> {
+        let _operation = self
+            .operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.run_vosk(pcm_16k_mono, Some(grammar))
     }
 
     fn recognize_free(&self, pcm_16k_mono: &[i16]) -> AppResult<RecognitionHypothesis> {
+        let _operation = self
+            .operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.run_vosk(pcm_16k_mono, None)
     }
 
@@ -348,32 +433,7 @@ impl SpeechRecognizer for VoskRecognizer {
 
 /// Builds a compact Vosk restricted grammar (`Vec<String>`) from the wake word and
 /// all enabled triggers. Always includes `"[unk]"` so out-of-vocabulary speech is rejected.
-#[must_use]
-pub fn build_restricted_grammar(wake_word: &str, triggers: &[VoiceTrigger]) -> Vec<String> {
-    let mut phrases = BTreeSet::new();
-    let norm_wake = normalize_text(wake_word);
-    if !norm_wake.is_empty() {
-        phrases.insert(norm_wake.clone());
-    }
-
-    for trigger in triggers.iter().filter(|t| t.enabled) {
-        for raw_phrase in &trigger.phrases {
-            // Strip `{placeholder}` tokens so Vosk grammar contains only spoken static words.
-            let static_part = strip_placeholders(raw_phrase);
-            let norm = normalize_text(&static_part);
-            if !norm.is_empty() {
-                phrases.insert(norm.clone());
-                if trigger.require_wake_word && !norm_wake.is_empty() {
-                    phrases.insert(format!("{norm_wake} {norm}"));
-                }
-            }
-        }
-    }
-
-    let mut grammar: Vec<String> = phrases.into_iter().collect();
-    grammar.push("[unk]".to_owned());
-    grammar
-}
+pub use crate::domain::voice::trigger_engine::build_restricted_grammar;
 
 /// Builds the minimal restricted grammar for Wake Word detection (`[wake_word, "[unk]"]`).
 #[must_use]
@@ -387,16 +447,63 @@ pub fn build_wake_word_grammar(wake_word: &str) -> Vec<String> {
     grammar
 }
 
-fn strip_placeholders(phrase: &str) -> String {
-    let mut out = String::with_capacity(phrase.len());
-    let mut in_brace = false;
-    for ch in phrase.chars() {
-        match ch {
-            '{' => in_brace = true,
-            '}' => in_brace = false,
-            _ if !in_brace => out.push(ch),
-            _ => {}
+impl VoskRecognizer {
+    fn preload_native_model(&self, model_id: &str) -> AppResult<()> {
+        if model_id.is_empty()
+            || Path::new(model_id).components().count() != 1
+            || model_id == "."
+            || model_id == ".."
+        {
+            return Err(AppError::bad_request(
+                "Identificador de modelo Vosk inválido",
+            ));
         }
+        let path = if model_id == self.model_name {
+            self.model_path.clone()
+        } else {
+            self.model_path
+                .parent()
+                .ok_or_else(|| AppError::bad_request("Diretório de modelos Vosk inválido"))?
+                .join(model_id)
+        };
+        if !path.is_dir() {
+            return Err(AppError::service_unavailable("Modelo Vosk não encontrado"));
+        }
+        let bin = self.worker_bin();
+        validate_native_binary(&bin).map_err(AppError::service_unavailable)?;
+        // Validate in a candidate process. Failure preserves the resident previous model.
+        let mut candidate = SupervisedIpcWorker::new(
+            "vosk-ipc-worker",
+            WorkerSupervisorPolicy::default(),
+            Duration::from_secs(30),
+        );
+        candidate.ensure_started(|| {
+            let mut cmd = Command::new(&bin);
+            cmd.arg(&path).arg(VOICE_SAMPLE_RATE_HZ.to_string());
+            cmd
+        })?;
+        let response: VoskJsonOutput = candidate.request(
+            &VoskIpcRequest {
+                op: "ping",
+                grammar: None,
+                pcm_b64: None,
+            },
+            None,
+        )?;
+        if !response.ok {
+            return Err(AppError::service_unavailable(
+                "Falha ao inicializar modelo Vosk",
+            ));
+        }
+        let mut worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *worker = candidate;
+        *self
+            .loaded_model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((model_id.to_owned(), path));
+        Ok(())
     }
-    out
 }

@@ -647,8 +647,8 @@ async fn stage9_live_model_manager_summary_and_safe_switch_rollback() {
     let after = state.voice.repo().get_settings().expect("after");
     assert_eq!(after.stt_model, before.stt_model);
 
-    // 3. Switching TTS to installed Piper model succeeds and persists.
-    let (status, _, switched) = send_json(
+    // 3. Mere file existence never activates corrupt Piper artifacts.
+    let (status, _, diagnostic) = send_json(
         &app,
         Method::POST,
         "/api/voice-triggers/engine/models/switch",
@@ -659,10 +659,11 @@ async fn stage9_live_model_manager_summary_and_safe_switch_rollback() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(switched["status"], "active");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(diagnostic.get("diagnostic").is_some());
     let final_settings = state.voice.repo().get_settings().expect("final");
-    assert_eq!(final_settings.tts_model, "pt_BR-faber-medium");
+    assert_eq!(final_settings.tts_model, before.tts_model);
+    assert_eq!(final_settings.tts_provider, before.tts_provider);
 }
 
 #[tokio::test]

@@ -9,43 +9,29 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
-use crate::domain::voice::engine::{
-    ActivationPolicy, AudioFormat, AudioFrame, AudioSource, ManagedModelRecord,
-    ModelLifecycleStatus, ModelManager, ModelManifest, ModelStorageSummary, ProviderCapabilities,
-    ProviderCategory, ProviderHealth, ProviderLifecycleState, SessionCloseReason,
-    SessionTransitionError, SynthesisRequest, SynthesisResult, TranscriptionRequest, TtsProvider,
-    VoiceError, VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot,
-    VoiceSessionState,
+use crate::domain::voice::configuration::{
+    NewVoiceHistoryEntry, VoiceActionParameters, VoiceHistoryStatus, VoiceMatchType,
+    VoiceRecognitionMode, VoiceRepository, VoiceSettings,
 };
-use crate::domain::voice::kws_native::NativeAcousticKwsDetector;
-use crate::domain::voice::models::{
-    list_voice_models_with_runtime, models_root_dir, piper_models_dir, whisper_models_dir,
+use crate::domain::voice::engine::{
+    ActivationPolicy, AudioFrame, AudioSource, ManagedModelRecord, ModelManager,
+    ModelStorageSummary, ProviderCategory, ProviderHealth, ProviderLifecycleState,
+    SessionCloseReason, SessionTransitionError, SynthesisRequest, TranscriptionRequest, VoiceError,
+    VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot, VoiceSessionState,
 };
 use crate::domain::voice::ports::{
-    LocalTtsSynthesizer, RawTeamspeakVoicePacket, SpeechRecognizer, TtsSynthesisRequest,
-    TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ, VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
+    DEFAULT_WHISPER_TIMEOUT_MS, ProviderConfigurator, VoiceModelCatalog, WhisperRuntime,
 };
-use crate::domain::voice::streamforge_adapter::{
-    StreamforgeVoiceAudioDecoder, is_bot_speaking, play_tts_wav_to_teamspeak,
+use crate::domain::voice::ports::{
+    RawTeamspeakVoicePacket, TtsSynthesisRequest, TtsSynthesisResult, VOICE_SAMPLE_RATE_HZ,
+    VoiceAudioDecoder, VoicePcmFrame, VoiceProvider,
 };
+use crate::domain::voice::streamforge_adapter::{is_bot_speaking, play_tts_wav_to_teamspeak};
 use crate::domain::voice::trigger_engine::{
     TriggerEngine, TriggerEvaluationContext, TriggerMatch, TriggerRejection,
+    build_restricted_grammar,
 };
-use crate::domain::voice::tts::LocalTtsService;
-use crate::domain::voice::tts_commercial::{
-    CommercialTtsAdapter, CommercialTtsConfig, CommercialTtsKind,
-};
-use crate::domain::voice::vad::EarshotVadSegmenter;
-use crate::domain::voice::vosk::{VoskRecognizer, VoskSttProvider, build_restricted_grammar};
-use crate::domain::voice::wake_word::{VoskWakeWordDetector, WakeWordState};
-use crate::domain::voice::whisper::{
-    DEFAULT_WHISPER_MODEL, DEFAULT_WHISPER_TIMEOUT_MS, WhisperRecognizer, WhisperSttProvider,
-};
-use crate::infrastructure::db::Database;
-use crate::infrastructure::repositories::voice_triggers::{
-    NewVoiceHistoryEntry, VoiceActionParameters, VoiceHistoryStatus, VoiceMatchType,
-    VoiceRecognitionMode, VoiceSettings, VoiceTriggersRepository,
-};
+use crate::domain::voice::wake_word::WakeWordState;
 use crate::shared::error::{AppError, AppResult};
 
 /// Spoken prompt played in `TeamSpeak` via local offline TTS when the wake word is detected.
@@ -89,89 +75,14 @@ pub enum LiveVoiceOutcome {
     Rejected(TriggerRejection),
 }
 
-struct LocalTtsProviderAdapter {
-    provider_id: &'static str,
-    display_name: &'static str,
-    supports_custom_models: bool,
-    tts: Arc<dyn LocalTtsSynthesizer>,
-}
-
-impl TtsProvider for LocalTtsProviderAdapter {
-    fn id(&self) -> &'static str {
-        self.provider_id
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            offline: true,
-            streaming: false,
-            supports_custom_models: self.supports_custom_models,
-            commercial_opt_in: false,
-            languages: vec!["pt-BR".to_owned(), "en".to_owned()],
-            sample_rates_hz: vec![22_050],
-        }
-    }
-
-    fn health(&self) -> ProviderHealth {
-        let probe = self
-            .tts
-            .probe_providers()
-            .into_iter()
-            .find(|p| p.id == self.provider_id);
-        let (available, latency_ms, error) = probe.map_or((false, None, None), |p| {
-            (p.available, p.latency_ms, p.error)
-        });
-        ProviderHealth {
-            provider_id: self.provider_id.to_owned(),
-            display_name: self.display_name.to_owned(),
-            category: ProviderCategory::Tts,
-            state: if available {
-                ProviderLifecycleState::Operational
-            } else {
-                ProviderLifecycleState::Unavailable
-            },
-            capabilities: self.capabilities(),
-            latency_ms,
-            detail: None,
-            last_error: error,
-        }
-    }
-
-    fn synthesize(&self, req: &SynthesisRequest) -> Result<SynthesisResult, VoiceError> {
-        let res = self
-            .tts
-            .synthesize(&TtsSynthesisRequest {
-                text: req.text.clone(),
-                provider: self.provider_id.to_owned(),
-                model: req.model_id.clone(),
-                voice: req.voice.clone(),
-                speed: req.speed,
-                volume: req.volume,
-            })
-            .map_err(|err| {
-                err.into_voice_error(
-                    self.provider_id,
-                    "tts",
-                    Some(&req.model_id),
-                    Some(&req.voice),
-                )
-            })?;
-        Ok(SynthesisResult {
-            provider_id: self.provider_id.to_owned(),
-            wav_path: res.wav_path,
-            format: AudioFormat {
-                sample_rate_hz: 22_050,
-                channels: 1,
-                bits_per_sample: 16,
-            },
-            latency_ms: res.latency_ms,
-            cache_hit: false,
-        })
-    }
+struct VoiceVadSlot {
+    provider: Box<dyn crate::domain::voice::engine::VadProvider>,
+    last_seen: Instant,
 }
 
 struct VoiceRuntime {
-    vad_by_speaker: HashMap<u16, EarshotVadSegmenter>,
+    vad_by_speaker: HashMap<u16, VoiceVadSlot>,
+    vad_provider: String,
     wake_word: WakeWordState,
     engine: TriggerEngine,
     orchestrator: VoiceSessionOrchestrator,
@@ -183,172 +94,57 @@ type DiagnosticObserver = Arc<dyn Fn(&VoiceError, Option<&str>) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct VoiceTriggerService {
-    repo: VoiceTriggersRepository,
+    repo: Arc<dyn VoiceRepository>,
     diagnostic_observer: Arc<std::sync::RwLock<Option<DiagnosticObserver>>>,
-    recognizer: Arc<dyn SpeechRecognizer>,
-    whisper: Arc<WhisperRecognizer>,
-    native_kws: Arc<NativeAcousticKwsDetector>,
-    tts: Arc<dyn LocalTtsSynthesizer>,
+    whisper: Arc<dyn WhisperRuntime>,
     tts_output_dir: PathBuf,
     decoder: Arc<dyn VoiceAudioDecoder>,
     registry: VoiceProviderRegistry,
     model_manager: Arc<Mutex<ModelManager>>,
     runtime: Arc<Mutex<VoiceRuntime>>,
+    configurator: Arc<dyn ProviderConfigurator>,
+    catalog: Arc<dyn VoiceModelCatalog>,
+    model_switch: Arc<Mutex<()>>,
+}
+
+pub(crate) struct VoiceServiceDependencies {
+    pub repo: Arc<dyn VoiceRepository>,
+    pub whisper: Arc<dyn WhisperRuntime>,
+    pub decoder: Arc<dyn VoiceAudioDecoder>,
+    pub registry: VoiceProviderRegistry,
+    pub configurator: Arc<dyn ProviderConfigurator>,
+    pub catalog: Arc<dyn VoiceModelCatalog>,
+    pub output_dir: PathBuf,
 }
 
 impl VoiceTriggerService {
-    #[must_use]
-    pub fn new(db: Database, data_root: &Path) -> Self {
-        let mut svc = Self::with_whisper_and_adapters(
-            db,
-            Arc::new(VoskRecognizer::from_env(data_root)),
-            Arc::new(WhisperRecognizer::from_env(data_root)),
-            Arc::new(LocalTtsService::from_env(data_root)),
-            Arc::new(StreamforgeVoiceAudioDecoder::new()),
-        );
-        svc.tts_output_dir = data_root.join("tts-cache");
-        let native_kws = Arc::new(NativeAcousticKwsDetector::from_env(data_root));
-        svc.registry.register_kws(native_kws.clone());
-        svc.native_kws = native_kws;
-        svc.sync_commercial_tts_providers();
-        svc
+    pub(crate) fn set_tts_output_dir(&mut self, path: PathBuf) {
+        self.tts_output_dir = path;
     }
-
-    #[must_use]
-    pub fn with_adapters(
-        db: Database,
-        recognizer: Arc<dyn SpeechRecognizer>,
-        tts: Arc<dyn LocalTtsSynthesizer>,
-        decoder: Arc<dyn VoiceAudioDecoder>,
-    ) -> Self {
-        Self::with_whisper_and_adapters(
-            db,
-            recognizer,
-            Arc::new(WhisperRecognizer::new(std::path::PathBuf::new())),
-            tts,
-            decoder,
-        )
-    }
-
-    #[must_use]
-    pub fn with_whisper_and_adapters(
-        db: Database,
-        recognizer: Arc<dyn SpeechRecognizer>,
-        whisper: Arc<WhisperRecognizer>,
-        tts: Arc<dyn LocalTtsSynthesizer>,
-        decoder: Arc<dyn VoiceAudioDecoder>,
-    ) -> Self {
-        let registry = VoiceProviderRegistry::new();
-        registry.register_metadata(
-            ProviderCategory::Vad,
-            "earshot",
-            "Earshot 2.x Neural VAD",
-            ProviderCapabilities {
-                offline: true,
-                streaming: true,
-                supports_custom_models: false,
-                commercial_opt_in: false,
-                languages: vec!["multilingual".to_owned()],
-                sample_rates_hz: vec![16_000],
-            },
-        );
-        registry.set_state(
-            ProviderCategory::Vad,
-            "earshot",
-            ProviderLifecycleState::Operational,
-            Some("Pure-Rust 8-bit quantized RNN VAD".to_owned()),
-            None,
-        );
-        registry.register_metadata(
-            ProviderCategory::Vad,
-            "energy_vad",
-            "Adaptive Energy/RMS VAD (Ultra-Low CPU)",
-            ProviderCapabilities {
-                offline: true,
-                streaming: true,
-                supports_custom_models: false,
-                commercial_opt_in: false,
-                languages: vec!["multilingual".to_owned()],
-                sample_rates_hz: vec![16_000],
-            },
-        );
-        registry.set_state(
-            ProviderCategory::Vad,
-            "energy_vad",
-            ProviderLifecycleState::Operational,
-            Some("Pure-Rust RMS energy VAD fallback".to_owned()),
-            None,
-        );
-        let native_kws = Arc::new(NativeAcousticKwsDetector::with_templates(Vec::new()));
-        registry.register_kws(native_kws.clone());
-        registry.register_kws(Arc::new(VoskWakeWordDetector::new(recognizer.clone())));
-        registry.register_stt(Arc::new(WhisperSttProvider::new(
-            whisper.clone(),
-            DEFAULT_WHISPER_MODEL,
-        )));
-        registry.register_stt(Arc::new(VoskSttProvider::new(recognizer.clone())));
-        registry.register_tts(Arc::new(LocalTtsProviderAdapter {
-            provider_id: "piper",
-            display_name: "Piper Neural TTS (Offline)",
-            supports_custom_models: true,
-            tts: tts.clone(),
-        }));
-        registry.register_tts(Arc::new(LocalTtsProviderAdapter {
-            provider_id: "espeak-ng",
-            display_name: "eSpeak NG (Offline Fallback)",
-            supports_custom_models: false,
-            tts: tts.clone(),
-        }));
-
-        let svc = Self {
-            repo: VoiceTriggersRepository::new(db),
+    pub(crate) fn from_dependencies(deps: VoiceServiceDependencies) -> Self {
+        Self {
+            repo: deps.repo,
             diagnostic_observer: Arc::default(),
-            recognizer,
-            whisper,
-            native_kws,
-            tts,
-            tts_output_dir: std::env::temp_dir().join("soundbot-remote-tts"),
-            decoder,
-            registry,
+            whisper: deps.whisper,
+            decoder: deps.decoder,
+            registry: deps.registry,
+            configurator: deps.configurator,
+            catalog: deps.catalog,
+            model_switch: Arc::default(),
+            tts_output_dir: deps.output_dir,
             model_manager: Arc::new(Mutex::new(ModelManager::new())),
             runtime: Arc::new(Mutex::new(VoiceRuntime {
                 vad_by_speaker: HashMap::new(),
+                vad_provider: "earshot".to_owned(),
                 wake_word: WakeWordState::new(),
                 engine: TriggerEngine::new(),
                 orchestrator: VoiceSessionOrchestrator::default(),
             })),
-        };
-        svc.sync_commercial_tts_providers();
-        svc
-    }
-
-    /// Loads persisted opt-in commercial/remote TTS provider configurations from SQLite
-    /// and registers their `TtsProvider` adapters in `VoiceProviderRegistry`.
-    pub fn sync_commercial_tts_providers(&self) {
-        for kind in [
-            CommercialTtsKind::ElevenLabs,
-            CommercialTtsKind::AzureSpeech,
-            CommercialTtsKind::AmazonPolly,
-            CommercialTtsKind::CustomRemote,
-        ] {
-            let adapter = match self.repo.get_provider_config("tts", kind.id()) {
-                Ok(Some(stored)) => CommercialTtsAdapter::new(
-                    kind,
-                    CommercialTtsConfig {
-                        enabled: stored.enabled,
-                        endpoint_url: stored.data.endpoint_url,
-                        api_key: stored.data.api_key,
-                        region: stored.data.region,
-                        voice_id: stored.data.voice_id,
-                        timeout_ms: stored.data.timeout_ms,
-                    },
-                )
-                .with_output_dir(self.tts_output_dir.clone()),
-                _ => CommercialTtsAdapter::disabled(kind)
-                    .with_output_dir(self.tts_output_dir.clone()),
-            };
-            self.registry.register_tts(Arc::new(adapter));
         }
+    }
+    pub fn sync_commercial_tts_providers(&self) {
+        self.configurator
+            .configure(self.repo.as_ref(), &self.registry, &self.tts_output_dir);
     }
 
     /// Applies updated `VoiceSettings` immediately to live runtime components (session concurrency
@@ -358,6 +154,12 @@ impl VoiceTriggerService {
             .runtime
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if rt.vad_provider != settings.vad_provider {
+            rt.vad_by_speaker.clear();
+            rt.vad_provider.clone_from(&settings.vad_provider);
+        }
+        rt.orchestrator
+            .set_max_concurrent_sessions(usize::from(settings.max_concurrent_sessions));
         rt.orchestrator
             .set_command_window(Duration::from_secs(u64::from(
                 settings.wake_word_timeout_seconds.max(1),
@@ -367,70 +169,15 @@ impl VoiceTriggerService {
     /// Synchronizes the pure-domain `ModelManager` with live disk models and active SQLite settings.
     pub fn sync_model_manager(&self, data_root: &Path) -> AppResult<ModelStorageSummary> {
         let settings = self.repo.get_settings()?;
-        let live_models = list_voice_models_with_runtime(data_root, &settings, &self.whisper);
         let mut mgr = self
             .model_manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *mgr = ModelManager::new();
-        for item in live_models {
-            let category = match item.kind.as_str() {
-                "tts" => ProviderCategory::Tts,
-                "kws" => ProviderCategory::Kws,
-                "vad" => ProviderCategory::Vad,
-                _ => ProviderCategory::Stt,
-            };
-            let disk_bytes = if item.installed {
-                match item.provider.as_str() {
-                    "whisper" => std::fs::metadata(whisper_models_dir(data_root).join(&item.id))
-                        .map_or(0, |m| m.len()),
-                    "piper" => std::fs::metadata(
-                        piper_models_dir(data_root).join(format!("{}.onnx", item.id)),
-                    )
-                    .map_or(0, |m| m.len()),
-                    "vosk" => dir_size_bytes(&models_root_dir(data_root).join(&item.id)),
-                    "native_kws" | "rustpotter" | "kws_onnx" => {
-                        std::fs::metadata(models_root_dir(data_root).join("kws").join(&item.id))
-                            .map_or(0, |m| m.len())
-                    }
-                    _ => 0,
-                }
-            } else {
-                0
-            };
-            let status = if item.active {
-                ModelLifecycleStatus::Active
-            } else if item.installed {
-                ModelLifecycleStatus::Installed
-            } else {
-                ModelLifecycleStatus::NotInstalled
-            };
-            let manifest = ModelManifest {
-                schema_version: 1,
-                id: item.id,
-                name: item.name,
-                description: item.description,
-                category,
-                provider: item.provider,
-                architecture: "offline".to_owned(),
-                version: "1.0".to_owned(),
-                format: "local".to_owned(),
-                languages: vec![item.language],
-                sample_rate_hz: Some(if category == ProviderCategory::Tts {
-                    22_050
-                } else {
-                    16_000
-                }),
-                quantization: None,
-                required_files: Vec::new(),
-                optional_files: Vec::new(),
-                sha256: None,
-                disk_bytes,
-                estimated_ram_mb: None,
-                license: "open".to_owned(),
-                commercial_restrictions: None,
-                supported_arches: vec!["aarch64".to_owned(), "x86_64".to_owned()],
-            };
+        for (manifest, status) in
+            self.catalog
+                .inventory(data_root, &settings, self.whisper.as_ref())
+        {
             mgr.register_manifest(manifest, status, None);
         }
         Ok(mgr.storage_summary())
@@ -444,69 +191,103 @@ impl VoiceTriggerService {
         category: ProviderCategory,
         model_id: &str,
     ) -> AppResult<ManagedModelRecord> {
-        let _ = self.sync_model_manager(data_root)?;
-        let mut settings = self.repo.get_settings()?;
-
+        let _switch = self
+            .model_switch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sync_model_manager(data_root)?;
+        let previous = self.repo.get_settings()?;
+        let mut settings = previous.clone();
         let mut mgr = self
             .model_manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let record = mgr
-            .switch_active_model(category, model_id, |manifest| {
-                match category {
-                    ProviderCategory::Stt => {
-                        if let Some(stt) = self.registry.get_stt(&manifest.provider) {
-                            stt.preload_model(&manifest.id)
-                                .map_err(|err| err.to_string())?;
-                        }
-                    }
-                    ProviderCategory::Tts if manifest.provider == "piper" => {
-                        let onnx =
-                            piper_models_dir(data_root).join(format!("{}.onnx", manifest.id));
-                        let cfg =
-                            piper_models_dir(data_root).join(format!("{}.onnx.json", manifest.id));
-                        if !onnx.is_file() || !cfg.is_file() {
-                            return Err(format!(
-                                "Modelo Piper '{}' incompleto (esperado .onnx e .onnx.json)",
-                                manifest.id
-                            ));
-                        }
-                    }
-                    _ => {}
+        let switched = mgr.switch_active_model_with_diagnostic(category, model_id, |manifest| {
+            match category {
+                ProviderCategory::Stt => {
+                    self.registry
+                        .get_stt(&manifest.provider)
+                        .ok_or_else(|| {
+                            VoiceError::recoverable("model_manager", "Provider STT não registrado")
+                        })?
+                        .preload_model(&manifest.id)?;
+                    settings.stt_provider.clone_from(&manifest.provider);
+                    settings.stt_model.clone_from(&manifest.id);
                 }
-                Ok(())
-            })
-            .map_err(|error| {
-                self.report_voice_error(&error, None);
-                AppError::from(error)
-            })?;
+                ProviderCategory::Tts => {
+                    let provider = self.registry.get_tts(&manifest.provider).ok_or_else(|| {
+                        VoiceError::recoverable("model_manager", "Provider TTS não registrado")
+                    })?;
+                    provider.validate_model(&manifest.id)?;
+                    provider.invalidate_model(&manifest.id);
+                    settings.tts_provider.clone_from(&manifest.provider);
+                    settings.tts_model.clone_from(&manifest.id);
+                    settings.tts_voice.clone_from(&manifest.id);
+                }
+                ProviderCategory::Kws => {
+                    let detector = self.registry.get_kws(&manifest.provider).ok_or_else(|| {
+                        VoiceError::recoverable("model_manager", "Provider KWS não registrado")
+                    })?;
+                    detector.activate_model(&manifest.id)?;
+                    settings.wake_word_provider.clone_from(&manifest.provider);
+                    settings.wake_word_model.clone_from(&manifest.id);
+                }
+                ProviderCategory::Vad => {
+                    self.registry
+                        .create_vad(&manifest.provider)
+                        .ok_or_else(|| {
+                            VoiceError::recoverable("model_manager", "Provider VAD não registrado")
+                        })?;
+                    settings.vad_provider.clone_from(&manifest.provider);
+                }
+            }
+            self.repo
+                .save_settings(&settings)
+                .map(|_| ())
+                .map_err(|err| {
+                    VoiceError::recoverable(
+                        &manifest.provider,
+                        format!("Falha de persistência ao salvar configuração do modelo: {err}"),
+                    )
+                    .context("model_manager", Some(&manifest.id), None)
+                })
+        });
         drop(mgr);
-
-        match category {
-            ProviderCategory::Stt => {
-                // Reclaim RAM from any other STT providers that previously held a resident model.
-                for provider in self.registry.all_stt() {
-                    if provider.id() != record.manifest.provider {
+        let record = match switched {
+            Ok(record) => record,
+            Err(error) => {
+                // A failed load may have crashed an FFI process. Restore the prior runtime as well as metadata.
+                if category == ProviderCategory::Stt {
+                    if let Some(provider) = self.registry.get_stt(&previous.stt_provider)
+                        && !provider.is_model_loaded(&previous.stt_model)
+                        && let Err(rollback) = provider.preload_model(&previous.stt_model)
+                    {
+                        self.report_voice_error(&rollback, None);
+                    }
+                    if settings.stt_provider != previous.stt_provider
+                        && let Some(provider) = self.registry.get_stt(&settings.stt_provider)
+                    {
                         provider.unload_model();
                     }
                 }
-                settings.stt_provider.clone_from(&record.manifest.provider);
-                settings.stt_model.clone_from(&record.manifest.id);
+                if category == ProviderCategory::Kws
+                    && let Some(provider) = self.registry.get_kws(&previous.wake_word_provider)
+                    && let Err(rollback) = provider.activate_model(&previous.wake_word_model)
+                {
+                    self.report_voice_error(&rollback, None);
+                }
+                self.report_voice_error(&error, None);
+                return Err(error.into());
             }
-            ProviderCategory::Tts => {
-                settings.tts_provider.clone_from(&record.manifest.provider);
-                settings.tts_model.clone_from(&record.manifest.id);
-                settings.tts_voice.clone_from(&record.manifest.id);
-            }
-            ProviderCategory::Kws => {
-                settings.wake_word_model.clone_from(&record.manifest.id);
-                let _ = self.reload_kws_templates();
-            }
-            ProviderCategory::Vad => {
-                settings.vad_provider.clone_from(&record.manifest.provider);
+        };
+        if category == ProviderCategory::Stt {
+            for provider in self.registry.all_stt() {
+                if provider.id() != record.manifest.provider {
+                    provider.unload_model();
+                }
             }
         }
-        self.repo.save_settings(&settings)?;
+        self.apply_settings_live(&settings);
         Ok(record)
     }
 
@@ -523,11 +304,27 @@ impl VoiceTriggerService {
             ProviderCategory::Kws => {
                 let _ = self.reload_kws_templates();
             }
-            ProviderCategory::Tts | ProviderCategory::Vad => {}
+            ProviderCategory::Tts => {
+                for provider in self.registry.all_tts() {
+                    provider.invalidate_model(model_id);
+                }
+            }
+            ProviderCategory::Vad => {}
         }
     }
 
     /// Reloads custom `.wav` wake-word templates from `data/models/kws/` across registered KWS providers.
+    pub fn activate_kws_model(&self, provider_id: &str, model_id: &str) -> AppResult<()> {
+        let provider = self
+            .registry
+            .get_kws(provider_id)
+            .ok_or_else(|| AppError::bad_request("Provider KWS não registrado"))?;
+        provider.activate_model(model_id).map_err(|error| {
+            self.report_voice_error(&error, None);
+            AppError::from(error)
+        })
+    }
+
     pub fn reload_kws_templates(&self) -> usize {
         let mut total = 0;
         for detector in self.registry.all_kws() {
@@ -553,58 +350,22 @@ impl VoiceTriggerService {
     /// Probes all registered voice providers and returns their honest lifecycle health snapshots.
     #[must_use]
     pub fn refresh_provider_health(&self) -> Vec<ProviderHealth> {
-        let settings = self.repo.get_settings().unwrap_or_default();
-        let whisper_probe = self.whisper.probe(&settings.stt_model);
-        self.registry.set_state(
-            ProviderCategory::Stt,
-            "whisper",
-            if whisper_probe.available {
-                ProviderLifecycleState::Operational
-            } else {
-                ProviderLifecycleState::Unavailable
-            },
-            Some(format!("model={}", settings.stt_model)),
-            whisper_probe.error,
-        );
-
-        let vosk_probe = self.recognizer.probe();
-        self.registry.set_state(
-            ProviderCategory::Stt,
-            "vosk",
-            if vosk_probe.available {
-                ProviderLifecycleState::Operational
-            } else {
-                ProviderLifecycleState::Unavailable
-            },
-            None,
-            vosk_probe.error.clone(),
-        );
-        self.registry.set_state(
-            ProviderCategory::Kws,
-            "vosk_kws",
-            if vosk_probe.available {
-                ProviderLifecycleState::Operational
-            } else {
-                ProviderLifecycleState::Unavailable
-            },
-            Some("Restricted grammar [wake_word, [unk]]".to_owned()),
-            vosk_probe.error,
-        );
-
-        for tts_probe in self.tts.probe_providers() {
+        for health in self
+            .registry
+            .all_stt()
+            .iter()
+            .map(|p| p.health())
+            .chain(self.registry.all_tts().iter().map(|p| p.health()))
+            .chain(self.registry.all_kws().iter().map(|p| p.health()))
+        {
             self.registry.set_state(
-                ProviderCategory::Tts,
-                &tts_probe.id,
-                if tts_probe.available {
-                    ProviderLifecycleState::Operational
-                } else {
-                    ProviderLifecycleState::Unavailable
-                },
-                None,
-                tts_probe.error,
+                health.category,
+                &health.provider_id,
+                health.state,
+                health.detail,
+                health.last_error,
             );
         }
-
         self.registry.health_snapshot()
     }
 
@@ -620,17 +381,36 @@ impl VoiceTriggerService {
     }
 
     #[must_use]
-    pub fn whisper(&self) -> &WhisperRecognizer {
-        &self.whisper
+    pub fn whisper(&self) -> &dyn WhisperRuntime {
+        self.whisper.as_ref()
     }
 
     #[must_use]
-    pub fn repo(&self) -> &VoiceTriggersRepository {
-        &self.repo
+    pub fn repo(&self) -> &dyn VoiceRepository {
+        self.repo.as_ref()
     }
 
     pub fn synthesize_tts(&self, req: &TtsSynthesisRequest) -> AppResult<TtsSynthesisResult> {
-        self.tts.synthesize(req)
+        let provider = self
+            .registry
+            .get_tts(&req.provider)
+            .ok_or_else(|| AppError::bad_request("Provider TTS não registrado"))?;
+        let result = provider
+            .synthesize(&SynthesisRequest {
+                text: req.text.clone(),
+                provider_id: req.provider.clone(),
+                model_id: req.model.clone(),
+                voice: req.voice.clone(),
+                language: "pt-BR".to_owned(),
+                speed: req.speed,
+                volume: req.volume,
+                speaker_id: None,
+            })
+            .map_err(AppError::from)?;
+        Ok(TtsSynthesisResult {
+            wav_path: result.wav_path,
+            latency_ms: result.latency_ms,
+        })
     }
 
     /// Runs standalone offline STT on canonical 16 kHz mono PCM without executing any trigger
@@ -793,16 +573,8 @@ impl VoiceTriggerService {
         match primary_result {
             Ok(res) => Ok((res, primary_provider_id, None)),
             Err(primary_err) if settings.tts_fallback_enabled => {
-                let fallbacks: &[&str] =
-                    if primary_provider_id == "espeak-ng" || primary_provider_id == "espeak" {
-                        &[]
-                    } else if primary_provider_id == "piper" {
-                        &["espeak-ng"]
-                    } else {
-                        &["piper", "espeak-ng"]
-                    };
-
-                for &fb_id in fallbacks {
+                for fb_provider in self.registry.tts_fallbacks(&primary_provider_id) {
+                    let fb_id = fb_provider.id();
                     tracing::warn!(
                         target: "soundbot::voice::tts",
                         primary_provider = %primary_provider_id,
@@ -810,40 +582,21 @@ impl VoiceTriggerService {
                         error = %primary_err,
                         "primary TTS provider failed; attempting local fallback"
                     );
-                    if let Some(fb_provider) = self.registry.get_tts(fb_id) {
-                        let (fb_model, fb_voice) = if fb_id == "piper" {
-                            (
-                                "pt_BR-faber-medium".to_owned(),
-                                "pt_BR-faber-medium".to_owned(),
-                            )
-                        } else {
-                            ("espeak-ng".to_owned(), "pt-br".to_owned())
-                        };
-                        if let Ok(res) = fb_provider
-                            .synthesize(&SynthesisRequest {
-                                text: text.to_owned(),
-                                provider_id: fb_id.to_owned(),
-                                model_id: fb_model,
-                                voice: fb_voice,
-                                language: settings.language.clone(),
-                                speed: settings.tts_speed,
-                                volume: settings.tts_volume,
-                                speaker_id: None,
-                            })
-                            .inspect_err(|error| self.report_voice_error(error, None))
-                        {
-                            return Ok((
-                                TtsSynthesisResult {
-                                    wav_path: res.wav_path,
-                                    latency_ms: res.latency_ms,
-                                },
-                                fb_id.to_owned(),
-                                match primary_err {
-                                    AppError::Voice(error) => Some(*error),
-                                    _ => None,
-                                },
-                            ));
-                        }
+                    if let Ok(res) = fb_provider
+                        .synthesize(&fb_provider.fallback_request(&primary_req))
+                        .inspect_err(|error| self.report_voice_error(error, None))
+                    {
+                        return Ok((
+                            TtsSynthesisResult {
+                                wav_path: res.wav_path,
+                                latency_ms: res.latency_ms,
+                            },
+                            fb_id.to_owned(),
+                            match primary_err {
+                                AppError::Voice(error) => Some(*error),
+                                _ => None,
+                            },
+                        ));
                     }
                 }
                 Err(primary_err)
@@ -861,6 +614,10 @@ impl VoiceTriggerService {
         speaker_uid: Option<&str>,
         timeout_seconds: u32,
     ) {
+        let selected_stt = self
+            .repo
+            .get_settings()
+            .map_or_default(|settings| settings.stt_provider);
         let now = std::time::Instant::now();
         let source = AudioSource::TeamSpeak {
             client_id,
@@ -882,7 +639,7 @@ impl VoiceTriggerService {
             let _ = rt.orchestrator.on_wake_detected(
                 source,
                 uuid::Uuid::new_v4(),
-                "whisper".to_owned(),
+                selected_stt,
                 ActivationPolicy::SinglePhrase,
                 false,
                 now,
@@ -903,29 +660,39 @@ impl VoiceTriggerService {
     /// Resets per-speaker VAD buffers (called after the bot finishes speaking TTS so no
     /// residual microphone echo frames carry over into the next command).
     pub fn clear_vad_buffers(&self) {
+        self.decoder.reset();
         let mut rt = self
             .runtime
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for vad in rt.vad_by_speaker.values_mut() {
-            vad.reset();
+            vad.provider.reset();
         }
     }
 
     pub fn providers(&self) -> Vec<VoiceProvider> {
-        let whisper_model = self.repo.get_settings().map_or_else(
-            |_| crate::domain::voice::whisper::DEFAULT_WHISPER_MODEL.to_owned(),
-            |s| {
-                if s.stt_provider == "whisper" {
-                    s.stt_model
+        self.refresh_provider_health()
+            .into_iter()
+            .filter(|h| matches!(h.category, ProviderCategory::Stt | ProviderCategory::Tts))
+            .map(|h| VoiceProvider {
+                id: h.provider_id,
+                name: h.display_name,
+                kind: if h.category == ProviderCategory::Stt {
+                    "stt"
                 } else {
-                    crate::domain::voice::whisper::DEFAULT_WHISPER_MODEL.to_owned()
+                    "tts"
                 }
-            },
-        );
-        let mut list = vec![self.recognizer.probe(), self.whisper.probe(&whisper_model)];
-        list.extend(self.tts.probe_providers());
-        list
+                .to_owned(),
+                available: !matches!(
+                    h.state,
+                    ProviderLifecycleState::Unavailable
+                        | ProviderLifecycleState::Failed
+                        | ProviderLifecycleState::Registered
+                ),
+                latency_ms: h.latency_ms,
+                error: h.last_error,
+            })
+            .collect()
     }
 
     /// Reports the honest operational status of Voice Triggers.
@@ -943,13 +710,7 @@ impl VoiceTriggerService {
             });
         }
 
-        let kws_id = if settings.wake_word_provider.eq_ignore_ascii_case("vosk")
-            || settings.wake_word_provider.trim().is_empty()
-        {
-            "vosk_kws"
-        } else {
-            settings.wake_word_provider.as_str()
-        };
+        let kws_id = settings.wake_word_provider.trim();
         let kws_health = self.registry.get_kws(kws_id).map(|d| d.health());
         if let Some(health) = kws_health {
             if !matches!(
@@ -1141,14 +902,9 @@ impl VoiceTriggerService {
             return Ok(vec![LiveVoiceOutcome::Rejected(TriggerRejection::Disabled)]);
         }
 
-        let utterances = {
-            let mut rt = self
-                .runtime
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let vad = rt.vad_by_speaker.entry(frame.speaker_id).or_default();
-            vad.push_pcm(&frame.samples)
-        };
+        self.apply_settings_live(&settings);
+        let utterances =
+            self.segment_pcm_frames_at(frame.speaker_id, &frame.samples, Instant::now());
 
         if utterances.is_empty() {
             return Ok(vec![LiveVoiceOutcome::Buffering]);
@@ -1162,8 +918,8 @@ impl VoiceTriggerService {
                 &settings,
                 &triggers,
                 frame,
-                &pcm,
-                std::time::Instant::now(),
+                &pcm.samples_i16,
+                pcm.captured_at,
             )?);
         }
         Ok(outcomes)
@@ -1172,23 +928,70 @@ impl VoiceTriggerService {
     /// Segments incoming 16 kHz mono PCM samples for `speaker_id` using Earshot 2.x neural VAD
     /// without touching SQLite or running STT. Safe to invoke on the fast audio ingress loop.
     pub fn segment_pcm_samples(&self, speaker_id: u16, samples: &[i16]) -> Vec<Vec<i16>> {
-        let mut rt = self
-            .runtime
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let vad = rt.vad_by_speaker.entry(speaker_id).or_default();
-        vad.push_pcm(samples)
+        self.segment_pcm_frames_at(speaker_id, samples, Instant::now())
+            .into_iter()
+            .map(|frame| frame.samples_i16)
+            .collect()
     }
 
-    /// Flushes any buffered speech segment for `speaker_id` from VAD without running STT.
-    pub fn flush_vad_utterance(&self, speaker_id: u16) -> Option<Vec<i16>> {
-        let mut rt = self
+    pub fn segment_pcm_frames_at(
+        &self,
+        speaker_id: u16,
+        samples: &[i16],
+        captured_at: Instant,
+    ) -> Vec<AudioFrame> {
+        let mut runtime = self
             .runtime
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        rt.vad_by_speaker
+        let now = Instant::now();
+        if !runtime.vad_by_speaker.contains_key(&speaker_id) {
+            if runtime.vad_by_speaker.len() >= 32 {
+                runtime.vad_by_speaker.retain(|_, slot| {
+                    now.saturating_duration_since(slot.last_seen) < Duration::from_secs(30)
+                });
+                if runtime.vad_by_speaker.len() >= 32 {
+                    return Vec::new();
+                }
+            }
+            let Some(provider) = self.registry.create_vad(&runtime.vad_provider) else {
+                return Vec::new();
+            };
+            runtime.vad_by_speaker.insert(
+                speaker_id,
+                VoiceVadSlot {
+                    provider,
+                    last_seen: now,
+                },
+            );
+        }
+        let Some(slot) = runtime.vad_by_speaker.get_mut(&speaker_id) else {
+            return Vec::new();
+        };
+        slot.last_seen = now;
+        slot.provider.push_frame(&AudioFrame::canonical_16k(
+            voice_source(speaker_id),
+            captured_at,
+            samples.to_vec(),
+        ))
+    }
+
+    pub fn flush_vad_frame(&self, speaker_id: u16) -> Option<AudioFrame> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .vad_by_speaker
             .get_mut(&speaker_id)
-            .and_then(EarshotVadSegmenter::flush)
+            .and_then(|slot| {
+                slot.provider
+                    .flush(&voice_source(speaker_id), Instant::now())
+            })
+    }
+
+    /// Flushes buffered speech while preserving compatibility with PCM consumers.
+    pub fn flush_vad_utterance(&self, speaker_id: u16) -> Option<Vec<i16>> {
+        self.flush_vad_frame(speaker_id)
+            .map(|frame| frame.samples_i16)
     }
 
     /// Evaluates a completed VAD-segmented 16 kHz mono PCM utterance through Wake Word,
@@ -1253,20 +1056,9 @@ impl VoiceTriggerService {
             return Ok(Vec::new());
         }
 
-        let utterance = {
-            let mut rt = self
-                .runtime
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            rt.vad_by_speaker
-                .get_mut(&client_id)
-                .and_then(EarshotVadSegmenter::flush)
-        };
-
-        let Some(pcm) = utterance else {
+        let Some(utterance) = self.flush_vad_frame(client_id) else {
             return Ok(Vec::new());
         };
-
         let triggers = self.repo.list_triggers()?;
         let frame = VoicePcmFrame {
             speaker_id: client_id,
@@ -1280,8 +1072,8 @@ impl VoiceTriggerService {
             &settings,
             &triggers,
             &frame,
-            &pcm,
-            std::time::Instant::now(),
+            &utterance.samples_i16,
+            utterance.captured_at,
         )
     }
 
@@ -1289,7 +1081,7 @@ impl VoiceTriggerService {
     fn process_utterance_at(
         &self,
         settings: &VoiceSettings,
-        triggers: &[crate::infrastructure::repositories::voice_triggers::VoiceTrigger],
+        triggers: &[crate::domain::voice::configuration::VoiceTrigger],
         frame: &VoicePcmFrame,
         pcm: &[i16],
         captured_at: std::time::Instant,
@@ -1375,13 +1167,7 @@ impl VoiceTriggerService {
                     TriggerRejection::WakeWordMissing,
                 )]);
             }
-            let kws_id = if settings.wake_word_provider.eq_ignore_ascii_case("vosk")
-                || settings.wake_word_provider.trim().is_empty()
-            {
-                "vosk_kws"
-            } else {
-                settings.wake_word_provider.as_str()
-            };
+            let kws_id = settings.wake_word_provider.trim();
             let detector = self.registry.get_kws(kws_id).ok_or_else(|| {
                 AppError::service_unavailable(format!(
                     "Provider KWS '{kws_id}' não registrado no VoiceProviderRegistry"
@@ -1722,20 +1508,15 @@ where
     execute().await
 }
 
-fn dir_size_bytes(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() {
-            total = total.saturating_add(std::fs::metadata(&p).map_or(0, |m| m.len()));
-        } else if p.is_dir() {
-            total = total.saturating_add(dir_size_bytes(&p));
-        }
+mod listener;
+
+fn voice_source(client_id: u16) -> AudioSource {
+    AudioSource::TeamSpeak {
+        channel_id: None,
+        client_id,
+        user_uid: None,
     }
-    total
 }
 
-mod listener;
+#[cfg(test)]
+mod runtime_tests;

@@ -10,9 +10,11 @@ pub const BASELINE_ID: &str = "v2-unified-baseline";
 const MIGRATION_001: &str = include_str!("../../migrations/001_initial.sql");
 const MIGRATION_002: &str = include_str!("../../migrations/002_voice_engine.sql");
 const MIGRATION_003: &str = include_str!("../../migrations/003_voice_commercial_tts.sql");
+const MIGRATION_004: &str = include_str!("../../migrations/004_voice_native_kws.sql");
 
 /// Incremental migrations after the consolidated v2 baseline.
-const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[(2, MIGRATION_002), (3, MIGRATION_003)];
+const INCREMENTAL_MIGRATIONS: &[(i64, &str)] =
+    &[(2, MIGRATION_002), (3, MIGRATION_003), (4, MIGRATION_004)];
 
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -145,6 +147,37 @@ fn sql_checksum(sql: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_kws_migration_preserves_existing_settings_and_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("upgrade.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        for (version, sql) in [(1, MIGRATION_001), (2, MIGRATION_002), (3, MIGRATION_003)] {
+            connection.execute_batch(sql).unwrap();
+            connection.execute("INSERT INTO schema_migrations(version, baseline_id, checksum) VALUES (?1, ?2, ?3)", params![version, BASELINE_ID, sql_checksum(sql)]).unwrap();
+        }
+        connection.execute("UPDATE voice_settings SET wake_word = 'Minha palavra', tts_provider = 'elevenlabs', tts_model = 'custom', tts_fallback_enabled = 0, max_concurrent_sessions = 7", []).unwrap();
+        connection.execute("INSERT INTO voice_provider_configs(category, provider_id, config_json) VALUES ('tts', 'elevenlabs', '{\"apiKey\":\"test-secret\"}')", []).unwrap();
+        let mut statement = connection.prepare("SELECT * FROM voice_settings").unwrap();
+        let columns = statement.column_count();
+        let before: Vec<rusqlite::types::Value> = statement
+            .query_row([], |row| (0..columns).map(|index| row.get(index)).collect())
+            .unwrap();
+        drop(statement);
+        drop(connection);
+        let database = Database::open(&path).unwrap();
+        database.with_conn(|connection| {
+            let after: Vec<rusqlite::types::Value> = connection.query_row("SELECT * FROM voice_settings", [], |row| (0..columns).map(|index| row.get(index)).collect())?;
+            assert_eq!(before, after);
+            let credentials: String = connection.query_row("SELECT config_json FROM voice_provider_configs", [], |row| row.get(0))?;
+            assert!(credentials.contains("test-secret"));
+            connection.execute("UPDATE voice_settings SET wake_word_provider = 'native_kws', wake_word_model = 'pentelho.wav'", [])?;
+            Ok(())
+        }).unwrap();
+        drop(database);
+        assert!(Database::open(&path).unwrap().is_ready());
+    }
 
     #[test]
     fn initializes_v2_baseline_idempotently_with_no_legacy_tables_or_triggers() {

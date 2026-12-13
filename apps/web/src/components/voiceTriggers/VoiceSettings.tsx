@@ -130,7 +130,9 @@ function VoiceSettingsForm({
   });
   const form = useVoiceSettingsForm(defaults, (value) => save.mutateAsync(value));
 
-  const installedWakeWordModels = models.filter((m) => m.installed && m.provider === "vosk");
+  const installedWakeWordModels = models.filter(
+    (m) => m.installed && (m.provider === "vosk" || m.kind === "kws"),
+  );
 
   return (
     <Panel
@@ -175,7 +177,19 @@ function VoiceSettingsForm({
           </h3>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-2">
             <div className="min-w-0">
-              <form.AppField name="wakeWordProvider">
+              <form.AppField
+                name="wakeWordProvider"
+                listeners={{
+                  onChange: ({ value }) => {
+                    const provider = value === "vosk" || value === "vosk_kws" ? "vosk" : value;
+                    form.setFieldValue(
+                      "wakeWordModel",
+                      installedWakeWordModels.find((model) => model.provider === provider)?.id ??
+                        "",
+                    );
+                  },
+                }}
+              >
                 {(input) => (
                   <input.SelectInput
                     label="Provider de Wake Word"
@@ -183,34 +197,47 @@ function VoiceSettingsForm({
                     id="voice-wake-provider"
                   >
                     <option value="vosk">Vosk Offline (Contínuo)</option>
+                    <option value="native_kws">KWS nativo (MFCC/DTW, templates WAV)</option>
                   </input.SelectInput>
                 )}
               </form.AppField>
             </div>
             <div className="min-w-0">
-              <form.AppField name="wakeWordModel">
-                {(input) => {
-                  const current = input.state.value;
-                  const hasCurrent = installedWakeWordModels.some((m) => m.id === current);
+              <form.Subscribe selector={(state) => state.values.wakeWordProvider}>
+                {(provider) => (
+                  <form.AppField name="wakeWordModel">
+                    {(input) => {
+                      const current = input.state.value;
+                      const available = installedWakeWordModels.filter(
+                        (model) =>
+                          model.provider ===
+                          (provider === "vosk" || provider === "vosk_kws" ? "vosk" : provider),
+                      );
+                      const hasCurrent = available.some((m) => m.id === current);
 
-                  return (
-                    <input.SelectInput
-                      label="Modelo de Wake Word"
-                      tooltip="Modelo Vosk compacto usado para detectar a palavra de ativação."
-                      id="voice-wake-model"
-                    >
-                      {!hasCurrent && current && (
-                        <option value={current}>{current} (não instalado)</option>
-                      )}
-                      {installedWakeWordModels.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.name}
-                        </option>
-                      ))}
-                    </input.SelectInput>
-                  );
-                }}
-              </form.AppField>
+                      return (
+                        <input.SelectInput
+                          label="Modelo de Wake Word"
+                          tooltip="Modelo de reconhecimento ou template WAV da palavra de ativação. O KWS nativo requer amostras cadastradas em Providers & Integrações."
+                          id="voice-wake-model"
+                        >
+                          {!hasCurrent && current && (
+                            <option value={current}>{current} (não instalado)</option>
+                          )}
+                          {!available.length && (
+                            <option value="">Instale um modelo ou importe uma amostra WAV</option>
+                          )}
+                          {available.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.name}
+                            </option>
+                          ))}
+                        </input.SelectInput>
+                      );
+                    }}
+                  </form.AppField>
+                )}
+              </form.Subscribe>
             </div>
             <form.AppField name="wakeWord">
               {(input) => (

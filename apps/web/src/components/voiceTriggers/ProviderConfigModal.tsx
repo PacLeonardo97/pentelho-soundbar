@@ -1,22 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Download, ShieldAlert, Upload } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CheckCircle2, Download, Upload } from "lucide-react";
+import { useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { useApi } from "../../hooks/useApi";
 import { useVoiceModelDownloads, voiceModelDownloadKey } from "../../state/voice-model-downloads";
-import type {
-  VoiceEngineProviderHealth,
-  VoiceModelInfo,
-  VoiceProviderConfig,
-} from "../../types/voiceTriggers";
+import type { VoiceEngineProviderHealth, VoiceModelInfo } from "../../types/voiceTriggers";
 import { Modal } from "../Modal";
 import { SelectField } from "../SelectField";
-import { Switch } from "../Switch";
-import { Alert, Button, FileInput, TextField } from "../ui";
+import { Alert, Button, FileInput } from "../ui";
+import { RemoteProviderForm } from "./RemoteProviderForm";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
-type ProviderGuide = {
+export type ProviderGuide = {
   requirements: string[];
   needsRegion?: boolean;
   needsApiKey?: boolean;
@@ -51,13 +47,13 @@ const providerGuides: Record<string, ProviderGuide> = {
   },
   amazon_polly: {
     requirements: [
-      "Credencial de acesso AWS autorizada para Amazon Polly.",
+      "Access Key ID e Secret Access Key AWS com permissão polly:SynthesizeSpeech. Session Token quando temporário.",
       "Região AWS (ex.: sa-east-1).",
-      "Voice ID suportada em pt-BR (ex.: Camila, Vitória ou Thiago).",
+      "Voice ID suportada em pt-BR (ex.: Camila, Vitoria ou Thiago).",
     ],
     needsApiKey: true,
     needsRegion: true,
-    apiKeyLabel: "AWS Access Key / Token",
+    apiKeyLabel: "AWS Access Key ID",
     regionPlaceholder: "Ex.: sa-east-1",
     voicePlaceholder: "Ex.: Camila",
   },
@@ -90,11 +86,11 @@ const providerGuides: Record<string, ProviderGuide> = {
       "Detector KWS acústico em Rust puro (MFCC + DTW, sem Python).",
       "Importe ao menos 1 amostra .wav da palavra de ativação (ex.: pentelho_1.wav).",
     ],
-    localSettingsHint: "Importe uma amostra .wav abaixo para ativar imediatamente.",
+    localSettingsHint: "Importe uma amostra WAV e selecione KWS nativo nas configurações.",
   },
   vosk_kws: {
     requirements: [
-      "Pacote Python `vosk` disponível no runtime.",
+      "Worker nativo Vosk disponível no servidor (sem Python).",
       "Modelo `vosk-model-small-pt-0.3` instalado localmente.",
     ],
     localSettingsHint:
@@ -110,7 +106,7 @@ const providerGuides: Record<string, ProviderGuide> = {
   },
   vosk: {
     requirements: [
-      "Pacote Python `vosk` disponível no runtime.",
+      "Worker nativo Vosk disponível no servidor (sem Python).",
       "Modelo Vosk pt-BR instalado localmente.",
     ],
     localSettingsHint: "Baixe o modelo Vosk abaixo ou selecione outro STT na aba Visão Geral.",
@@ -186,7 +182,7 @@ function NativeKwsQuickImport({ onClose }: { onClose: () => void }) {
         <FileInput
           id="provider-kws-wav-input"
           variant="button"
-          accept=".wav,.rpw,.onnx,audio/wav"
+          accept=".wav,audio/wav"
           label={fileName ?? "Selecionar amostra .wav (ex.: pentelho_1.wav)"}
           onFilesChange={(files) => {
             const file = files[0];
@@ -321,181 +317,6 @@ function CatalogModelQuickDownload({
         </Button>
       </div>
     </div>
-  );
-}
-
-function RemoteProviderForm({
-  provider,
-  guide,
-  initial,
-  onClose,
-}: {
-  provider: VoiceEngineProviderHealth;
-  guide: ProviderGuide;
-  initial: VoiceProviderConfig;
-  onClose: () => void;
-}) {
-  const client = useQueryClient();
-  const [enabled, setEnabled] = useState(initial.enabled);
-  const [endpointUrl, setEndpointUrl] = useState(initial.endpointUrl);
-  const [apiKey, setApiKey] = useState("");
-  const [clearApiKey, setClearApiKey] = useState(false);
-  const [region, setRegion] = useState(initial.region ?? "");
-  const [voiceId, setVoiceId] = useState(initial.voiceId ?? "");
-  const [timeoutMs, setTimeoutMs] = useState(initial.timeoutMs || 8000);
-
-  useEffect(() => {
-    setEnabled(initial.enabled);
-    setEndpointUrl(initial.endpointUrl);
-    setRegion(initial.region ?? "");
-    setVoiceId(initial.voiceId ?? "");
-    setTimeoutMs(initial.timeoutMs || 8000);
-    setApiKey("");
-    setClearApiKey(false);
-  }, [initial]);
-
-  const saveMutation = useMutation({
-    mutationFn: () =>
-      voiceTriggerApi.saveProviderConfig(provider.category, provider.providerId, {
-        enabled,
-        endpointUrl,
-        apiKey: apiKey.trim() || undefined,
-        clearApiKey,
-        region: region.trim() || undefined,
-        voiceId: voiceId.trim() || undefined,
-        timeoutMs,
-      }),
-    onSuccess: () => {
-      void client.invalidateQueries({
-        queryKey: ["/voice-triggers/engine/providers"],
-        exact: true,
-      });
-      void client.invalidateQueries({
-        queryKey: ["voice-provider-config", provider.category, provider.providerId],
-        exact: true,
-      });
-      onClose();
-    },
-  });
-
-  const apiKeyPlaceholder =
-    initial.hasApiKey && !clearApiKey
-      ? "Chave já salva no servidor (deixe vazio para manter)"
-      : "Cole sua chave secreta aqui";
-
-  return (
-    <form
-      className="mt-4 grid gap-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        saveMutation.mutate();
-      }}
-    >
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-[#2c3749] bg-[#101620] px-3 py-2.5">
-        <label htmlFor="provider-enabled-toggle" className="cursor-pointer">
-          <span className="block text-sm font-medium text-slate-100">Ativar este provider</span>
-          <span className="text-xs text-slate-400">
-            Providers comerciais/remotos começam desativados por padrão (opt-in explícito).
-          </span>
-        </label>
-
-        <Switch id="provider-enabled-toggle" checked={enabled} onChange={setEnabled} />
-      </div>
-
-      <label className="grid gap-1.5" htmlFor="provider-endpoint-url">
-        <TextField
-          id="provider-endpoint-url"
-          label="Endpoint URL (HTTPS obrigatório)"
-          type="url"
-          value={endpointUrl}
-          onChange={(event) => setEndpointUrl(event.target.value)}
-          placeholder="https://..."
-          required={enabled}
-        />
-      </label>
-
-      <label className="grid gap-1.5" htmlFor="provider-api-key">
-        <TextField
-          id="provider-api-key"
-          label={guide.apiKeyLabel ?? "API Key / Credencial"}
-          type="password"
-          autoComplete="off"
-          value={apiKey}
-          onChange={(event) => {
-            setApiKey(event.target.value);
-            if (event.target.value) setClearApiKey(false);
-          }}
-          placeholder={apiKeyPlaceholder}
-        />
-        {initial.hasApiKey && (
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-emerald-400">
-              {clearApiKey
-                ? "A chave salva será removida ao salvar."
-                : "Credencial já armazenada (nunca exibida em texto puro)."}
-            </span>
-            <button
-              type="button"
-              className="text-rose-300 hover:underline"
-              onClick={() => setClearApiKey((prev) => !prev)}
-            >
-              {clearApiKey ? "Desfazer remoção" : "Remover chave"}
-            </button>
-          </div>
-        )}
-      </label>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        {guide.needsRegion && (
-          <TextField
-            label="Região"
-            id="provider-region"
-            type="text"
-            value={region}
-            onChange={(event) => setRegion(event.target.value)}
-            placeholder={guide.regionPlaceholder ?? "Ex.: brazilsouth"}
-          />
-        )}
-
-        <TextField
-          id="provider-voice-id"
-          type="text"
-          label="Voice ID / Nome da Voz"
-          value={voiceId}
-          onChange={(event) => setVoiceId(event.target.value)}
-          placeholder={guide.voicePlaceholder ?? "Ex.: default"}
-        />
-
-        <TextField
-          id="provider-timeout"
-          label="Timeout (ms)"
-          type="number"
-          min={1000}
-          max={60000}
-          step={500}
-          value={timeoutMs}
-          onChange={(event) => setTimeoutMs(Number(event.target.value) || 8000)}
-        />
-      </div>
-
-      {enabled && (
-        <p className="flex items-center gap-1.5 text-xs text-amber-300">
-          <ShieldAlert size={14} className="shrink-0" />
-          Endereços locais/internos são bloqueados automaticamente contra SSRF.
-        </p>
-      )}
-
-      {saveMutation.isError && <VoiceDiagnosticAlert error={saveMutation.error} />}
-
-      <div className="mt-1 flex justify-end gap-2">
-        <Button type="button" variant="subtle" onClick={onClose}>
-          Cancelar
-        </Button>
-        <Button type="submit" disabled={saveMutation.isPending}>
-          {saveMutation.isPending ? "Salvando…" : "Salvar configuração"}
-        </Button>
-      </div>
-    </form>
   );
 }
 

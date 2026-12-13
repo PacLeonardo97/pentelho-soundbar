@@ -27,8 +27,8 @@
     },
     "src/infrastructure/hardware/capabilities.rs": {
       "rules": ["media-process"],
-      "sha256": "9f3181b6f66a80f824456af43e8fd4138ae3adeacb249a6fada6b61e44cecd07",
-      "reason": "Application capability snapshots still execute bounded FFmpeg runtime validation through a dynamic runner. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
+      "sha256": "f010b39301273356448f24c57bfb56fe90c7a5a2ec08e8941c50c67e82824853",
+      "reason": "Application capability snapshots still execute bounded FFmpeg runtime validation through a dynamic runner. Responsibility-only extraction on 2026-12-10; original function bodies preserved. Reviewed 2026-12-13: removal of repeated SQLite cache-hit INFO logging only; bounded FFmpeg validation debt unchanged.",
       "remove_when": "Library exposes runtime validation and bounded executable capability operations; host facts remain application-owned."
     },
     "src/domain/audio/playback/streaming.rs": {

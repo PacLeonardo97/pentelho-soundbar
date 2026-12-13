@@ -4,10 +4,13 @@
 //! offline operation, redact credentials in `Debug` output, and enforce HTTPS + SSRF protection.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use std::time::Instant;
 
 use uuid::Uuid;
@@ -18,6 +21,46 @@ use crate::domain::voice::engine::{
 };
 
 const MAX_REMOTE_TTS_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB cap
+
+/// Stored as one opaque credential in the existing secret-only configuration field.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PollyCredentials {
+    access_key_id: String,
+    secret_access_key: String,
+    session_token: Option<String>,
+}
+
+impl PollyCredentials {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let credentials: Self = serde_json::from_str(raw).map_err(|_| {
+            "Informe Access Key ID e Secret Access Key válidos para o Amazon Polly".to_owned()
+        })?;
+        if credentials.access_key_id.trim().is_empty()
+            || credentials.secret_access_key.trim().is_empty()
+            || credentials.access_key_id.contains([':', '\r', '\n'])
+            || credentials.secret_access_key.contains(['\r', '\n'])
+            || credentials
+                .session_token
+                .as_ref()
+                .is_some_and(|s| s.contains(['\r', '\n']))
+        {
+            return Err("Credenciais AWS inválidas".to_owned());
+        }
+        Ok(credentials)
+    }
+}
+
+pub fn validate_polly_credentials(raw: &str) -> Result<(), String> {
+    PollyCredentials::parse(raw).map(|_| ())
+}
+
+fn curl_config_value(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+}
 
 /// Configuration for an opt-in commercial or custom remote TTS provider.
 #[derive(Clone)]
@@ -60,52 +103,85 @@ impl fmt::Debug for CommercialTtsConfig {
 /// link-local, metadata, and RFC1918 private networks) without depending on an HTTP client crate.
 pub fn validate_remote_tts_endpoint(raw_url: &str) -> Result<String, String> {
     let trimmed = raw_url.trim();
-    let Some(rest) = trimmed.strip_prefix("https://") else {
+    let uri: axum::http::Uri = trimmed
+        .parse()
+        .map_err(|_| "URL remota TTS inválida".to_owned())?;
+    if uri.scheme_str() != Some("https") {
         return Err("URL remota TTS deve usar HTTPS".to_owned());
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err("URL remota TTS sem host válido".to_owned());
     }
-    let host_raw = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    let host = host_raw.to_ascii_lowercase();
-    if host.is_empty() {
-        return Err("URL remota TTS sem host".to_owned());
+    let authority = uri
+        .authority()
+        .ok_or_else(|| "URL remota TTS sem host".to_owned())?;
+    if authority.as_str().contains('@') || trimmed.contains(['#', '\\']) {
+        return Err("URL remota TTS inválida".to_owned());
     }
-    #[allow(clippy::case_sensitive_file_extension_comparisons)]
-    if host == "localhost"
+    let host = uri
+        .host()
+        .unwrap_or("")
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
         || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
+        || matches!(host.rsplit('.').next(), Some("local" | "internal"))
     {
-        return Err(format!("Host local/interno bloqueado por SSRF: {host}"));
+        return Err("Host local/interno bloqueado por SSRF".to_owned());
     }
     if let Ok(ip) = host.parse::<IpAddr>()
-        && is_non_public_ip(ip)
+        && !crate::shared::security::is_public_ip(ip)
     {
-        return Err(format!(
-            "Endereço IP privado/local bloqueado por SSRF: {ip}"
-        ));
+        return Err("Endereço IP privado/local bloqueado por SSRF".to_owned());
     }
     Ok(trimmed.to_owned())
 }
 
-const fn is_non_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-        }
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_multicast(),
+static DNS_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+struct DnsAdmission;
+impl Drop for DnsAdmission {
+    fn drop(&mut self) {
+        DNS_ACTIVE.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+fn approved_dns_destination(addresses: &[SocketAddr]) -> Result<SocketAddr, String> {
+    if addresses.is_empty()
+        || addresses.len() > 16
+        || addresses
+            .iter()
+            .any(|addr| !crate::shared::security::is_public_ip(addr.ip()))
+    {
+        return Err("Destino DNS privado, inválido ou excessivo bloqueado por SSRF".to_owned());
+    }
+    Ok(addresses[0])
+}
+
+fn resolve_remote_destination(
+    host: String,
+    port: u16,
+    timeout: Duration,
+) -> Result<SocketAddr, String> {
+    DNS_ACTIVE
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            (active < 4).then_some(active + 1)
+        })
+        .map_err(|_| "Fila DNS ocupada; tente novamente".to_owned())?;
+    let admission = DnsAdmission;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("voice-remote-dns".to_owned())
+        .spawn(move || {
+            let _admission = admission;
+            let result = (host.as_str(), port)
+                .to_socket_addrs()
+                .map_err(|_| "Falha de conexão: resolução DNS indisponível".to_owned())
+                .and_then(|resolved| {
+                    approved_dns_destination(&resolved.take(17).collect::<Vec<_>>())
+                });
+            let _ = tx.send(result);
+        })
+        .map_err(|_| "Falha ao iniciar resolução DNS".to_owned())?;
+    rx.recv_timeout(timeout)
+        .map_err(|_| "Timeout na resolução DNS".to_owned())?
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +305,9 @@ impl CommercialTtsAdapter {
                 self.kind.id()
             ));
         }
+        if self.kind == CommercialTtsKind::AmazonPolly {
+            validate_polly_credentials(self.config.api_key.as_deref().unwrap_or(""))?;
+        }
         Ok(())
     }
 
@@ -287,7 +366,8 @@ impl CommercialTtsAdapter {
                 headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
                 let body = serde_json::json!({
                     "text": req.text,
-                    "model_id": if req.model_id.trim().is_empty() { "eleven_flash_v2_5" } else { req.model_id.trim() }
+                    "model_id": if req.model_id.trim().is_empty() { "eleven_flash_v2_5" } else { req.model_id.trim() },
+                    "voice_settings": { "speed": req.speed.clamp(0.7, 1.2) }
                 })
                 .to_string();
                 (headers, body)
@@ -308,24 +388,34 @@ impl CommercialTtsAdapter {
                     req.language.trim()
                 };
                 let body = format!(
-                    "<speak version='1.0' xml:lang='{lang}'><voice name='{voice}'>{escaped_text}</voice></speak>"
+                    "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{}'><voice name='{}'><prosody rate='{:+.0}%'>{escaped_text}</prosody></voice></speak>",
+                    escape_xml(lang),
+                    escape_xml(voice),
+                    (req.speed.clamp(0.5, 2.0) - 1.0) * 100.0
                 );
                 (headers, body)
             }
             CommercialTtsKind::AmazonPolly => {
-                if !api_key.is_empty() {
-                    headers.push(("Authorization".to_owned(), format!("Bearer {api_key}")));
+                if let Ok(credentials) = PollyCredentials::parse(api_key)
+                    && let Some(token) = credentials.session_token
+                {
+                    headers.push(("X-Amz-Security-Token".to_owned(), token));
                 }
                 headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
-                let body = serde_json::json!({
+                let mut body = serde_json::json!({
                     "OutputFormat": "pcm",
                     "SampleRate": "16000",
                     "Text": req.text,
                     "VoiceId": voice,
                     "LanguageCode": if req.language.trim().is_empty() { "pt-BR" } else { &req.language }
-                })
-                .to_string();
-                (headers, body)
+                });
+                if matches!(
+                    req.model_id.as_str(),
+                    "standard" | "neural" | "long-form" | "generative"
+                ) {
+                    body["Engine"] = serde_json::json!(req.model_id);
+                }
+                (headers, body.to_string())
             }
             CommercialTtsKind::CustomRemote => {
                 if !api_key.is_empty() {
@@ -431,18 +521,86 @@ impl TtsProvider for CommercialTtsAdapter {
 
         let url = self.build_request_url(req);
         let (headers, body) = self.build_headers_and_body(req);
-        let timeout_secs = (self.config.timeout_ms.clamp(1_000, 30_000)).div_ceil(1_000);
 
         // Pass sensitive headers through curl `--config -` on stdin so API keys never appear in `ps`.
         let mut curl_cfg = String::new();
         for (k, v) in &headers {
-            use std::fmt::Write as _;
-            let safe_v = v.replace(['"', '\r', '\n'], "");
+            let safe_v = curl_config_value(&v.replace(['\r', '\n'], ""));
             let _ = writeln!(curl_cfg, "header = \"{k}: {safe_v}\"");
         }
+        let _ = writeln!(
+            curl_cfg,
+            "url = \"{}\"\ndata-binary = \"{}\"",
+            curl_config_value(&url),
+            curl_config_value(&body)
+        );
+        let credentials = if self.kind == CommercialTtsKind::AmazonPolly {
+            let credentials = PollyCredentials::parse(self.config.api_key.as_deref().unwrap_or(""))
+                .map_err(|reason| VoiceError::recoverable(self.kind.id(), reason))?;
+            let region = self
+                .config
+                .region
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .unwrap_or("sa-east-1");
+            if !region
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return Err(VoiceError::recoverable(
+                    self.kind.id(),
+                    "Região AWS inválida",
+                ));
+            }
+            let _ = writeln!(
+                curl_cfg,
+                "aws-sigv4 = \"aws:amz:{region}:polly\"\nuser = \"{}\"",
+                curl_config_value(&format!(
+                    "{}:{}",
+                    credentials.access_key_id, credentials.secret_access_key
+                ))
+            );
+            Some(credentials)
+        } else {
+            None
+        };
 
+        if !self.allow_insecure_test_http {
+            let uri: axum::http::Uri = url
+                .parse()
+                .map_err(|_| VoiceError::recoverable(self.kind.id(), "URL remota TTS inválida"))?;
+            let host = uri.host().unwrap_or("").trim_matches(['[', ']']);
+            let port = uri.port_u16().unwrap_or(443);
+            if host.parse::<IpAddr>().is_err() {
+                let destination = resolve_remote_destination(
+                    host.to_owned(),
+                    port,
+                    Duration::from_millis(self.config.timeout_ms.clamp(1_000, 30_000)),
+                )
+                .map_err(|reason| VoiceError::recoverable(self.kind.id(), reason))?;
+                let address = match destination.ip() {
+                    IpAddr::V4(ip) => ip.to_string(),
+                    IpAddr::V6(ip) => format!("[{ip}]"),
+                };
+                let _ = writeln!(curl_cfg, "resolve = \"{host}:{port}:{address}\"");
+            }
+        }
+        let remaining = Duration::from_millis(self.config.timeout_ms.clamp(1_000, 30_000))
+            .checked_sub(started.elapsed())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| {
+                VoiceError::recoverable(self.kind.id(), "Timeout ao preparar requisição remota")
+            })?;
+        let timeout_secs = remaining.as_secs_f64();
         let mut cmd = Command::new("curl");
         cmd.args([
+            "--disable",
+            "--proxy",
+            "",
+            "--noproxy",
+            "*",
+            "--max-redirs",
+            "0",
             "--silent",
             "--show-error",
             "--fail-with-body",
@@ -456,12 +614,9 @@ impl TtsProvider for CommercialTtsAdapter {
             "POST",
             "--config",
             "-",
-            "--data-binary",
-            &body,
             "--output",
         ])
         .arg(&out_wav)
-        .arg(&url)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -476,8 +631,15 @@ impl TtsProvider for CommercialTtsAdapter {
                 format!("Binário curl indisponível para TTS remoto: {err}"),
             )
         })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(curl_cfg.as_bytes());
+        if let Some(mut stdin) = child.stdin.take()
+            && stdin.write_all(curl_cfg.as_bytes()).is_err()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(VoiceError::recoverable(
+                self.kind.id(),
+                "Falha ao enviar requisição ao curl",
+            ));
         }
         let output = child.wait_with_output().map_err(|err| {
             let _ = std::fs::remove_file(&out_wav);
@@ -501,7 +663,20 @@ impl TtsProvider for CommercialTtsAdapter {
                 http_status,
                 output.status.code(),
                 &response_body,
-                &[self.config.api_key.as_deref().unwrap_or(""), &req.text],
+                &[
+                    self.config.api_key.as_deref().unwrap_or(""),
+                    &req.text,
+                    credentials
+                        .as_ref()
+                        .map_or("", |c| c.access_key_id.as_str()),
+                    credentials
+                        .as_ref()
+                        .map_or("", |c| c.secret_access_key.as_str()),
+                    credentials
+                        .as_ref()
+                        .and_then(|c| c.session_token.as_deref())
+                        .unwrap_or(""),
+                ],
             )
             .context("tts", Some(&req.model_id), Some(&req.voice));
             tracing::warn!(target: "soundbot::voice::diagnostic", correlation_id = %error.correlation_id,
@@ -668,4 +843,47 @@ pub fn wrap_pcm16_mono_as_wav(pcm_le_bytes: &[u8], sample_rate_hz: u32) -> Vec<u
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend_from_slice(&pcm_le_bytes[..data_len as usize]);
     wav
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::{approved_dns_destination, validate_remote_tts_endpoint};
+
+    #[test]
+    fn dns_pinning_rejects_mixed_private_and_public_answers() {
+        let public = "1.1.1.1:443".parse().unwrap();
+        for private in [
+            "127.0.0.1:443",
+            "10.0.0.1:443",
+            "100.64.0.1:443",
+            "[fd00::1]:443",
+            "[fe80::1]:443",
+            "[::ffff:127.0.0.1]:443",
+        ] {
+            assert!(approved_dns_destination(&[public, private.parse().unwrap()]).is_err());
+        }
+        assert_eq!(approved_dns_destination(&[public]).unwrap(), public);
+        assert!(approved_dns_destination(&[]).is_err());
+    }
+
+    #[test]
+    fn endpoint_validation_rejects_local_ipv6_credentials_and_ambiguous_urls() {
+        for endpoint in [
+            "https://[fd00::1]/tts",
+            "https://[fe80::1]/tts",
+            "https://[::ffff:127.0.0.1]/tts",
+            "https://100.64.0.1/tts",
+            "https://user:password@example.com/tts",
+            "https://example.com/tts#fragment",
+            "https://example.com\\@127.0.0.1/tts",
+        ] {
+            assert!(
+                validate_remote_tts_endpoint(endpoint).is_err(),
+                "{endpoint}"
+            );
+        }
+        assert!(
+            validate_remote_tts_endpoint("https://api.elevenlabs.io/v1/text-to-speech").is_ok()
+        );
+    }
 }

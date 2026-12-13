@@ -175,6 +175,16 @@ fn redact_text(raw: &str, secrets: &[&str]) -> String {
     let mut text = raw.to_owned();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
         text = text.replace(secret, "[REDACTED]");
+        let escaped_xml = secret
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;");
+        text = text.replace(&escaped_xml, "[REDACTED]");
+        if let Ok(escaped_json) = serde_json::to_string(secret) {
+            text = text.replace(&escaped_json[1..escaped_json.len() - 1], "[REDACTED]");
+        }
     }
     text.lines()
         .map(|line| {
@@ -218,6 +228,22 @@ type LocalClassification = (
 
 fn classify_local(details: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     let text = details.to_lowercase();
+    if text.contains("falha de persistência") {
+        return (
+            "persistence_failed",
+            "Não foi possível salvar a configuração do modelo.",
+            "O banco de dados pode estar indisponível ou sem permissão de escrita.",
+            "Confira o banco de dados e tente novamente; a seleção anterior foi preservada.",
+        );
+    }
+    if text.contains("provider ocupado") {
+        return (
+            "resource_busy",
+            "O provider de voz já está processando outra solicitação.",
+            "Há outra operação em andamento neste provider.",
+            "Aguarde a operação atual e tente novamente.",
+        );
+    }
     if (text.contains("modelo") || text.contains("model"))
         && [
             "not found",

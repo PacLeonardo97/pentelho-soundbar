@@ -10,3 +10,5 @@ pub mod tls;
 pub mod video_probe;
 
 pub mod streamforge_media;
+
+pub mod voice_composition;

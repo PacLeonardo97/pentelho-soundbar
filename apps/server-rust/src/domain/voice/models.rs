@@ -10,8 +10,9 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::voice::bootstrap::{extract_zip_to_dir, is_espeak_available};
-use crate::domain::voice::whisper::{WhisperRecognizer, is_valid_ggml_file};
-use crate::infrastructure::repositories::voice_triggers::VoiceSettings;
+use crate::domain::voice::configuration::VoiceSettings;
+use crate::domain::voice::ports::WhisperRuntime;
+use crate::domain::voice::whisper::is_valid_ggml_file;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::security::assert_scoped_path;
 
@@ -76,11 +77,10 @@ pub struct VoiceModelInfo {
     pub download: Option<VoiceModelDownloadProgress>,
 }
 
-/// Maximum size for an imported KWS model file (`.rpw` / `.onnx`): 50 MiB.
-pub const MAX_KWS_MODEL_BYTES: usize = 50 * 1024 * 1024;
+/// Maximum size for a native KWS WAV template.
+pub const MAX_KWS_MODEL_BYTES: usize = 10 * 1024 * 1024;
 
-/// Validates and atomically imports a custom KWS wake-word model (`.rpw` for Rustpotter
-/// or `.onnx` for openWakeWord/sherpa-onnx) into `data/models/kws/`.
+/// Validates acoustic features before atomically importing a native KWS WAV template.
 pub fn import_kws_model_bytes(
     data_root: &Path,
     filename: &str,
@@ -105,11 +105,9 @@ pub fn import_kws_model_bytes(
         .map(str::to_ascii_lowercase);
     let provider = match ext.as_deref() {
         Some("wav") => "native_kws",
-        Some("rpw") => "rustpotter",
-        Some("onnx") => "kws_onnx",
         _ => {
             return Err(AppError::bad_request(
-                "Formato de modelo KWS não suportado (use .wav, .rpw ou .onnx)",
+                "Formato de modelo KWS não executável neste runtime (use uma amostra .wav)",
             ));
         }
     };
@@ -118,10 +116,17 @@ pub fn import_kws_model_bytes(
     }
     if bytes.len() > MAX_KWS_MODEL_BYTES {
         return Err(AppError::bad_request(
-            "Arquivo de modelo KWS excede o limite de 50 MiB",
+            "Arquivo de modelo KWS excede o limite de 10 MiB",
         ));
     }
 
+    let (pcm, _) = crate::domain::voice::engine::parse_wav_to_canonical_16k_mono(bytes)
+        .map_err(AppError::from)?;
+    if crate::domain::voice::kws_native::extract_mfcc_frames(&pcm).len() < 8 {
+        return Err(AppError::bad_request(
+            "Amostra KWS sem fala suficiente para cadastrar a palavra de ativação",
+        ));
+    }
     let kws_dir = data_root.join("models").join("kws");
     std::fs::create_dir_all(&kws_dir)?;
     let target = assert_scoped_path(&kws_dir, &kws_dir.join(trimmed))?;
@@ -575,7 +580,7 @@ pub fn derive_model_id_from_url(url: &str) -> Option<String> {
 pub fn list_voice_models_with_runtime(
     data_root: &Path,
     settings: &VoiceSettings,
-    whisper: &WhisperRecognizer,
+    whisper: &dyn WhisperRuntime,
 ) -> Vec<VoiceModelInfo> {
     let mut models = list_voice_models(data_root);
     for model in &mut models {
@@ -585,6 +590,8 @@ pub fn list_voice_models_with_runtime(
             || (model.provider == "whisper"
                 && settings.stt_provider == "whisper"
                 && model.id == settings.stt_model)
+            || (model.provider == settings.wake_word_provider
+                && model.id == settings.wake_word_model)
             || (model.provider == settings.tts_provider
                 && (model.id == settings.tts_model || model.id == settings.tts_voice));
         let is_loaded = model.provider == "whisper" && whisper.is_model_loaded(&model.id);
@@ -655,7 +662,8 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                 }
                 let looks_vosk = name.starts_with("vosk-")
                     || path.join("am").is_dir()
-                    || path.join("conf").is_dir();
+                    || path.join("conf").is_dir()
+                    || (path.join("final.mdl").is_file() && path.join("mfcc.conf").is_file());
                 looks_vosk.then_some(name)
             })
             .collect();
@@ -757,6 +765,36 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                     download: dl,
                 });
             }
+        }
+    }
+
+    // Native acoustic templates are executable models, not invisible import metadata.
+    if let Ok(entries) = std::fs::read_dir(models_root_dir(data_root).join("kws")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("wav"))
+            {
+                continue;
+            }
+            let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            models.push(VoiceModelInfo {
+                id: id.to_owned(),
+                name: format!("KWS ({id})"),
+                provider: "native_kws".to_owned(),
+                kind: "kws".to_owned(),
+                language: "pt-BR".to_owned(),
+                description: "Template acústico MFCC/DTW local".to_owned(),
+                size_label: "Local".to_owned(),
+                installed: true,
+                removable: true,
+                active: false,
+                loaded: false,
+                download: None,
+            });
         }
     }
 

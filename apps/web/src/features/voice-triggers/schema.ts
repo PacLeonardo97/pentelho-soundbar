@@ -69,7 +69,7 @@ export const voiceSettingsSchema = z.object({
   enabled: z.boolean(),
   language: z.string().trim().min(2).max(20),
   recognitionMode: z.enum(["restricted", "free"]),
-  wakeWordProvider: z.enum(["vosk"]),
+  wakeWordProvider: z.enum(["vosk", "vosk_kws", "native_kws"]),
   wakeWordModel: z.string().trim().min(1),
   wakeWord: z.string().trim().min(1, "Informe a palavra de ativação").max(100),
   wakeWordSensitivity: z.number().min(0).max(1),
