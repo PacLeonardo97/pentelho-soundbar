@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 
-import { Shell } from "./components/Shell";
+import { AppLayout } from "./components/AppLayout";
 import { api } from "./lib/api";
 import { Login } from "./pages/login";
 
@@ -19,7 +19,7 @@ export default function App() {
 
   return (
     <BrowserRouter>
-      <Shell />
+      <AppLayout />
     </BrowserRouter>
   );
 }
