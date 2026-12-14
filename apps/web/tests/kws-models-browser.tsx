@@ -226,6 +226,13 @@ async function run() {
     );
     check(uploads.join(",") === "one.wav,two.wav,two.wav", "retry duplicated a successful sample");
     check(document.body.textContent?.includes("Wake Word: pentelho"), "word model not grouped");
+
+    const summary = Array.from(document.querySelectorAll("summary")).find((element) =>
+      element.textContent?.includes("Wake Word: pentelho"),
+    );
+    check(summary, "word model accordion missing");
+    summary.click();
+    check(summary.parentElement?.hasAttribute("open"), "word model accordion did not open");
     click("Ouvir amostra");
     await until(
       () => previews === 1 && Boolean(document.querySelector('audio[src^="data:audio/wav"]')),

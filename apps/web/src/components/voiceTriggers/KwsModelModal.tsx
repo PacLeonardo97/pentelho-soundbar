@@ -75,8 +75,9 @@ export function KwsModelModal({ word = "", onClose }: { word?: string; onClose: 
           >
             <p className="text-sm text-slate-400">
               Grave a mesma palavra em cada amostra, sem música ou fala do bot. O servidor valida a
-              fala e normaliza para PCM 16 bits, mono, 16 kHz. Máximo: 10 MiB por WAV e 64 amostras
-              no total.
+              fala e normaliza para PCM 16 bits, mono, 16 kHz. Máximo: 10 MiB e 30 segundos por WAV;
+              64 amostras no total. Prefira a palavra isolada. O cadastro usa minúsculas e remove
+              acentos.
             </p>
             <form.AppField name="word">
               {(field) => (
@@ -98,11 +99,11 @@ export function KwsModelModal({ word = "", onClose }: { word?: string; onClose: 
                     label="Adicionar amostras WAV"
                     disabled={pending}
                     onFilesChange={(files) =>
-                      field.handleChange([
-                        ...field.state.value,
+                      form.setFieldValue("files", (current) => [
+                        ...current,
                         ...files.filter(
                           (file) =>
-                            !field.state.value.some(
+                            !current.some(
                               (existing) =>
                                 `${existing.name}-${existing.lastModified}-${existing.size}` ===
                                 `${file.name}-${file.lastModified}-${file.size}`,
@@ -117,7 +118,9 @@ export function KwsModelModal({ word = "", onClose }: { word?: string; onClose: 
                       file={file}
                       disabled={pending}
                       onRemove={() =>
-                        field.handleChange(field.state.value.filter((item) => item !== file))
+                        form.setFieldValue("files", (current) =>
+                          current.filter((item) => item !== file),
+                        )
                       }
                     />
                   ))}
@@ -182,7 +185,7 @@ function LocalSample({
       >
         <track kind="captions" label="Amostra da palavra de ativação" />
       </audio>
-      <Button variant="secondary" disabled={disabled} onClick={onRemove}>
+      <Button type="button" variant="secondary" disabled={disabled} onClick={onRemove}>
         Remover amostra {file.name}
       </Button>
     </div>
