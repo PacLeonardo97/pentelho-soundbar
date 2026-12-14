@@ -57,3 +57,7 @@ lcov.info
 
 /compose.deploy.yml
 .turbo
+
+# Python generated artifacts
+__pycache__/
+*.py[cod]

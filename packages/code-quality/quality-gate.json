@@ -1,0 +1,25 @@
+{
+  "name": "Pentelho Quality Gate",
+  "conditions": [
+    {
+      "metrics": ["new_violations"],
+      "operator": "GT",
+      "threshold": "0"
+    },
+    {
+      "metrics": ["new_coverage"],
+      "operator": "LT",
+      "threshold": "80"
+    },
+    {
+      "metrics": ["new_duplicated_lines_density"],
+      "operator": "GT",
+      "threshold": "3"
+    },
+    {
+      "metrics": ["new_security_hotspots_reviewed"],
+      "operator": "LT",
+      "threshold": "100"
+    }
+  ]
+}

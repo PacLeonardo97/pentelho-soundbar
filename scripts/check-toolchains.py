@@ -21,7 +21,12 @@ def check(root=ROOT):
 
     for name, entry in tools.items():
         version = entry['version'] if isinstance(entry, dict) else entry
-        expect(bool(re.fullmatch(r'\d+\.\d+\.\d+', version)), f'{name}: exact version required')
+        pattern = (
+            r'\d+\.\d+\.\d+\.\d+'
+            if name == 'sonar-scanner-cli'
+            else r'\d+\.\d+\.\d+'
+        )
+        expect(bool(re.fullmatch(pattern, version)), f'{name}: exact version required')
     package = json.loads((root / 'package.json').read_text())
     expect(package['packageManager'] == f'npm@{npm}', 'packageManager differs from Mise')
     expect(package['engines'] == {'node': node, 'npm': npm}, 'engines differ from Mise')

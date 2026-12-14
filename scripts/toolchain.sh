@@ -15,12 +15,37 @@ required() {
         rustfmt|cargo-fmt) value rustfmt_version ;;
         cargo-clippy) value clippy_version ;;
         cargo-watch) value '"cargo:cargo-watch"' ;;
+        cargo-llvm-cov) value '"cargo:cargo-llvm-cov"' ;;
+        sonar-scanner) value sonar-scanner-cli ;;
+        cppcheck) value cppcheck_version ;;
         python3) value python_min ;;
     esac
 }
 version() {
     local output
-    output=$("$1" --version 2>/dev/null) || return 1
+    case "${1##*/}" in
+        cargo-llvm-cov)
+            output=$("$1" llvm-cov --version 2>/dev/null) ||
+                output=$("$1" --version 2>/dev/null) ||
+                return 1
+            ;;
+        *)
+            output=$("$1" --version 2>/dev/null) || return 1
+            ;;
+    esac
+    if [ "${1##*/}" = "sonar-scanner" ]; then
+        local detected_version
+
+        detected_version=$(printf '%s\n' "$output" |
+            sed -nE 's/.*SonarScanner( CLI)?[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\2/p' |
+            head -1)
+
+        [ -n "$detected_version" ] || return 1
+
+        printf '%s\n' "$detected_version"
+        return 0
+    fi
+
     case "$output" in *-nightly*|*-beta*|*-alpha*|*-dev*) return 1 ;; esac
     printf '%s\n' "$output" | sed -n '1s/^[^0-9]*\([0-9][0-9.]*\).*/\1/p'
 }
@@ -62,9 +87,16 @@ resolve() {
                 node|npm) spec="node@$(value node)" ;;
                 rustc|cargo|rustfmt|cargo-fmt|cargo-clippy) spec="rust@$(value rust)" ;;
                 cargo-watch) spec="cargo:cargo-watch@$(required cargo-watch)" ;;
+                cargo-llvm-cov) spec="cargo:cargo-llvm-cov@$(required cargo-llvm-cov)" ;;
+                sonar-scanner) spec="sonar-scanner-cli@$(required sonar-scanner)" ;;
+                cppcheck) spec="" ;;
                 python3) spec="python@$(value python)" ;;
             esac
-            found=$(mise -C "$ROOT" which "$tool" --tool "$spec" 2>/dev/null || true)
+            if [ -n "$spec" ]; then
+                found=$(mise -C "$ROOT" which "$tool" --tool "$spec" 2>/dev/null || true)
+            else
+                found=""
+            fi
             if [ "$tool" = rustc ] || [ "$tool" = cargo ] || [ "$tool" = rustfmt ] || [ "$tool" = cargo-fmt ] || [ "$tool" = cargo-clippy ]; then
                 # Mise's Rust backend returns rustup proxies. Resolve the real binary.
                 rustup_bin=$(command -v rustup || true)
@@ -89,6 +121,7 @@ select_group() {
         rust) tools='rustc cargo rustfmt cargo-fmt cargo-clippy' ;;
         watch) tools='rustc cargo rustfmt cargo-fmt cargo-clippy cargo-watch' ;;
         python) tools='python3' ;;
+        quality) tools='node npm rustc cargo rustfmt cargo-fmt cargo-clippy python3 cargo-llvm-cov sonar-scanner cppcheck' ;;
         all) tools='node npm rustc cargo rustfmt cargo-fmt cargo-clippy cargo-watch python3' ;;
         *) echo "Unknown tool group: $1" >&2; return 2 ;;
     esac
