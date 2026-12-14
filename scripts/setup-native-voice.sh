@@ -65,7 +65,7 @@ for source_file in libpiper/CMakeLists.txt libpiper/src/piper.cpp libpiper/src/m
     git -C "$piper_source" show "$piper_revision:$source_file" > "$piper_source/$source_file"
 done
 patch -d "$piper_source" -p1 < "$repo_root/apps/server-rust/native/voice/piper-offline.patch"
-if [ "$native_os" = Darwin ]; then native_rpath='@loader_path/../lib'; else native_rpath='$ORIGIN/../lib'; fi
+if [ "$native_os" = Darwin ]; then native_rpath='@loader_path/../lib'; else native_rpath=\$ORIGIN/../lib; fi
 onnx_flags=()
 if [ ! -f "$native_root/piper-build/CMakeCache.txt" ]; then
     onnx_flags=(-DONNXRUNTIME_SHA256=a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db)
@@ -114,7 +114,20 @@ fi
 mkdir -p "$native_prefix/share/licenses/piper" "$native_prefix/share/licenses/json" "$native_prefix/share/licenses/vosk"
 cp "$piper_source/COPYING" "$native_prefix/share/licenses/piper/"
 curl --proto '=https' --fail --location --silent --show-error https://raw.githubusercontent.com/alphacep/vosk-api/v0.3.45/COPYING --output "$native_prefix/share/licenses/vosk/COPYING"
-printf '%s\n' 'nlohmann/json: MIT license; copyright and license notice retained in json.hpp' > "$native_prefix/share/licenses/json/NOTICE"
-cp "$native_root/downloads/json.hpp" "$native_prefix/share/licenses/json/"
+printf '%s\n' 'nlohmann/json: MIT license; copyright and license retained in LICENSE.MIT' > "$native_prefix/share/licenses/json/NOTICE"
+download https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT "$native_root/downloads/json-LICENSE.MIT" 46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603
+cp "$native_root/downloads/json-LICENSE.MIT" "$native_prefix/share/licenses/json/LICENSE.MIT"
+rm -f "$native_prefix/share/licenses/json/json.hpp"
+# Preserve bundled runtime notices, not SDK headers/source trees.
+mkdir -p "$native_prefix/share/licenses/onnxruntime" "$native_prefix/share/licenses/espeak-ng" "$native_prefix/share/licenses/open-jtalk"
+for notice in "$piper_source"/libpiper/lib/onnxruntime-*/LICENSE "$piper_source"/libpiper/lib/onnxruntime-*/ThirdPartyNotices.txt; do
+    cp "$notice" "$native_prefix/share/licenses/onnxruntime/"
+done
+cp "$native_root"/piper-build/espeak_ng/src/espeak_ng_external/COPYING* "$native_prefix/share/licenses/espeak-ng/"
+mkdir -p "$native_prefix/share/licenses/sonic"
+cp "$native_root/piper-build/espeak_ng/src/espeak_ng_external-build/_deps/sonic-git-src/LICENSE" "$native_prefix/share/licenses/sonic/"
+cp "$native_root/piper-build/open_jtalk/src/openjtalk_external/src/COPYING" "$native_prefix/share/licenses/open-jtalk/"
+cp "$native_root/piper-build/open_jtalk/src/openjtalk_external/src/mecab/COPYING" "$native_prefix/share/licenses/open-jtalk/MECAB-COPYING"
+cp "$native_root/piper-build/open_jtalk/src/openjtalk_external/src/mecab-naist-jdic/COPYING" "$native_prefix/share/licenses/open-jtalk/DICTIONARY-COPYING"
 "$native_prefix/bin/piper_exe" --version
 "$native_prefix/bin/soundbot-vosk-worker" --version

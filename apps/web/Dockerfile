@@ -24,7 +24,10 @@ COPY apps/web apps/web
 
 RUN npm run build -w @soundbot/web
 
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.30.9-alpine-slim AS runtime
+ARG BUILD_GIT_SHA=unknown
+LABEL org.opencontainers.image.source="https://github.com/PacLeonardo97/pentelho-soundbar" \
+      org.opencontainers.image.revision=${BUILD_GIT_SHA}
 
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 

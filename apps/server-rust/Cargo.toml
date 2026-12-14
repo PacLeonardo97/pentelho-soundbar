@@ -72,3 +72,10 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 struct_excessive_bools = "allow"
+
+# Preserve optimized media execution and panic unwinding/backtraces. Thin LTO
+# removes cross-crate dead code; debug-only sections are not runtime payload.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

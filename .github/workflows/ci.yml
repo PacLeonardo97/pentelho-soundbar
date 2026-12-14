@@ -177,6 +177,22 @@ jobs:
       - name: Build production application
         run: npm run build --workspace=@soundbot/web
 
+  containers:
+    name: Container policy and GHCR retention
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Test retention and image-publication safety
+        run: |
+          python3 -B -m unittest discover -s scripts/tests -p 'test_ghcr_retention.py' -v
+          python3 -B -m unittest discover -s scripts/tests -p 'test_image_*.py' -v
+          python3 -B -m unittest discover -s scripts/tests -p 'test_container_*.py' -v
+          shellcheck scripts/prepare-native-voice-runtime.sh scripts/setup-native-voice.sh
+      - name: Verify actual Docker build-context exclusions
+        run: python3 -B scripts/test-docker-contexts.py
+
   quality-gate:
     name: Quality Gate
     runs-on: ubuntu-24.04
@@ -185,6 +201,7 @@ jobs:
     needs:
       - backend
       - frontend
+      - containers
 
     if: ${{ always() }}
 
@@ -193,6 +210,7 @@ jobs:
         env:
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
+          CONTAINERS_RESULT: ${{ needs.containers.result }}
 
         run: |
           set -euo pipefail
@@ -207,6 +225,11 @@ jobs:
 
           if [[ "$FRONTEND_RESULT" != "success" ]]; then
             echo "::error::Frontend quality checks failed."
+            exit 1
+          fi
+
+          if [[ "$CONTAINERS_RESULT" != "success" ]]; then
+            echo "::error::Container policy/retention checks failed."
             exit 1
           fi
 

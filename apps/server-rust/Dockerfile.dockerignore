@@ -1,36 +1,23 @@
-# Git
-.git
-
-# Rust
-**/target
-
-# Node.js
-**/node_modules
-**/dist
-**/coverage
-
-# Runtime data
-apps/server-rust/data
-
-# Frontend
-apps/web
-
-# Environment
-**/.env
-**/.env.*
-
-# Database
-**/*.sqlite
-**/*.sqlite-wal
-**/*.sqlite-shm
-
-# Logs
+# Every directory is excluded again before selecting its build inputs.
+*
+!apps
+apps/*
+!apps/server-rust
+apps/server-rust/*
+!apps/server-rust/Cargo.toml
+!apps/server-rust/Cargo.lock
+!apps/server-rust/rust-toolchain.toml
+!apps/server-rust/src
+!apps/server-rust/migrations
+!apps/server-rust/assets
+!apps/server-rust/native
+apps/server-rust/native/*
+!apps/server-rust/native/voice
+!scripts
+scripts/*
+!scripts/setup-native-voice.sh
+!scripts/prepare-native-voice-runtime.sh
+**/.env*
+**/*.sqlite*
 **/*.log
-
-# IDE
-**/.idea
-**/.vscode
-
-# Operating system
 **/.DS_Store
-**/Thumbs.db

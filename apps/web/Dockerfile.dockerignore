@@ -1,29 +1,30 @@
-# Git
-.git
-
-# Node.js
+# Every directory is excluded again before selecting its build inputs.
+*
+!package.json
+!package-lock.json
+!mise.toml
+!scripts
+scripts/*
+!scripts/toolchain.sh
+!scripts/prepare-hooks.mjs
+!apps
+apps/*
+!apps/server-rust
+apps/server-rust/*
+!apps/server-rust/package.json
+!apps/web
+!packages
+packages/*
+!packages/shared
+!packages/code-style
 **/node_modules
+**/target
+**/.venv
 **/dist
 **/coverage
+**/.env*
 **/.npm
 **/.vite
-
-# Rust
-apps/server-rust/**
-!apps/server-rust/package.json
-**/target
-
-# Environment
-**/.env
-**/.env.*
-
-# Logs
 **/*.log
-
-# IDE
-**/.idea
-**/.vscode
-
-# Operating system
 **/.DS_Store
-**/Thumbs.db
+apps/web/tests

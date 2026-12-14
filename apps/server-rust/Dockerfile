@@ -9,11 +9,11 @@ RUN --mount=type=cache,id=voice-native-apt-cache-${TARGETARCH},target=/var/cache
     apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates clang-format cmake curl git patch unzip
 WORKDIR /build
-COPY scripts/setup-native-voice.sh scripts/setup-native-voice.sh
+COPY scripts/setup-native-voice.sh scripts/prepare-native-voice-runtime.sh scripts/
 COPY apps/server-rust/native/voice apps/server-rust/native/voice
 RUN --mount=type=cache,id=soundbot-native-voice-${TARGETARCH},target=/voice-native-cache,sharing=locked \
     bash scripts/setup-native-voice.sh /voice-native-cache \
-    && mkdir -p /out && cp -a /voice-native-cache/install /out/voice-native
+    && bash scripts/prepare-native-voice-runtime.sh /voice-native-cache/install /out/voice-native
 
 FROM debian:bookworm-slim AS voice-native-runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 libgomp1 libstdc++6 \
@@ -25,6 +25,7 @@ COPY --from=voice-native /out/voice-native /opt/voice-native
 # ============================================================
 
 FROM rust:1.100.1-slim-bookworm AS builder
+ARG CARGO_BUILD_JOBS=2
 
 ARG TARGETARCH
 
@@ -41,18 +42,17 @@ RUN --mount=type=cache,id=rust-apt-cache-${TARGETARCH},target=/var/cache/apt,sha
         cmake \
         curl \
         libclang-dev \
-        pkg-config \
-        libssl-dev
+        pkg-config
 
 WORKDIR /build/apps/server-rust
 
 # Download and cache Rust dependencies
 COPY apps/server-rust/Cargo.toml apps/server-rust/Cargo.lock ./
 
-RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
+    --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=shared \
     mkdir -p src && touch src/lib.rs \
-    && cargo fetch --locked \
+    && cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')" \
     && rm -rf src
 
 # Copy application source code, migrations and assets
@@ -63,8 +63,8 @@ COPY apps/server-rust ./
 # (e.g. GitHub ubuntu-24.04-arm Cobalt 100 / Neoverse-N2 with +i8mm/+sve/+sve2)
 # never emit illegal instructions (SIGILL) on Raspberry Pi 5 Cortex-A76 (ARMv8.2-A),
 # while preserving NEON, DotProd, and FP16 optimizations supported by Cortex-A76.
-RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
+    --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=shared \
     --mount=type=cache,id=soundbot-cargo-target-${TARGETARCH},target=/build/apps/server-rust/target,sharing=locked \
     GGML_NATIVE=OFF \
     GGML_CPU_ARM_ARCH="$(if [ "$TARGETARCH" = "arm64" ]; then echo "armv8.2-a+dotprod+fp16"; fi)" \
@@ -78,7 +78,13 @@ RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/regist
 FROM debian:bookworm-slim AS runtime
 
 ARG TARGETARCH
-ARG BUILD_GIT_SHA=unknown
+
+# Exclude manuals/locales while preserving the copyright/license files.
+# Apply before installation: removing files in later layers cannot shrink them.
+RUN printf '%s\n' 'path-exclude=/usr/share/man/*' 'path-exclude=/usr/share/locale/*' \
+    'path-exclude=/usr/share/doc/*' 'path-include=/usr/share/doc/*/copyright' \
+    'path-include=/usr/share/doc/*/LICENSE*' 'path-include=/usr/share/doc/*/COPYING*' \
+    'path-include=/usr/share/doc/*/NOTICE*' > /etc/dpkg/dpkg.cfg.d/01-runtime-docs
 
 RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=runtime-apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked \
@@ -94,11 +100,11 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
         libgomp1 \
         libstdc++6 \
         python3 \
-        unzip \
     && curl -fsSL \
         https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
         -o /usr/local/bin/yt-dlp \
-    && chmod a+rx /usr/local/bin/yt-dlp
+    && chmod a+rx /usr/local/bin/yt-dlp \
+    && rm -rf /var/log/apt/* /var/log/dpkg.log /var/cache/debconf/*
 
 
 RUN groupadd --system soundbot \
@@ -117,6 +123,10 @@ COPY --from=voice-native-runtime /opt/voice-native /opt/voice-native
 
 RUN printf '#!/bin/sh\nset -e\nDATA="${DATA_PATH:-${DATA_DIR:-/app/data}}"\nmkdir -p "$DATA/models/whisper" "$DATA/models/piper" "$DATA/models/kws"\nchown -R soundbot:soundbot "$DATA"\nexec gosu soundbot /usr/local/bin/soundbot-server "$@"\n' > /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
+
+ARG BUILD_GIT_SHA=unknown
+LABEL org.opencontainers.image.source="https://github.com/PacLeonardo97/pentelho-soundbar" \
+      org.opencontainers.image.revision=${BUILD_GIT_SHA}
 
 ENV NODE_ENV=production \
     BUILD_GIT_SHA=${BUILD_GIT_SHA} \
