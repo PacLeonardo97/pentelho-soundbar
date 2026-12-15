@@ -57,6 +57,7 @@ pub struct VoiceSession {
     pub cooldown_until: Option<Instant>,
     pub selected_stt_provider: String,
     pub executed_commands: u8,
+    pub response_emitted: bool,
     pub close_reason: Option<SessionCloseReason>,
 }
 
@@ -88,6 +89,7 @@ pub enum SessionTransitionError {
     },
     StaleAudio,
     SessionExpired,
+    SessionMismatch,
     DuplicateCommandExecution,
 }
 
@@ -129,6 +131,18 @@ impl VoiceSessionOrchestrator {
         self.max_concurrent_sessions = max.max(1);
     }
 
+    /// Returns the earliest monotonic deadline among active `ListeningCommand` sessions,
+    /// allowing any transport adapter to schedule a single non-polling wakeup without
+    /// duplicating domain timeout rules.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.sessions
+            .values()
+            .filter(|s| s.state == VoiceSessionState::ListeningCommand)
+            .filter_map(|s| s.deadline)
+            .min()
+    }
+
     /// Removes expired cooldowns and times out expired `ListeningCommand` sessions.
     pub fn sweep_expired(&mut self, now: Instant) -> Vec<VoiceSessionSnapshot> {
         let mut closed = Vec::new();
@@ -143,8 +157,12 @@ impl VoiceSessionOrchestrator {
                         if s.deadline.is_some_and(|dl| now >= dl) =>
                     {
                         s.state = VoiceSessionState::Idle;
+                        s.deadline = None;
                         s.close_reason = Some(SessionCloseReason::Timeout);
-                        closed.push(s.snapshot());
+                        if !s.response_emitted {
+                            s.response_emitted = true;
+                            closed.push(s.snapshot());
+                        }
                         true
                     }
                     _ => false,
@@ -215,6 +233,7 @@ impl VoiceSessionOrchestrator {
             cooldown_until: None,
             selected_stt_provider: stt_provider,
             executed_commands: 0,
+            response_emitted: false,
             close_reason: None,
         };
         let snap = session.snapshot();
@@ -229,11 +248,31 @@ impl VoiceSessionOrchestrator {
         source: &AudioSource,
         now: Instant,
     ) -> Result<VoiceSessionSnapshot, SessionTransitionError> {
+        let session_id = self
+            .sessions
+            .get(&source.isolation_key())
+            .ok_or(SessionTransitionError::NoActiveSession)?
+            .session_id;
+        self.on_acknowledgement_finished_for_session(source, session_id, now)
+    }
+
+    /// Transitions a specific `session_id` from `Acknowledging -> ListeningCommand` only AFTER
+    /// greeting playback completes, preventing stale playback callbacks from opening a window
+    /// for a cancelled or newer session.
+    pub fn on_acknowledgement_finished_for_session(
+        &mut self,
+        source: &AudioSource,
+        session_id: Uuid,
+        now: Instant,
+    ) -> Result<VoiceSessionSnapshot, SessionTransitionError> {
         let key = source.isolation_key();
         let session = self
             .sessions
             .get_mut(&key)
             .ok_or(SessionTransitionError::NoActiveSession)?;
+        if session.session_id != session_id {
+            return Err(SessionTransitionError::SessionMismatch);
+        }
         if session.state != VoiceSessionState::Acknowledging {
             return Err(SessionTransitionError::InvalidState {
                 expected: VoiceSessionState::Acknowledging,
@@ -246,9 +285,35 @@ impl VoiceSessionOrchestrator {
         Ok(session.snapshot())
     }
 
+    /// Cancels an `Acknowledging` session when greeting synthesis/playback fails or is cancelled,
+    /// returning immediately to `Idle` without starting any command timeout timer.
+    pub fn cancel_acknowledgement(
+        &mut self,
+        source: &AudioSource,
+        session_id: Option<Uuid>,
+        reason: SessionCloseReason,
+    ) -> Option<VoiceSessionSnapshot> {
+        let key = source.isolation_key();
+        let should_cancel = self.sessions.get(&key).is_some_and(|s| {
+            matches!(
+                s.state,
+                VoiceSessionState::Acknowledging | VoiceSessionState::WakeDetected
+            ) && session_id.is_none_or(|id| s.session_id == id)
+        });
+        if !should_cancel {
+            return None;
+        }
+        let mut session = self.sessions.remove(&key)?;
+        session.state = VoiceSessionState::Idle;
+        session.deadline = None;
+        session.close_reason = Some(reason);
+        Some(session.snapshot())
+    }
+
     /// Validates that an incoming command audio frame belongs to an active `ListeningCommand`
     /// session for the exact same user/origin, is not expired, and was NOT captured before
-    /// the listening window opened (stale audio rejection), transitioning to `Transcribing`.
+    /// the listening window opened (stale audio rejection), transitioning to `Transcribing`
+    /// and cancelling the listening timeout timer.
     pub fn begin_transcribing(
         &mut self,
         frame: &AudioFrame,
@@ -267,6 +332,8 @@ impl VoiceSessionOrchestrator {
         }
         if session.deadline.is_some_and(|dl| now >= dl) {
             session.state = VoiceSessionState::Idle;
+            session.deadline = None;
+            session.response_emitted = true;
             session.close_reason = Some(SessionCloseReason::Timeout);
             self.sessions.remove(&key);
             return Err(SessionTransitionError::SessionExpired);
@@ -277,6 +344,7 @@ impl VoiceSessionOrchestrator {
             return Err(SessionTransitionError::StaleAudio);
         }
         session.state = VoiceSessionState::Transcribing;
+        session.deadline = None;
         Ok(session.snapshot())
     }
 
@@ -285,12 +353,30 @@ impl VoiceSessionOrchestrator {
         &mut self,
         source: &AudioSource,
     ) -> Result<VoiceSessionSnapshot, SessionTransitionError> {
+        let session_id = self
+            .sessions
+            .get(&source.isolation_key())
+            .ok_or(SessionTransitionError::NoActiveSession)?
+            .session_id;
+        self.begin_executing_for_session(source, session_id)
+    }
+
+    /// Transitions a specific `session_id` from `Transcribing -> Executing`, rejecting stale
+    /// STT results from closed/expired/replaced sessions and guaranteeing at most 1 response.
+    pub fn begin_executing_for_session(
+        &mut self,
+        source: &AudioSource,
+        session_id: Uuid,
+    ) -> Result<VoiceSessionSnapshot, SessionTransitionError> {
         let key = source.isolation_key();
         let session = self
             .sessions
             .get_mut(&key)
             .ok_or(SessionTransitionError::NoActiveSession)?;
-        if session.executed_commands >= 1 {
+        if session.session_id != session_id {
+            return Err(SessionTransitionError::SessionMismatch);
+        }
+        if session.executed_commands >= 1 || session.response_emitted {
             return Err(SessionTransitionError::DuplicateCommandExecution);
         }
         if session.state != VoiceSessionState::Transcribing {
@@ -300,6 +386,8 @@ impl VoiceSessionOrchestrator {
             });
         }
         session.executed_commands = 1;
+        session.response_emitted = true;
+        session.deadline = None;
         session.state = VoiceSessionState::Executing;
         Ok(session.snapshot())
     }
@@ -312,21 +400,64 @@ impl VoiceSessionOrchestrator {
         reason: SessionCloseReason,
         now: Instant,
     ) -> Option<VoiceSessionSnapshot> {
+        let session_id = self.sessions.get(&source.isolation_key())?.session_id;
+        self.finish_session_for_id(source, session_id, reason, now)
+            .ok()
+    }
+
+    /// Closes a specific `session_id`, rejecting late completions from already-closed or replaced
+    /// sessions and guaranteeing that fallback responses cannot be emitted more than once.
+    pub fn finish_session_for_id(
+        &mut self,
+        source: &AudioSource,
+        session_id: Uuid,
+        reason: SessionCloseReason,
+        now: Instant,
+    ) -> Result<VoiceSessionSnapshot, SessionTransitionError> {
         let key = source.isolation_key();
-        let session = self.sessions.get_mut(&key)?;
+        let session = self
+            .sessions
+            .get_mut(&key)
+            .ok_or(SessionTransitionError::NoActiveSession)?;
+        if session.session_id != session_id {
+            return Err(SessionTransitionError::SessionMismatch);
+        }
         let enter_cooldown =
             matches!(reason, SessionCloseReason::Completed) && !self.cooldown_duration.is_zero();
+        if matches!(
+            reason,
+            SessionCloseReason::Completed
+                | SessionCloseReason::NoCommandMatched
+                | SessionCloseReason::Timeout
+        ) {
+            session.response_emitted = true;
+        }
+        session.deadline = None;
         session.close_reason = Some(reason);
         if enter_cooldown {
             session.state = VoiceSessionState::Cooldown;
             session.cooldown_until = Some(now + self.cooldown_duration);
-            Some(session.snapshot())
+            Ok(session.snapshot())
         } else {
             session.state = VoiceSessionState::Idle;
             let snap = session.snapshot();
             self.sessions.remove(&key);
-            Some(snap)
+            Ok(snap)
         }
+    }
+
+    /// Immediately cancels and removes any active session for `source` without entering cooldown.
+    pub fn cancel_session(
+        &mut self,
+        source: &AudioSource,
+        reason: SessionCloseReason,
+    ) -> Option<VoiceSessionSnapshot> {
+        let key = source.isolation_key();
+        let mut session = self.sessions.remove(&key)?;
+        session.state = VoiceSessionState::Idle;
+        session.deadline = None;
+        session.close_reason = Some(reason);
+        Some(session.snapshot())
     }
 
     /// Clears all `TeamSpeak` sessions on disconnect/reconnect while preserving browser/API sessions.

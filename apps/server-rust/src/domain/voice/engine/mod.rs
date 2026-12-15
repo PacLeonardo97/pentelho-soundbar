@@ -22,8 +22,9 @@ pub use cache::{BoundedTtsCache, CachedTtsEntry, TtsCacheKey};
 pub use contracts::{
     ActivationPolicy, AudioFormat, AudioFrame, AudioInputPort, AudioOutputPort, AudioSource,
     KwsDetection, ModelManifest, ProviderCapabilities, ProviderCategory, ProviderHealth,
-    ProviderLifecycleState, SttProvider, SynthesisRequest, SynthesisResult, TranscriptionRequest,
-    TranscriptionResult, TtsProvider, VadProvider, VoiceError, VoiceErrorKind, WakeWordDetector,
+    ProviderLifecycleState, SttProvider, SynthesisRequest, SynthesisResult, SystemVoiceClock,
+    TranscriptionRequest, TranscriptionResult, TtsProvider, VadProvider, VoiceClock, VoiceError,
+    VoiceErrorKind, WakeWordDetector,
 };
 pub use model_manager::{
     ManagedModelRecord, ModelLifecycleStatus, ModelManager, ModelStorageSummary,

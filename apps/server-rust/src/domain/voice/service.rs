@@ -11,13 +11,14 @@ use crate::app::AppState;
 use crate::domain::voice::actions::{ActionDispatcher, spoken_error_for_action};
 use crate::domain::voice::configuration::{
     NewVoiceHistoryEntry, VoiceActionParameters, VoiceHistoryStatus, VoiceMatchType,
-    VoiceRecognitionMode, VoiceRepository, VoiceSettings,
+    VoiceRecognitionMode, VoiceRepository, VoiceSettings, clamp_wake_word_timeout,
 };
 use crate::domain::voice::engine::{
     ActivationPolicy, AudioFrame, AudioSource, ManagedModelRecord, ModelManager,
     ModelStorageSummary, ProviderCategory, ProviderHealth, ProviderLifecycleState,
-    SessionCloseReason, SessionTransitionError, SynthesisRequest, TranscriptionRequest, VoiceError,
-    VoiceProviderRegistry, VoiceSessionOrchestrator, VoiceSessionSnapshot, VoiceSessionState,
+    SessionCloseReason, SessionTransitionError, SynthesisRequest, SystemVoiceClock,
+    TranscriptionRequest, VoiceClock, VoiceError, VoiceProviderRegistry, VoiceSessionOrchestrator,
+    VoiceSessionSnapshot, VoiceSessionState,
 };
 use crate::domain::voice::ports::{
     DEFAULT_WHISPER_TIMEOUT_MS, ProviderConfigurator, VoiceModelCatalog, WhisperRuntime,
@@ -69,10 +70,22 @@ pub struct VoiceSimulationResult {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveVoiceOutcome {
     Buffering,
-    WakeWordDetected { confidence: f64 },
+    WakeWordDetected {
+        confidence: f64,
+        session_id: uuid::Uuid,
+    },
     Matched(Box<TriggerMatch>),
-    SpeakFallback { text: String },
+    SpeakFallback {
+        text: String,
+    },
     Rejected(TriggerRejection),
+}
+
+/// Transport-agnostic notification emitted when a `ListeningCommand` session expires on timeout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredVoiceSession {
+    pub session: VoiceSessionSnapshot,
+    pub fallback_text: Option<String>,
 }
 
 struct VoiceVadSlot {
@@ -105,6 +118,7 @@ pub struct VoiceTriggerService {
     configurator: Arc<dyn ProviderConfigurator>,
     catalog: Arc<dyn VoiceModelCatalog>,
     model_switch: Arc<Mutex<()>>,
+    clock: Arc<dyn VoiceClock>,
 }
 
 pub(crate) struct VoiceServiceDependencies {
@@ -121,6 +135,19 @@ impl VoiceTriggerService {
     pub(crate) fn set_tts_output_dir(&mut self, path: PathBuf) {
         self.tts_output_dir = path;
     }
+
+    /// Injects a custom monotonic [`VoiceClock`] (e.g. deterministic controlled clock in tests).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn VoiceClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    #[must_use]
+    pub fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
     pub(crate) fn from_dependencies(deps: VoiceServiceDependencies) -> Self {
         Self {
             repo: deps.repo,
@@ -131,6 +158,7 @@ impl VoiceTriggerService {
             configurator: deps.configurator,
             catalog: deps.catalog,
             model_switch: Arc::default(),
+            clock: Arc::new(SystemVoiceClock),
             tts_output_dir: deps.output_dir,
             model_manager: Arc::new(Mutex::new(ModelManager::new())),
             runtime: Arc::new(Mutex::new(VoiceRuntime {
@@ -161,9 +189,7 @@ impl VoiceTriggerService {
         rt.orchestrator
             .set_max_concurrent_sessions(usize::from(settings.max_concurrent_sessions));
         rt.orchestrator
-            .set_command_window(Duration::from_secs(u64::from(
-                settings.wake_word_timeout_seconds.max(1),
-            )));
+            .set_command_window(clamp_wake_word_timeout(settings.wake_word_timeout_seconds));
     }
 
     /// Synchronizes the pure-domain `ModelManager` with live disk models and active SQLite settings.
@@ -610,48 +636,199 @@ impl VoiceTriggerService {
 
     /// Transitions the speaker's `VoiceSessionOrchestrator` session from `Acknowledging`
     /// into `ListeningCommand` right after `"Como posso ajudar?"` finishes playing, opening
-    /// the command capture window at `Instant::now()` so older buffered audio is rejected as stale.
+    /// the command capture window at `self.clock.now()` so older buffered audio is rejected as stale.
     pub fn on_acknowledgement_finished(
         &self,
         client_id: u16,
         speaker_uid: Option<&str>,
         timeout_seconds: u32,
     ) {
-        let selected_stt = self
-            .repo
-            .get_settings()
-            .map_or_default(|settings| settings.stt_provider);
-        let now = std::time::Instant::now();
         let source = AudioSource::TeamSpeak {
             client_id,
             user_uid: speaker_uid.map(str::to_owned),
             channel_id: None,
         };
+        let _ = self.on_acknowledgement_finished_for_source(&source, None, timeout_seconds);
+    }
+
+    /// Transport-agnostic playback completion hook that opens the monotonic command listening
+    /// window strictly AFTER greeting playback finishes for `source` (and optional `session_id`).
+    ///
+    /// Returns `true` if a `ListeningCommand` window was opened, or `false` if the session was
+    /// already cancelled, disconnected, or replaced.
+    pub fn on_acknowledgement_finished_for_source(
+        &self,
+        source: &AudioSource,
+        session_id: Option<uuid::Uuid>,
+        timeout_seconds: u32,
+    ) -> bool {
+        let selected_stt = self
+            .repo
+            .get_settings()
+            .map_or_default(|settings| settings.stt_provider);
+        let now = self.clock.now();
+        let window = clamp_wake_word_timeout(timeout_seconds);
         let mut rt = self
             .runtime
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        rt.orchestrator
-            .set_command_window(Duration::from_secs(u64::from(timeout_seconds.max(1))));
-        if rt
-            .orchestrator
-            .on_acknowledgement_finished(&source, now)
-            .is_err()
-        {
-            // Legacy fallback if called without an Acknowledging session.
-            let _ = rt.orchestrator.on_wake_detected(
-                source,
-                uuid::Uuid::new_v4(),
-                selected_stt,
-                ActivationPolicy::SinglePhrase,
-                false,
-                now,
-            );
+        rt.orchestrator.set_command_window(window);
+        let transition = if let Some(id) = session_id {
+            rt.orchestrator
+                .on_acknowledgement_finished_for_session(source, id, now)
+        } else {
+            rt.orchestrator.on_acknowledgement_finished(source, now)
+        };
+        match transition {
+            Ok(_) => {
+                if let AudioSource::TeamSpeak { client_id, .. } = source {
+                    rt.wake_word.activate(*client_id, window);
+                }
+                true
+            }
+            Err(SessionTransitionError::NoActiveSession) if session_id.is_none() => {
+                // Legacy fallback only when called without an explicit session_id.
+                let opened = rt
+                    .orchestrator
+                    .on_wake_detected(
+                        source.clone(),
+                        uuid::Uuid::new_v4(),
+                        selected_stt,
+                        ActivationPolicy::SinglePhrase,
+                        false,
+                        now,
+                    )
+                    .is_ok();
+                if opened && let AudioSource::TeamSpeak { client_id, .. } = source {
+                    rt.wake_word.activate(*client_id, window);
+                }
+                opened
+            }
+            Err(_) => false,
         }
-        rt.wake_word.activate(
-            client_id,
-            Duration::from_secs(u64::from(timeout_seconds.max(1))),
-        );
+    }
+
+    /// Cancels an `Acknowledging` session when greeting TTS synthesis or playback fails or is
+    /// cancelled, returning the session to `Idle` without leaving any orphan timeout timer.
+    pub fn cancel_acknowledgement(
+        &self,
+        source: &AudioSource,
+        session_id: Option<uuid::Uuid>,
+        reason: SessionCloseReason,
+    ) -> Option<VoiceSessionSnapshot> {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let closed = rt
+            .orchestrator
+            .cancel_acknowledgement(source, session_id, reason);
+        if closed.is_some()
+            && let AudioSource::TeamSpeak { client_id, .. } = source
+        {
+            rt.wake_word.consume(*client_id);
+        }
+        closed
+    }
+
+    /// Cancels any active session for `source` (e.g. user disconnect or explicit cancellation).
+    pub fn cancel_session(
+        &self,
+        source: &AudioSource,
+        reason: SessionCloseReason,
+    ) -> Option<VoiceSessionSnapshot> {
+        let mut rt = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let closed = rt.orchestrator.cancel_session(source, reason);
+        if let AudioSource::TeamSpeak { client_id, .. } = source {
+            rt.wake_word.consume(*client_id);
+        }
+        closed
+    }
+
+    /// Clears all `TeamSpeak` sessions and VAD buffers when the `TeamSpeak` transport disconnects,
+    /// ensuring zero orphan timers or stuck sessions while preserving non-`TeamSpeak` sessions.
+    pub fn on_teamspeak_disconnected(&self) -> Vec<VoiceSessionSnapshot> {
+        let closed = {
+            let mut rt = self
+                .runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let closed = rt.orchestrator.clear_teamspeak_sessions();
+            rt.wake_word.clear();
+            for vad in rt.vad_by_speaker.values_mut() {
+                vad.provider.reset();
+            }
+            closed
+        };
+        self.decoder.reset();
+        closed
+    }
+
+    /// Returns the earliest monotonic deadline among active `ListeningCommand` sessions.
+    #[must_use]
+    pub fn next_session_deadline(&self) -> Option<Instant> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .orchestrator
+            .next_deadline()
+    }
+
+    /// Expires all `ListeningCommand` sessions whose monotonic deadline has elapsed at
+    /// `self.clock.now()`, returning each expired session together with its configured fallback
+    /// TTS text (emitted exactly once per expired session).
+    pub fn expire_due_sessions(&self) -> AppResult<Vec<ExpiredVoiceSession>> {
+        let now = self.clock.now();
+        let expired = {
+            let mut rt = self
+                .runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let list = rt.orchestrator.sweep_expired(now);
+            for snap in &list {
+                if let AudioSource::TeamSpeak { client_id, .. } = snap.source {
+                    rt.wake_word.consume(client_id);
+                }
+            }
+            list
+        };
+        if expired.is_empty() {
+            return Ok(Vec::new());
+        }
+        let settings = self.repo.get_settings()?;
+        let fallback_text = {
+            let trimmed = settings.unrecognized_response_tts.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        let mut results = Vec::with_capacity(expired.len());
+        for session in expired {
+            if let Err(err) = self.repo.record_history(&NewVoiceHistoryEntry {
+                trigger_id: None,
+                trigger_name: "Ignorado".to_owned(),
+                phrase_matched: "timeout_comando".to_owned(),
+                spoken_text: None,
+                action: None,
+                status: VoiceHistoryStatus::Ignored,
+                confidence: 0.0,
+                latency_ms: 0,
+                error: None,
+            }) {
+                tracing::warn!(
+                    target: "soundbot::voice::session",
+                    session_id = %session.session_id,
+                    error = %err,
+                    "failed to record command timeout history"
+                );
+            }
+            results.push(ExpiredVoiceSession {
+                session,
+                fallback_text: fallback_text.clone(),
+            });
+        }
+        Ok(results)
     }
 
     /// Extends the active wake-word command window for `client_id` (e.g., right after
@@ -907,7 +1084,7 @@ impl VoiceTriggerService {
 
         self.apply_settings_live(&settings);
         let utterances =
-            self.segment_pcm_frames_at(frame.speaker_id, &frame.samples, Instant::now());
+            self.segment_pcm_frames_at(frame.speaker_id, &frame.samples, self.clock.now());
 
         if utterances.is_empty() {
             return Ok(vec![LiveVoiceOutcome::Buffering]);
@@ -931,7 +1108,7 @@ impl VoiceTriggerService {
     /// Segments incoming 16 kHz mono PCM samples for `speaker_id` using Earshot 2.x neural VAD
     /// without touching SQLite or running STT. Safe to invoke on the fast audio ingress loop.
     pub fn segment_pcm_samples(&self, speaker_id: u16, samples: &[i16]) -> Vec<Vec<i16>> {
-        self.segment_pcm_frames_at(speaker_id, samples, Instant::now())
+        self.segment_pcm_frames_at(speaker_id, samples, self.clock.now())
             .into_iter()
             .map(|frame| frame.samples_i16)
             .collect()
@@ -947,7 +1124,7 @@ impl VoiceTriggerService {
             .runtime
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = Instant::now();
+        let now = self.clock.now();
         if !runtime.vad_by_speaker.contains_key(&speaker_id) {
             if runtime.vad_by_speaker.len() >= 32 {
                 runtime.vad_by_speaker.retain(|_, slot| {
@@ -1013,7 +1190,7 @@ impl VoiceTriggerService {
             speaker_name,
             speaker_roles,
             pcm,
-            std::time::Instant::now(),
+            self.clock.now(),
         )
     }
 
@@ -1089,7 +1266,7 @@ impl VoiceTriggerService {
         pcm: &[i16],
         captured_at: std::time::Instant,
     ) -> AppResult<Vec<LiveVoiceOutcome>> {
-        let now = std::time::Instant::now();
+        let now = self.clock.now();
         let dev_log = is_dev_voice_logging();
         let utterance_ms =
             (pcm.len() * 1000) / usize::try_from(VOICE_SAMPLE_RATE_HZ).unwrap_or(16_000);
@@ -1100,19 +1277,51 @@ impl VoiceTriggerService {
         };
         let audio_frame = AudioFrame::canonical_16k(source.clone(), captured_at, pcm.to_vec());
 
-        // Sync orchestrator command window and check session state for this speaker/origin.
-        let session_state = {
+        // Sync orchestrator command window, expire any due sessions deterministically,
+        // and check session state for this speaker/origin.
+        let (session_state, self_expired) = {
             let mut rt = self
                 .runtime
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             rt.orchestrator
-                .set_command_window(Duration::from_secs(u64::from(
-                    settings.wake_word_timeout_seconds.max(1),
-                )));
-            rt.orchestrator.sweep_expired(now);
-            rt.orchestrator.state_for(&source)
+                .set_command_window(clamp_wake_word_timeout(settings.wake_word_timeout_seconds));
+            let expired = rt.orchestrator.sweep_expired(now);
+            let mut self_expired = false;
+            for snap in &expired {
+                if let AudioSource::TeamSpeak { client_id, .. } = snap.source {
+                    rt.wake_word.consume(client_id);
+                }
+                if snap.source.isolation_key() == source.isolation_key() {
+                    self_expired = true;
+                }
+            }
+            (rt.orchestrator.state_for(&source), self_expired)
         };
+
+        if self_expired {
+            let _ = self.repo.record_history(&NewVoiceHistoryEntry {
+                trigger_id: None,
+                trigger_name: "Ignorado".to_owned(),
+                phrase_matched: "timeout_comando".to_owned(),
+                spoken_text: None,
+                action: None,
+                status: VoiceHistoryStatus::Ignored,
+                confidence: 0.0,
+                latency_ms: 0,
+                error: None,
+            });
+            let mut outcomes = vec![LiveVoiceOutcome::Rejected(
+                TriggerRejection::WakeWordMissing,
+            )];
+            let fallback = settings.unrecognized_response_tts.trim();
+            if !fallback.is_empty() {
+                outcomes.push(LiveVoiceOutcome::SpeakFallback {
+                    text: fallback.to_owned(),
+                });
+            }
+            return Ok(outcomes);
+        }
 
         if session_state == VoiceSessionState::Acknowledging {
             // Bot is currently speaking "Como posso ajudar?" — ignore audio until ack completes.
@@ -1139,6 +1348,7 @@ impl VoiceTriggerService {
             ActivationPolicy::Isolated
         };
         let mut wake_confidence: Option<f64> = None;
+        let active_session_id: uuid::Uuid;
 
         if wake_already_active {
             // Active ListeningCommand session: validate freshness (reject stale audio captured
@@ -1148,7 +1358,9 @@ impl VoiceTriggerService {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match rt.orchestrator.begin_transcribing(&audio_frame, now) {
-                Ok(_) => {}
+                Ok(snap) => {
+                    active_session_id = snap.session_id;
+                }
                 Err(SessionTransitionError::StaleAudio) => {
                     tracing::debug!(
                         target: "soundbot::voice::session",
@@ -1158,9 +1370,18 @@ impl VoiceTriggerService {
                     return Ok(Vec::new());
                 }
                 Err(SessionTransitionError::SessionExpired) => {
-                    return Ok(vec![LiveVoiceOutcome::Rejected(
+                    rt.wake_word.consume(frame.speaker_id);
+                    drop(rt);
+                    let mut outcomes = vec![LiveVoiceOutcome::Rejected(
                         TriggerRejection::WakeWordMissing,
-                    )]);
+                    )];
+                    let fallback = settings.unrecognized_response_tts.trim();
+                    if !fallback.is_empty() {
+                        outcomes.push(LiveVoiceOutcome::SpeakFallback {
+                            text: fallback.to_owned(),
+                        });
+                    }
+                    return Ok(outcomes);
                 }
                 Err(_) => return Ok(Vec::new()),
             }
@@ -1222,7 +1443,7 @@ impl VoiceTriggerService {
                 .runtime
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let wake_transition = rt.orchestrator.on_wake_detected(
+            let wake_snap = match rt.orchestrator.on_wake_detected(
                 source.clone(),
                 uuid::Uuid::new_v4(),
                 settings.stt_provider.clone(),
@@ -1233,37 +1454,45 @@ impl VoiceTriggerService {
                 },
                 isolated_only,
                 wake_at,
-            );
-            if let Err(err) = wake_transition {
-                tracing::debug!(
-                    target: "soundbot::voice::session",
-                    speaker_id = frame.speaker_id,
-                    ?err,
-                    "wake word activation rejected by session orchestrator"
-                );
-                let rejection = match err {
-                    SessionTransitionError::InCooldown => TriggerRejection::CooldownActive {
-                        trigger_name: "voice_session".to_owned(),
-                    },
-                    _ => TriggerRejection::WakeWordMissing,
-                };
-                return Ok(vec![LiveVoiceOutcome::Rejected(rejection)]);
-            }
+            ) {
+                Ok(snap) => snap,
+                Err(err) => {
+                    tracing::debug!(
+                        target: "soundbot::voice::session",
+                        speaker_id = frame.speaker_id,
+                        ?err,
+                        "wake word activation rejected by session orchestrator"
+                    );
+                    let rejection = match err {
+                        SessionTransitionError::InCooldown => TriggerRejection::CooldownActive {
+                            trigger_name: "voice_session".to_owned(),
+                        },
+                        _ => TriggerRejection::WakeWordMissing,
+                    };
+                    return Ok(vec![LiveVoiceOutcome::Rejected(rejection)]);
+                }
+            };
             if isolated_only {
                 // Isolated wake word: enter Acknowledging, speak "Como posso ajudar?", do NOT run STT yet.
                 return Ok(vec![LiveVoiceOutcome::WakeWordDetected {
                     confidence: conf,
+                    session_id: wake_snap.session_id,
                 }]);
             }
             // Single-phrase with command text: immediately transition ListeningCommand -> Transcribing.
-            if let Err(err) = rt.orchestrator.begin_transcribing(&audio_frame, now) {
-                tracing::debug!(
-                    target: "soundbot::voice::session",
-                    speaker_id = frame.speaker_id,
-                    ?err,
-                    "single-phrase transition to Transcribing rejected"
-                );
-                return Ok(Vec::new());
+            match rt.orchestrator.begin_transcribing(&audio_frame, now) {
+                Ok(snap) => {
+                    active_session_id = snap.session_id;
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        target: "soundbot::voice::session",
+                        speaker_id = frame.speaker_id,
+                        ?err,
+                        "single-phrase transition to Transcribing rejected"
+                    );
+                    return Ok(Vec::new());
+                }
             }
         }
 
@@ -1305,6 +1534,17 @@ impl VoiceTriggerService {
                 .map_err(|error| {
                     let error = error.context("stt", Some(&settings.stt_model), None);
                     self.report_voice_error(&error, None);
+                    let mut rt = self
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _ = rt.orchestrator.finish_session_for_id(
+                        &source,
+                        active_session_id,
+                        SessionCloseReason::Error(error.message.clone()),
+                        self.clock.now(),
+                    );
+                    rt.wake_word.consume(frame.speaker_id);
                     AppError::from(error)
                 })?;
             if has_enabled_pattern_trigger
@@ -1323,6 +1563,17 @@ impl VoiceTriggerService {
             let tr = stt.transcribe(&stt_req).map_err(|error| {
                 let error = error.context("stt", Some(&settings.stt_model), None);
                 self.report_voice_error(&error, None);
+                let mut rt = self
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = rt.orchestrator.finish_session_for_id(
+                    &source,
+                    active_session_id,
+                    SessionCloseReason::Error(error.message.clone()),
+                    self.clock.now(),
+                );
+                rt.wake_word.consume(frame.speaker_id);
                 AppError::from(error)
             })?;
             crate::domain::voice::ports::RecognitionHypothesis {
@@ -1357,13 +1608,19 @@ impl VoiceTriggerService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let res = rt.engine.evaluate(settings, triggers, &ctx);
             if res.is_ok() {
-                if rt.orchestrator.begin_executing(&source).is_err() {
+                if rt
+                    .orchestrator
+                    .begin_executing_for_session(&source, active_session_id)
+                    .is_err()
+                {
+                    // Late STT result from a cancelled, expired, or replaced session: discard safely.
                     return Ok(Vec::new());
                 }
-                rt.orchestrator.finish_session(
+                let _ = rt.orchestrator.finish_session_for_id(
                     &source,
+                    active_session_id,
                     SessionCloseReason::Completed,
-                    std::time::Instant::now(),
+                    self.clock.now(),
                 );
                 rt.wake_word.consume(frame.speaker_id);
             }
@@ -1374,24 +1631,46 @@ impl VoiceTriggerService {
             Ok(matched) => {
                 let mut outcomes = Vec::with_capacity(2);
                 if let Some(conf) = wake_confidence {
-                    outcomes.push(LiveVoiceOutcome::WakeWordDetected { confidence: conf });
+                    outcomes.push(LiveVoiceOutcome::WakeWordDetected {
+                        confidence: conf,
+                        session_id: active_session_id,
+                    });
                 }
                 outcomes.push(LiveVoiceOutcome::Matched(Box::new(matched)));
                 Ok(outcomes)
             }
             Err(TriggerRejection::EmptyUtterance) => {
-                let mut rt = self
-                    .runtime
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                rt.orchestrator.finish_session(
-                    &source,
-                    SessionCloseReason::NoCommandMatched,
-                    std::time::Instant::now(),
-                );
-                Ok(vec![LiveVoiceOutcome::Rejected(
-                    TriggerRejection::EmptyUtterance,
-                )])
+                let closed = {
+                    let mut rt = self
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let closed = rt.orchestrator.finish_session_for_id(
+                        &source,
+                        active_session_id,
+                        SessionCloseReason::NoCommandMatched,
+                        self.clock.now(),
+                    );
+                    if closed.is_ok() {
+                        rt.wake_word.consume(frame.speaker_id);
+                    }
+                    closed.is_ok()
+                };
+                if !closed {
+                    // Late empty STT result for an already-closed session: discard safely.
+                    return Ok(Vec::new());
+                }
+                let mut outcomes =
+                    vec![LiveVoiceOutcome::Rejected(TriggerRejection::EmptyUtterance)];
+                if wake_already_active {
+                    let fallback = settings.unrecognized_response_tts.trim();
+                    if !fallback.is_empty() {
+                        outcomes.push(LiveVoiceOutcome::SpeakFallback {
+                            text: fallback.to_owned(),
+                        });
+                    }
+                }
+                Ok(outcomes)
             }
             Err(rejection) => {
                 let fallback_text = match &rejection {
@@ -1406,19 +1685,25 @@ impl VoiceTriggerService {
                     _ => None,
                 };
 
-                {
+                let closed = {
                     let mut rt = self
                         .runtime
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    rt.orchestrator.finish_session(
+                    let closed = rt.orchestrator.finish_session_for_id(
                         &source,
+                        active_session_id,
                         SessionCloseReason::NoCommandMatched,
-                        std::time::Instant::now(),
+                        self.clock.now(),
                     );
-                    if fallback_text.is_some() {
+                    if closed.is_ok() {
                         rt.wake_word.consume(frame.speaker_id);
                     }
+                    closed.is_ok()
+                };
+                if !closed {
+                    // Late unmatched STT result for an already-closed session: discard safely.
+                    return Ok(Vec::new());
                 }
 
                 let intercepted = hyp.text.trim();

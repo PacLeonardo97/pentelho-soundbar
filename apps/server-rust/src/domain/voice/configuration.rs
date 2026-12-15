@@ -1,7 +1,24 @@
+use std::time::Duration;
+
 use crate::shared::error::AppResult;
 use crate::shared::pagination::{PaginatedResponse, Pagination};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+/// Minimum configurable command listening window after wake-word acknowledgement (seconds).
+pub const MIN_WAKE_WORD_TIMEOUT_SECONDS: u32 = 1;
+/// Maximum configurable command listening window after wake-word acknowledgement (seconds).
+pub const MAX_WAKE_WORD_TIMEOUT_SECONDS: u32 = 60;
+/// Default command listening window after wake-word acknowledgement (seconds).
+pub const DEFAULT_WAKE_WORD_TIMEOUT_SECONDS: u32 = 6;
+
+/// Clamps `wake_word_timeout_seconds` to the supported domain bounds (`1..=60` seconds).
+#[must_use]
+pub fn clamp_wake_word_timeout(seconds: u32) -> Duration {
+    Duration::from_secs(u64::from(
+        seconds.clamp(MIN_WAKE_WORD_TIMEOUT_SECONDS, MAX_WAKE_WORD_TIMEOUT_SECONDS),
+    ))
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceRecognitionMode {
@@ -147,7 +164,7 @@ impl Default for VoiceSettings {
             wake_word_model: default_wake_word_model(),
             wake_word: "Pentelho".to_owned(),
             wake_word_sensitivity: 0.70,
-            wake_word_timeout_seconds: 6,
+            wake_word_timeout_seconds: DEFAULT_WAKE_WORD_TIMEOUT_SECONDS,
             stt_provider: "vosk".to_owned(),
             stt_model: "vosk-model-small-pt-0.3".to_owned(),
             whisper_threads: default_whisper_threads(),
