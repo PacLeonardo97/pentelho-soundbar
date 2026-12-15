@@ -210,7 +210,7 @@ class ResolverTests(unittest.TestCase):
         spec.loader.exec_module(module)
         module.check()
         fixture = self.root / 'repo'
-        for name in ['mise.toml', 'package.json', 'package-lock.json', 'apps/server-rust/Cargo.toml', 'apps/server-rust/rust-toolchain.toml', '.github/workflows/ci.yml', 'apps/web/Dockerfile', 'apps/server-rust/Dockerfile', 'turbo.json']:
+        for name in ['mise.toml', 'package.json', 'package-lock.json', 'apps/server-rust/Cargo.toml', 'apps/server-rust/rust-toolchain.toml', '.github/workflows/ci.yml', '.github/actions/setup-rust/action.yml', '.github/actions/setup-node/action.yml', 'apps/web/Dockerfile', 'apps/server-rust/Dockerfile', 'turbo.json']:
             target = fixture / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, target)

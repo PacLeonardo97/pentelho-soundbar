@@ -34,9 +34,23 @@ def check(root=ROOT):
     toolchain = tomllib.loads((root / 'apps/server-rust/rust-toolchain.toml').read_text())['toolchain']
     expect(toolchain['channel'] == rust, 'rust-toolchain differs from Mise')
     expect(set(toolchain['components']) == set(tools['rust']['components'].split(',')), 'Rust components differ')
-    ci = (root / '.github/workflows/ci.yml').read_text()
-    for text in [f'toolchain: "{rust}"', f'node-version: "{node}"', f'test "$(npm --version)" = "{npm}"']:
-        expect(text in ci, f'CI missing {text}')
+    rust_action = (root / '.github/actions/setup-rust/action.yml').read_text()
+    node_action = (root / '.github/actions/setup-node/action.yml').read_text()
+
+    expect(
+        f'toolchain: {rust}' in rust_action or
+        f'toolchain: "{rust}"' in rust_action,
+        'CI Rust toolchain differs from Mise',
+    )
+    expect(
+        f'node-version: {node}' in node_action or
+        f'node-version: "{node}"' in node_action,
+        'CI Node version differs from Mise',
+    )
+    expect(
+        f'test "$(npm --version)" = "{npm}"' in node_action,
+        'CI npm version differs from Mise',
+    )
     for path, image in [('apps/web/Dockerfile', f'node:{node}-bookworm-slim'), ('apps/server-rust/Dockerfile', f'rust:{rust}-slim-bookworm')]:
         expect(f'FROM {image} AS builder' in (root / path).read_text() or f'FROM {image} AS build' in (root / path).read_text(), f'{path}: image differs')
     expect(f'test "$(npm --version)" = "{npm}"' in (root / 'apps/web/Dockerfile').read_text(), 'Docker npm differs')
