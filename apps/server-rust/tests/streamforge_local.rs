@@ -331,12 +331,7 @@ async fn request(url: &str, method: &str, range: Option<&str>) -> (u16, Vec<u8>)
     (status, bytes[split + 4..].to_vec())
 }
 
-// TODO(P0 - Antigravity): Fix StreamForge TCP shutdown lifecycle.
-// CI run 49445694682: TCP connection succeeds after bridge.shutdown().
-// Investigate listener ownership, task termination and race conditions.
-// Restore this test after fixing the root cause.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "Temporary SonarQube integration validation"]
 async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let dir = tempfile::tempdir().unwrap();

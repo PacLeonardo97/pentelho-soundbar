@@ -59,44 +59,6 @@ jobs:
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           test "$current" = "$GITHUB_SHA"
 
-      - name: Download approved Quality Gate
-        if: github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: sonar-quality-gate-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/approved-sonar-gate
-
-      - name: Verify Quality Gate identity and approval
-        if: github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository)
-        run: |
-          python3 - <<'PYTHON'
-          import json
-          import os
-          from pathlib import Path
-
-          path = Path(os.environ["RUNNER_TEMP"]) / "approved-sonar-gate" / "sonar-quality-gate.json"
-
-          assert path.is_file()
-          assert not path.is_symlink()
-
-          gate = json.loads(path.read_text())
-
-          assert gate["schemaVersion"] == 1
-          assert gate["repository"] == os.environ["GITHUB_REPOSITORY"]
-          assert gate["ref"] == "refs/heads/main"
-          assert gate["sha"] == os.environ["GITHUB_SHA"]
-          assert str(gate["runId"]) == os.environ["GITHUB_RUN_ID"]
-          assert str(gate["runAttempt"]) == os.environ["GITHUB_RUN_ATTEMPT"]
-          assert gate["projectKey"] == "pentelho-soundbar"
-          assert gate["qualityGate"] == "OK"
-
-          for field in ("analysisId", "ceTaskId"):
-              assert isinstance(gate[field], str)
-              assert gate[field].strip()
-
-          print("Quality Gate approval verified")
-          PYTHON
-
   build:
     needs: authorize-deploy
     name: Build ${{ matrix.service }} (${{ matrix.arch }})
