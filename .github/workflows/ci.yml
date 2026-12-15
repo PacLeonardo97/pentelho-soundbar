@@ -113,6 +113,12 @@ jobs:
           fi
 
           exit "$failed"
+  quality-dashboard:
+    name: Quality Dashboard
+    needs:
+      - quality-gate
+    if: ${{ always() && !cancelled() }}
+    uses: ./.github/workflows/ci-quality-dashboard.yml
   artifacts:
     name: Quality artifacts
     needs:

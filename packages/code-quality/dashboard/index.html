@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pentelho — Quality Dashboard</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, sans-serif;
+        background: #0d1117;
+        color: #e6edf3;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        max-width: 1250px;
+        margin: auto;
+        padding: 32px;
+      }
+      h1 {
+        font-size: 28px;
+        margin-bottom: 8px;
+      }
+      h2 {
+        font-size: 18px;
+        margin-top: 32px;
+      }
+      small,
+      .muted {
+        color: #8b949e;
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 16px;
+        margin: 24px 0;
+      }
+      .card,
+      section {
+        background: #161b22;
+        border: 1px solid #30363d;
+        border-radius: 10px;
+        padding: 20px;
+      }
+      .metric {
+        font-size: 30px;
+        font-weight: 650;
+        margin: 10px 0;
+      }
+      .bar {
+        background: #30363d;
+        height: 8px;
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .bar div {
+        background: #58a6ff;
+        height: 100%;
+      }
+      .passed {
+        color: #3fb950;
+      }
+      .failed {
+        color: #f85149;
+      }
+      .pending {
+        color: #d29922;
+      }
+      .running {
+        color: #58a6ff;
+      }
+      .waiting {
+        color: #8b949e;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+      td,
+      th {
+        text-align: left;
+        padding: 12px;
+        border-bottom: 1px solid #30363d;
+      }
+      td {
+        overflow-wrap: anywhere;
+      }
+      th {
+        color: #8b949e;
+      }
+      details {
+        padding: 14px 0;
+        border-bottom: 1px solid #30363d;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button,
+      input {
+        background: #21262d;
+        border: 1px solid #30363d;
+        color: inherit;
+        padding: 10px 14px;
+        border-radius: 6px;
+      }
+      button {
+        cursor: pointer;
+      }
+      .toolbar {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      input {
+        width: 100%;
+        margin: 12px 0;
+      }
+      .scroll {
+        overflow-x: auto;
+      }
+      @media (max-width: 600px) {
+        body {
+          padding: 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <small>DEVELOPMENT ONLY / LOCAL QUALITY</small>
+      <h1>Pentelho Soundbar</h1>
+      <p class="muted">Tests, coverage and static analysis</p>
+      <div class="toolbar">
+        <button id="refresh">Refresh reports</button>
+        <span id="updated" class="muted"></span>
+      </div>
+    </header>
+
+    <div id="overview" class="cards"></div>
+    <section>
+      <div class="toolbar">
+        <strong>Execution progress</strong>
+        <span id="progress-label"></span>
+      </div>
+      <div class="bar" style="margin-top: 12px">
+        <div id="progress-bar" style="width: 0%"></div>
+      </div>
+    </section>
+
+    <h2>Line coverage</h2>
+    <div id="coverage" class="cards"></div>
+
+    <h2>Test and quality checks</h2>
+    <section id="checks" class="scroll"></section>
+
+    <h2>Coverage by source file</h2>
+    <section>
+      <input id="search" placeholder="Filter source files..." />
+      <div id="files" class="scroll"></div>
+    </section>
+
+    <h2>C++ static analysis</h2>
+    <section id="cpp" class="scroll"></section>
+
+    <script>
+      "use strict";
+
+      const $ = (id) => document.getElementById(id);
+      let report;
+
+      function element(tag, text, className) {
+        const node = document.createElement(tag);
+        if (text !== undefined) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+      }
+
+      function card(label, value, subtitle, className) {
+        const node = element("div", undefined, "card");
+        node.append(
+          element("small", label),
+          element("div", value, "metric " + (className || "")),
+          element("small", subtitle),
+        );
+        return node;
+      }
+
+      function table(headers, rows) {
+        const node = element("table");
+        const head = element("thead");
+        const header = element("tr");
+
+        headers.forEach((value) => header.append(element("th", value)));
+        head.append(header);
+        node.append(head);
+
+        const body = element("tbody");
+
+        rows.forEach((row) => {
+          const tr = element("tr");
+
+          row.forEach((value) => {
+            const cell = element("td");
+
+            if (value instanceof Node) cell.append(value);
+            else cell.textContent = String(value);
+
+            tr.append(cell);
+          });
+
+          body.append(tr);
+        });
+
+        node.append(body);
+        return node;
+      }
+
+      function renderFiles() {
+        if (!report) return;
+
+        const container = $("files");
+        const query = $("search").value.toLowerCase();
+
+        container.replaceChildren();
+
+        report.coverage.forEach((language) => {
+          const files = language.files.filter((file) => file.file.toLowerCase().includes(query));
+
+          const details = element("details");
+          details.open = Boolean(query);
+
+          details.append(element("summary", `${language.name} — ${files.length} files`));
+
+          details.append(
+            table(
+              ["Source file", "Coverage", "Lines", "Uncovered lines"],
+              files.map((file) => {
+                const percent = file.total
+                  ? ((file.covered * 100) / file.total).toFixed(2) + "%"
+                  : "N/A";
+
+                const lines = element("details");
+                lines.append(
+                  element("summary", `${file.uncovered.length} lines`),
+                  element("p", file.uncovered.join(", ") || "None"),
+                );
+
+                return [file.file, percent, `${file.covered}/${file.total}`, lines];
+              }),
+            ),
+          );
+
+          container.append(details);
+        });
+      }
+
+      function render() {
+        const passed = report.checks.filter((c) => c.status === "passed").length;
+        const failed = report.checks.filter((c) => c.status === "failed").length;
+
+        const total = report.checks.length;
+        const completed = passed + failed;
+        const running = report.checks.some((check) => check.status === "running");
+        const pending = report.checks.some((check) => check.status === "waiting");
+        const active = running || pending;
+
+        $("progress-label").textContent = `${completed} / ${total} checks completed`;
+
+        $("progress-bar").style.width = (total ? (completed * 100) / total : 0) + "%";
+
+        $("overview").replaceChildren(
+          card(
+            "Local checks",
+            active ? "RUNNING" : total ? (failed ? "FAILED" : "PASSED") : "N/A",
+            "Not the official CI Quality Gate",
+            active ? "running" : failed ? "failed" : total ? "passed" : "pending",
+          ),
+          card("Passed", passed, "Successful commands", "passed"),
+          card("Failed", failed, "Failed commands", failed ? "failed" : ""),
+          card(
+            "Cppcheck findings",
+            report.cppcheck.status === "available" ? report.cppcheck.issues.length : "N/A",
+            report.cppcheck.status,
+          ),
+        );
+
+        $("coverage").replaceChildren();
+
+        report.coverage.forEach((item) => {
+          const value = item.percentage;
+
+          const node = card(
+            item.name,
+            value === null ? "N/A" : value.toFixed(2) + "%",
+            value === null ? item.status : `${item.covered} / ${item.total} lines`,
+          );
+
+          if (value !== null) {
+            const bar = element("div", undefined, "bar");
+            const fill = element("div");
+
+            fill.style.width = Math.max(0, Math.min(100, value)) + "%";
+            bar.append(fill);
+            node.append(bar);
+          }
+
+          $("coverage").append(node);
+        });
+
+        $("checks").replaceChildren(
+          report.checks.length
+            ? table(
+                ["Check", "Result", "Duration", "Exit code"],
+                report.checks.map((check) => [
+                  check.name,
+                  element("span", check.status.toUpperCase(), check.status),
+                  `${check.duration}s`,
+                  check.exit_code ?? "—",
+                ]),
+              )
+            : element("p", "No local test execution available.", "muted"),
+        );
+
+        $("cpp").replaceChildren(
+          report.cppcheck.status === "available"
+            ? report.cppcheck.issues.length
+              ? table(
+                  ["Severity", "Rule", "File", "Line", "Message"],
+                  report.cppcheck.issues.map((issue) => [
+                    issue.severity,
+                    issue.id,
+                    issue.file,
+                    issue.line,
+                    issue.message,
+                  ]),
+                )
+              : element("p", "No findings in the Cppcheck report.", "passed")
+            : element("p", `Report: ${report.cppcheck.status}`, "muted"),
+        );
+
+        renderFiles();
+      }
+
+      async function refresh() {
+        try {
+          const response = await fetch("/api/report", { cache: "no-store" });
+          if (!response.ok) throw new Error("Report unavailable");
+
+          report = await response.json();
+          render();
+
+          $("updated").textContent = "Refreshed at " + new Date().toLocaleTimeString();
+        } catch (error) {
+          $("updated").textContent = error.message;
+        }
+      }
+
+      $("refresh").addEventListener("click", refresh);
+      $("search").addEventListener("input", renderFiles);
+
+      refresh();
+      setInterval(refresh, 2000);
+    </script>
+  </body>
+</html>

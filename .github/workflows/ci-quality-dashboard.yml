@@ -1,0 +1,30 @@
+name: CI - Quality Dashboard
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    name: Publish quality summary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download intermediate reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: intermediate-*-${{ github.sha }}
+          path: quality-reports
+          merge-multiple: true
+
+      - name: Generate coverage summary
+        if: ${{ always() }}
+        run: |
+          python3 packages/code-quality/dashboard/report.py \
+            quality-reports --markdown

@@ -54,3 +54,11 @@ help:
 	@echo "make doctor        Diagnose tools and executable paths"
 	@echo "make versions      Compare required and available versions"
 	@echo "make help          Show available commands"
+
+.PHONY: preview\:test preview\:report
+
+preview\:test:
+	@$(TOOLS) exec python python3 -B packages/code-quality/dashboard/preview.py
+
+preview\:report:
+	@$(TOOLS) exec python python3 -B packages/code-quality/dashboard/preview.py --serve-only
