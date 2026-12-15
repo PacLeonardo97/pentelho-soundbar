@@ -8,7 +8,6 @@ node = "24.20.0"
 rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools" }
 python = "3.12.14"
 "cargo:cargo-watch" = "8.5.3"
-sonar-scanner-cli = "8.5.0.16571"
 
 [vars]
 # Versions enforced by scripts/toolchain.sh; Python is a build-script minimum.

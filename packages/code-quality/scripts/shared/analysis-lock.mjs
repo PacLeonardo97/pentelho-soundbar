@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { writeOutput } from "./cli-output.mjs";
 
 // eslint-disable-next-line security/detect-non-literal-fs-filename -- Canonicalize the repository root.
-const ROOT = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
+const ROOT = realpathSync(fileURLToPath(new URL("../../../../", import.meta.url)));
 
 const HOST = "127.0.0.1";
 const RETRY_MS = 2_000;

@@ -13,9 +13,9 @@ import {
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { realPathInside, resolveInside, validateIdentifier } from "./safe-path.mjs";
+import { realPathInside, resolveInside, validateIdentifier } from "../shared/safe-path.mjs";
 
-const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
 const QUALITY = resolve(ROOT, "packages/code-quality");
 const CACHE = resolve(QUALITY, ".cache/fingerprints");
@@ -39,7 +39,6 @@ const IGNORED = new Set([
   ".cache",
   ".turbo",
   ".venv",
-  ".scannerwork",
   "node_modules",
   "target",
   "dist",

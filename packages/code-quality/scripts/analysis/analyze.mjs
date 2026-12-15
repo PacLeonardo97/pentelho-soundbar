@@ -4,11 +4,11 @@ import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
+import { acquireAnalysisLock } from "../shared/analysis-lock.mjs";
+import { writeOutput } from "../shared/cli-output.mjs";
 import { getFingerprint, invalidateCache, readCache, saveCache } from "./analysis-cache.mjs";
-import { acquireAnalysisLock } from "./analysis-lock.mjs";
-import { writeOutput } from "./cli-output.mjs";
 
-const QUALITY = fileURLToPath(new URL("../", import.meta.url));
+const QUALITY = fileURLToPath(new URL("../../", import.meta.url));
 
 const LOGS = resolve(QUALITY, ".cache/logs");
 const REPORTS = resolve(QUALITY, ".cache/reports");
@@ -46,6 +46,7 @@ const CHECKS = [
 ];
 
 const children = new Set();
+const shutdownGroups = new Set();
 const activeSteps = new Map();
 const fingerprints = new Map();
 
@@ -53,7 +54,11 @@ const FORCE = process.argv.includes("--force");
 const HEARTBEAT_MS = 10_000;
 
 let stopping = false;
-let shutdownTimer;
+let shutdownPromise;
+
+const SHUTDOWN_GRACE_MS = 12_000;
+const SHUTDOWN_VERIFY_MS = 3_000;
+const SHUTDOWN_POLL_MS = 100;
 
 function log(color, message) {
   writeOutput(`${COLORS[color]}${message}${COLORS.reset}`);
@@ -101,12 +106,97 @@ function signalChild(child, signal) {
       child.kill(signal);
     } else {
       process.kill(-child.pid, signal);
+      if (signal !== "SIGKILL") process.kill(-child.pid, "SIGCONT");
     }
   } catch (error) {
     if (error.code !== "ESRCH") {
       log("yellow", error.message);
     }
   }
+}
+
+function groupExists(pid) {
+  try {
+    process.kill(-pid, 0);
+
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") {
+      return false;
+    }
+
+    if (error.code === "EPERM") {
+      return true;
+    }
+
+    throw error;
+  }
+}
+
+function signalGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if (error.code !== "ESRCH") {
+      log("yellow", error.message);
+    }
+  }
+}
+
+function pruneShutdownGroups() {
+  for (const pid of shutdownGroups) {
+    if (!groupExists(pid)) {
+      shutdownGroups.delete(pid);
+    }
+  }
+}
+
+async function waitForShutdown(timeout) {
+  const deadline = performance.now() + timeout;
+
+  while (performance.now() < deadline) {
+    if (process.platform !== "win32") {
+      pruneShutdownGroups();
+    }
+
+    if (children.size === 0 && shutdownGroups.size === 0) {
+      return true;
+    }
+
+    await new Promise((_resolve) => {
+      setTimeout(_resolve, SHUTDOWN_POLL_MS);
+    });
+  }
+
+  return false;
+}
+
+async function terminateChildren() {
+  if (await waitForShutdown(SHUTDOWN_GRACE_MS)) {
+    log("green", "All analysis processes stopped.");
+
+    return;
+  }
+
+  log("yellow", "Graceful shutdown timed out. Forcing termination.");
+
+  for (const child of children) {
+    signalChild(child, "SIGKILL");
+  }
+
+  for (const pid of shutdownGroups) {
+    signalGroup(pid, "SIGKILL");
+  }
+
+  if (!(await waitForShutdown(SHUTDOWN_VERIFY_MS))) {
+    log("red", "Unable to confirm termination of all analysis processes.");
+
+    process.exitCode = 1;
+
+    return;
+  }
+
+  log("green", "All analysis processes stopped.");
 }
 
 function shutdown() {
@@ -118,18 +208,23 @@ function shutdown() {
   log("yellow", "Stopping active analysis processes...");
 
   for (const child of children) {
+    if (child.pid && process.platform !== "win32") {
+      shutdownGroups.add(child.pid);
+    }
+
     signalChild(child, "SIGTERM");
   }
 
-  shutdownTimer = setTimeout(() => {
-    for (const child of children) {
-      signalChild(child, "SIGKILL");
-    }
-  }, 5_000);
+  shutdownPromise = terminateChildren().catch((error) => {
+    log("red", `Shutdown failed: ${error.message}`);
+
+    process.exitCode = 1;
+  });
 }
 
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+process.on("SIGHUP", shutdown);
 
 function validReport(report) {
   if (!report) return true;
@@ -205,7 +300,7 @@ function runStep(step, liveOutput = false) {
         process.stdout.write(chunk);
 
         try {
-          // Preserve scanner and Quality Gate output.
+          // Preserve live analysis output.
           writeLog(descriptor, chunk);
         } catch (error) {
           log("yellow", `Log write failed: ${error.message}`);
@@ -340,7 +435,7 @@ async function analyze() {
 
   writeOutput();
 
-  log("blue", "SONARQUBE · PARALLEL ANALYSIS");
+  log("blue", "CODE QUALITY · PARALLEL ANALYSIS");
 
   separator();
 
@@ -358,7 +453,7 @@ async function analyze() {
   if (results.some((result) => !result.success)) {
     log("red", "Analysis postponed: one or more checks failed.");
 
-    log("yellow", "Invalid reports will not be submitted to SonarQube.");
+    log("yellow", "Invalid reports will not be consolidated.");
 
     process.exitCode = 1;
 
@@ -405,22 +500,6 @@ async function analyze() {
     }
   }
 
-  const scanner = await runStep(
-    {
-      command: "scan",
-      name: "Sonar Scanner",
-    },
-    true,
-  );
-
-  if (stopping) return;
-
-  if (!scanner.success) {
-    process.exitCode = 1;
-
-    return;
-  }
-
   writeOutput();
 
   separator();
@@ -443,19 +522,25 @@ try {
         await analyze();
       }
     } finally {
+      if (shutdownPromise) {
+        await shutdownPromise;
+      }
+
       await releaseLock();
     }
   }
 } catch (error) {
   log("red", `Unexpected analysis error: ${error.message}`);
 
-  shutdown();
+  if (!stopping) {
+    shutdown();
 
-  process.exitCode = 1;
+    process.exitCode = 1;
+  }
 } finally {
   clearInterval(heartbeatTimer);
 
-  if (children.size === 0) {
-    clearTimeout(shutdownTimer);
+  if (shutdownPromise) {
+    await shutdownPromise;
   }
 }

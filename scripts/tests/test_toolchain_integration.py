@@ -1,4 +1,5 @@
 """Real Make/Turbo and watcher smoke tests against isolated fixtures only."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,38 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class IntegrationInterrupted(BaseException):
+    def __init__(self, signum):
+        self.signum = signum
+        super().__init__(f"Integration interrupted by signal {signum}")
+
+
+def interrupt_test(signum, _frame):
+    # Do not allow repeated signals to interrupt cleanup.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise IntegrationInterrupted(signum)
+
+
+def stop_process(process):
+    if process.poll() is not None:
+        return
+
+    try:
+        process.send_signal(signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
+    try:
+        process.wait(timeout=35)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+        raise AssertionError(
+            "Integration subprocess required forced termination"
+        )
 
 
 def eventually(predicate, timeout=15):
@@ -29,8 +62,18 @@ class DevelopmentIntegrationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.signal(signum, interrupt_test)
+            self.addCleanup(signal.signal, signum, previous)
+
     def test_make_turbo_tui_concurrency_environment_and_ctrl_c(self):
-        for name in ['Makefile', 'mise.toml', 'turbo.json', 'scripts/toolchain.sh']:
+        for name in [
+            'Makefile',
+            'mise.toml',
+            'turbo.json',
+            'scripts/toolchain.sh',
+            'packages/code-quality/scripts/shared/dev-supervisor.py',
+        ]:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, target)
@@ -38,7 +81,7 @@ class DevelopmentIntegrationTests(unittest.TestCase):
         (self.root / 'package-lock.json').write_text(json.dumps({'name': 'toolchain-fixture', 'lockfileVersion': 3, 'packages': {'': {'name': 'toolchain-fixture', 'workspaces': ['apps/*']}, 'apps/web': {'name': '@soundbot/web'}, 'apps/server-rust': {'name': '@soundbot/server-rust'}}}))
         (self.root / 'worker.mjs').write_text('''import {writeFileSync} from 'node:fs';
 const name = process.argv[2];
-writeFileSync(`../../seen-${name}.json`, JSON.stringify({env: process.env.SOUNDBOT_FIXTURE, path: process.env.PATH, started: Date.now()}));
+writeFileSync(`../../seen-${name}.json`, JSON.stringify({env: process.env.SOUNDBOT_FIXTURE, path: process.env.PATH, started: Date.now(), pid: process.pid}));
 process.on('SIGINT', () => {writeFileSync(`../../stopped-${name}`, 'INT'); process.exit(0)});
 process.on('SIGTERM', () => {writeFileSync(`../../stopped-${name}`, 'TERM'); process.exit(0)});
 setInterval(() => {}, 1000);
@@ -50,10 +93,24 @@ setInterval(() => {}, 1000);
         bin_dir = self.root / 'node_modules/.bin'
         bin_dir.mkdir(parents=True)
         (bin_dir / 'turbo').symlink_to(ROOT / 'node_modules/.bin/turbo')
+        # Local development must not invoke container infrastructure.
+        fake_bin = self.root / 'fixture-bin'
+        fake_bin.mkdir()
+
+        docker = fake_bin / 'docker'
+        docker.write_text(
+            "\n".join([
+                "#!/bin/bash",
+                'printf "%s\\n" "$*" >> "$(dirname "$0")/docker-calls.log"',
+                'exit 99',
+            ]) + "\n"
+        )
+        docker.chmod(0o700)
+
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(self.root)
-            os.execvpe('make', ['make'], {**os.environ, 'SOUNDBOT_FIXTURE': 'preserved', 'TERM': 'xterm-256color', 'TURBO_TELEMETRY_DISABLED': '1'})
+            os.execvpe('make', ['make'], {**os.environ, 'SOUNDBOT_FIXTURE': 'preserved', 'PATH': str(fake_bin) + os.pathsep + os.environ['PATH'], 'TERM': 'xterm-256color', 'TURBO_TELEMETRY_DISABLED': '1'})
         os.set_blocking(fd, False)
         output = bytearray()
         stopped = False
@@ -88,12 +145,70 @@ setInterval(() => {}, 1000);
                 return bool(waited)
             eventually(exited)
             stopped = True
-            self.assertTrue(all((self.root / f'stopped-{name}').exists() for name in ['web', 'server-rust']), output.decode(errors='replace'))
+
+            diagnostic = output.decode(errors="replace")
+
+            self.assertTrue(
+                all(
+                    (self.root / f"stopped-{name}").exists()
+                    for name in ("web", "server-rust")
+                ),
+                diagnostic,
+            )
+
+            # Turbo handles terminal Ctrl+C cooperatively and
+            # returns zero after shutting down its tasks.
+            self.assertEqual(
+                os.waitstatus_to_exitcode(result[0]),
+                0,
+                diagnostic,
+            )
+
+            lock_path = (
+                self.root
+                / "packages/code-quality/.cache/development-session.lock"
+            )
+
+            self.assertTrue(lock_path.is_file(), diagnostic)
+
+            with lock_path.open("a+") as lock:
+                fcntl.flock(
+                    lock.fileno(),
+                    fcntl.LOCK_EX | fcntl.LOCK_NB,
+                )
+
+            for name in ("web", "server-rust"):
+                data = json.loads(
+                    (self.root / f"seen-{name}.json").read_text()
+                )
+
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(data["pid"], 0)
+
+            calls = fake_bin / "docker-calls.log"
+
+            self.assertFalse(
+                calls.exists(),
+                "Local development invoked container infrastructure.",
+            )
         finally:
-            if not stopped:
-                os.killpg(pid, signal.SIGKILL)
-                os.waitpid(pid, 0)
-            os.close(fd)
+            try:
+                if not stopped:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+
+                    def reaped():
+                        try:
+                            waited, _status = os.waitpid(pid, os.WNOHANG)
+                            return bool(waited)
+                        except ChildProcessError:
+                            return True
+
+                    eventually(reaped, timeout=40)
+            finally:
+                os.close(fd)
 
     def test_cargo_watch_reloads_isolated_source(self):
         (self.root / 'Cargo.toml').write_text('[package]\nname = "watch-fixture"\nversion = "0.1.0"\nedition = "2024"\n')
@@ -109,15 +224,13 @@ setInterval(() => {}, 1000);
                 time.sleep(.5)
                 source.write_text('// changed\n')
                 eventually(lambda: marker.read_text().count('reload') >= 2)
-                os.killpg(process.pid, signal.SIGINT)
-                process.wait(timeout=10)
+                process.send_signal(signal.SIGINT)
+                process.wait(timeout=35)
             except AssertionError:
                 log.flush()
                 self.fail((self.root / 'watch.log').read_text())
             finally:
-                if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
+                stop_process(process)
 
     def test_vite_hmr_on_isolated_html(self):
         html = self.root / 'index.html'
@@ -155,5 +268,17 @@ try {
   await server.close();
 }
 """)
-        result = subprocess.run(['bash', str(ROOT / 'scripts/toolchain.sh'), 'exec', 'node', 'node', str(runner)], cwd=self.root, text=True, capture_output=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        process = subprocess.Popen(
+            ['bash', str(ROOT / 'scripts/toolchain.sh'),
+             'exec', 'node', 'node', str(runner)],
+            cwd=self.root,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, stdout + stderr)
+        finally:
+            stop_process(process)

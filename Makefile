@@ -5,22 +5,11 @@ TOOLS := bash scripts/toolchain.sh
 .PHONY: dev dev-backend dev-frontend check-env setup doctor versions help
 
 dev:
-	@cleanup() { \
-		if command -v docker >/dev/null 2>&1 && \
-			docker info >/dev/null 2>&1; then \
-			echo ""; \
-			echo "[Code Quality] Cleaning up development containers..."; \
-			if (cd packages/code-quality && docker compose down --timeout 15); then \
-				echo "[Code Quality] Cleanup completed. Persistent data preserved."; \
-			else \
-				echo "[Code Quality] Container cleanup failed."; \
-			fi; \
-		fi; \
-	}; \
-	trap cleanup EXIT; \
-	trap 'exit 130' INT; \
-	trap 'exit 143' TERM; \
-	$(TOOLS) exec node node_modules/.bin/turbo run dev --ui=tui
+	@set -e; \
+	python="$$(bash scripts/toolchain.sh exec python python3 -B -c 'import sys; print(sys.executable)')"; \
+	test -n "$$python"; \
+	test -x "$$python"; \
+	exec "$$python" -B packages/code-quality/scripts/shared/dev-supervisor.py
 
 dev-backend:
 	@$(TOOLS) exec node node_modules/.bin/turbo run dev --filter=@soundbot/server-rust --ui=tui

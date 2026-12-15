@@ -16,7 +16,6 @@ required() {
         cargo-clippy) value clippy_version ;;
         cargo-watch) value '"cargo:cargo-watch"' ;;
         cargo-llvm-cov) value '"cargo:cargo-llvm-cov"' ;;
-        sonar-scanner) value sonar-scanner-cli ;;
         cppcheck) value cppcheck_version ;;
         python3) value python_min ;;
     esac
@@ -33,19 +32,6 @@ version() {
             output=$("$1" --version 2>/dev/null) || return 1
             ;;
     esac
-    if [ "${1##*/}" = "sonar-scanner" ]; then
-        local detected_version
-
-        detected_version=$(printf '%s\n' "$output" |
-            sed -nE 's/.*SonarScanner( CLI)?[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\2/p' |
-            head -1)
-
-        [ -n "$detected_version" ] || return 1
-
-        printf '%s\n' "$detected_version"
-        return 0
-    fi
-
     case "$output" in *-nightly*|*-beta*|*-alpha*|*-dev*) return 1 ;; esac
     printf '%s\n' "$output" | sed -n '1s/^[^0-9]*\([0-9][0-9.]*\).*/\1/p'
 }
@@ -88,7 +74,6 @@ resolve() {
                 rustc|cargo|rustfmt|cargo-fmt|cargo-clippy) spec="rust@$(value rust)" ;;
                 cargo-watch) spec="cargo:cargo-watch@$(required cargo-watch)" ;;
                 cargo-llvm-cov) spec="cargo:cargo-llvm-cov@$(required cargo-llvm-cov)" ;;
-                sonar-scanner) spec="sonar-scanner-cli@$(required sonar-scanner)" ;;
                 cppcheck) spec="" ;;
                 python3) spec="python@$(value python)" ;;
             esac
@@ -121,7 +106,7 @@ select_group() {
         rust) tools='rustc cargo rustfmt cargo-fmt cargo-clippy' ;;
         watch) tools='rustc cargo rustfmt cargo-fmt cargo-clippy cargo-watch' ;;
         python) tools='python3' ;;
-        quality) tools='node npm rustc cargo rustfmt cargo-fmt cargo-clippy python3 cargo-llvm-cov sonar-scanner cppcheck' ;;
+        quality) tools='node npm rustc cargo rustfmt cargo-fmt cargo-clippy python3 cargo-llvm-cov cppcheck' ;;
         all) tools='node npm rustc cargo rustfmt cargo-fmt cargo-clippy cargo-watch python3' ;;
         *) echo "Unknown tool group: $1" >&2; return 2 ;;
     esac
@@ -152,9 +137,92 @@ case "$mode" in
         shift
         dispatch=$(mktemp -d "${TMPDIR:-/tmp}/soundbot-tools.XXXXXXXX")
         child=
-        trap 'rm -rf "$dispatch"' EXIT
-        trap '[ -z "$child" ] || kill -s INT -- "-$child" 2>/dev/null || true' INT
-        trap '[ -z "$child" ] || kill -s TERM -- "-$child" 2>/dev/null || true' TERM
+        shutdown_timer=
+        shutdown_status=0
+        pending_signal=
+        pending_status=0
+        launching=0
+        terminal_python=
+        terminal_group=
+        terminal_state=
+
+        transfer_terminal() {
+            "$terminal_python" -c 'import os,signal,sys; signal.signal(signal.SIGTTOU,signal.SIG_IGN); os.tcsetpgrp(0,int(sys.argv[1]))' "$1"
+        }
+
+        cleanup_dispatch() {
+            trap '' INT TERM HUP
+
+            if [ -n "$terminal_group" ]; then
+                transfer_terminal "$terminal_group" 2>/dev/null || true
+                stty "$terminal_state" 2>/dev/null || true
+            fi
+
+            if [ -n "$shutdown_timer" ]; then
+                kill "$shutdown_timer" 2>/dev/null || true
+                wait "$shutdown_timer" 2>/dev/null || true
+            fi
+
+            rm -rf "$dispatch"
+        }
+
+        forward_signal() {
+            local signal="$1"
+            local status="$2"
+
+            if [ "$shutdown_status" -ne 0 ]; then
+                return 0
+            fi
+
+            if [ -z "$child" ] && [ "$launching" -eq 1 ]; then
+                if [ -z "$pending_signal" ]; then
+                    pending_signal=$signal
+                    pending_status=$status
+                fi
+                return 0
+            fi
+
+            shutdown_status="$status"
+
+            trap ':' INT TERM HUP
+
+            if [ -z "$child" ]; then
+                exit "$status"
+            fi
+
+            (
+                timer_sleep=
+
+                cancel_timer() {
+                    if [ -n "$timer_sleep" ]; then
+                        kill -TERM "$timer_sleep" 2>/dev/null || true
+                        wait "$timer_sleep" 2>/dev/null || true
+                    fi
+
+                    exit 0
+                }
+
+                trap 'cancel_timer' TERM
+                trap '' INT HUP
+
+                sleep 30 &
+                timer_sleep=$!
+
+                wait "$timer_sleep" || exit 0
+
+                kill -s KILL -- "-$child" 2>/dev/null || true
+            ) </dev/null >/dev/null 2>&1 &
+
+            shutdown_timer=$!
+
+            kill -s "$signal" -- "-$child" 2>/dev/null || true
+            kill -s CONT -- "-$child" 2>/dev/null || true
+        }
+
+        trap 'cleanup_dispatch' EXIT
+        trap 'forward_signal INT 130' INT
+        trap 'forward_signal TERM 143' TERM
+        trap 'forward_signal HUP 129' HUP
         for item in $tools; do
             resolve "$item"
             printf '#!/bin/bash\nexec %q "$@"\n' "$selected" > "$dispatch/$item"
@@ -167,20 +235,71 @@ case "$mode" in
             echo "Command $1 is missing. Run make setup for project dependencies; see docs/TOOLCHAINS.md." >&2
             exit 127
         fi
-        # Job control prevents Bash from giving async children an ignored SIGINT.
-        # Give interactive children the terminal; keep noninteractive waits interruptible.
+        if [ -t 0 ] && [ -t 1 ]; then
+            # Bash has no tcsetpgrp builtin. Resolve the existing Python only
+            # for terminal ownership; noninteractive Node/Rust need no Python.
+            resolve python3
+            terminal_python=$selected
+            terminal_group=$("$terminal_python" -c 'import os; print(os.tcgetpgrp(0))')
+            terminal_state=$(stty -g)
+        fi
+        # Enable job control only to establish a separate child process group
+        # and default SIGINT disposition. Disable it BEFORE tcsetpgrp: otherwise
+        # Bash steals the terminal back. Unlike fg, wait runs traps immediately.
+        launching=1
         set -m
         "$@" <&0 &
         child=$!
+        set +m
         status=0
-        if [ -t 0 ] && [ -t 1 ]; then
-            fg %1 >/dev/null || status=$?
-            set +m
-        else
-            set +m
-            wait "$child" || status=$?
+        if [ -n "$terminal_group" ]; then
+            if kill -0 "$child" 2>/dev/null; then
+                if ! transfer_terminal "$child"; then
+                    # A short-lived command can exit before terminal handoff.
+                    if kill -0 "$child" 2>/dev/null; then
+                        forward_signal TERM 143
+                    fi
+                fi
+            fi
+            kill -s CONT -- "-$child" 2>/dev/null || true
         fi
-        if kill -0 "$child" 2>/dev/null; then wait "$child" || status=$?; fi
+        # A signal can arrive between fork and recording $!: forward it now.
+        if [ -n "$pending_signal" ]; then
+            forward_signal "$pending_signal" "$pending_status"
+        fi
+        wait "$child" || status=$?
+        while kill -0 "$child" 2>/dev/null; do
+            wait "$child" || status=$?
+        done
+
+        if [ "$shutdown_status" -ne 0 ]; then
+            # Recover the final child status after an interrupted wait.
+            status=0
+            wait "$child" || status=$?
+
+            shutdown_deadline=$((SECONDS + 33))
+
+            while kill -0 -- "-$child" 2>/dev/null; do
+                if [ "$SECONDS" -ge "$shutdown_deadline" ]; then
+                    kill -s KILL -- "-$child" 2>/dev/null || true
+
+                    echo "Unable to confirm process group termination." >&2
+                    exit 1
+                fi
+
+                sleep 0.1
+            done
+
+            # Preserve explicit application exit codes.
+            # A successful or signal-terminated child retains
+            # the conventional supervisor interruption status.
+            if [ "$status" -gt 0 ] && [ "$status" -lt 126 ]; then
+                exit "$status"
+            fi
+
+            exit "$shutdown_status"
+        fi
+
         exit "$status"
         ;;
     *) echo 'Usage: toolchain.sh doctor|versions|check GROUP|exec GROUP COMMAND [ARG...]' >&2; exit 2 ;;

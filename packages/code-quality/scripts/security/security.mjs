@@ -3,8 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import { acquireAnalysisLock } from "./analysis-lock.mjs";
-import { writeOutput } from "./cli-output.mjs";
+import { acquireAnalysisLock } from "../shared/analysis-lock.mjs";
+import { writeOutput } from "../shared/cli-output.mjs";
 import {
   fingerprint,
   initializeCache,

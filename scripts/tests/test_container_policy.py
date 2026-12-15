@@ -46,7 +46,7 @@ class ContainerPolicyTests(unittest.TestCase):
         self.assertIn("arch: [amd64, arm64]", workflow)
         self.assertIn("group: deploy-raspberry-pi", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
-        self.assertIn("needs: [publish, deploy]", workflow)
+        self.assertIn("needs: [authorize-deploy, publish, deploy]", workflow)
         self.assertIn("needs.deploy.result == 'success'", workflow)
         self.assertLess(workflow.index("--wait-timeout 180"), workflow.index("--tag production"))
         self.assertIn("compression-level=9,force-compression=true", workflow)

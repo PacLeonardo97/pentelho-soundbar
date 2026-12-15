@@ -3,15 +3,15 @@ import { readdirSync, watch } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { writeOutput } from "./cli-output.mjs";
+import { writeOutput } from "../shared/cli-output.mjs";
 
-const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
 const QUALITY = resolve(ROOT, "packages/code-quality");
 
 const DEBOUNCE_MS = 30_000;
 const RETRY_MS = 60_000;
-const SHUTDOWN_TIMEOUT_MS = 15_000;
+const SHUTDOWN_TIMEOUT_MS = 20_000;
 
 const COLORS = {
   blue: "\x1b[1;34m",
@@ -27,7 +27,6 @@ const IGNORED = new Set([
   ".cache",
   ".turbo",
   ".venv",
-  ".scannerwork",
   "node_modules",
   "target",
   "dist",
@@ -68,6 +67,7 @@ let activeChild;
 let stopping = false;
 let running = false;
 let shutdownTimer;
+let shutdownStatus = 0;
 let refreshTimer;
 
 function log(color, message) {
@@ -136,7 +136,7 @@ function runAnalysis() {
 
   log("gray", "Using centralized analysis orchestrator.");
 
-  const child = spawn(process.execPath, ["scripts/analyze.mjs"], {
+  const child = spawn(process.execPath, ["scripts/analysis/analyze.mjs"], {
     cwd: QUALITY,
     env: process.env,
     stdio: "inherit",
@@ -159,6 +159,12 @@ function runAnalysis() {
     clearTimeout(shutdownTimer);
 
     if (stopping) {
+      if (code !== 0 && code !== 130) {
+        shutdownStatus = 1;
+      }
+
+      finishShutdown();
+
       return;
     }
 
@@ -307,13 +313,28 @@ function refreshWatchers() {
   }
 }
 
-function shutdown() {
+function finishShutdown() {
+  clearTimeout(shutdownTimer);
+
+  if (shutdownStatus === 1) {
+    log("red", "File watcher stopped with shutdown errors.");
+  } else {
+    log("green", "File watcher stopped.");
+  }
+
+  process.exitCode = shutdownStatus;
+}
+
+function shutdown(status) {
   if (stopping) return;
 
   stopping = true;
+  shutdownStatus = status;
 
   clearTimeout(timer);
   clearTimeout(refreshTimer);
+
+  pending.clear();
 
   for (const watcher of watchers.values()) {
     watcher.close();
@@ -321,25 +342,32 @@ function shutdown() {
 
   watchers.clear();
 
-  if (activeChild) {
-    log("blue", "Stopping active analysis...");
+  log("blue", "Source monitoring stopped.");
 
-    activeChild.kill("SIGTERM");
+  if (!activeChild) {
+    finishShutdown();
 
-    shutdownTimer = setTimeout(() => {
-      if (activeChild) {
-        log("yellow", "Analysis shutdown timed out.");
-
-        activeChild.kill("SIGKILL");
-      }
-    }, SHUTDOWN_TIMEOUT_MS);
+    return;
   }
 
-  log("blue", "File watcher stopped.");
+  log("blue", "Waiting for active analysis to stop...");
+
+  shutdownTimer = setTimeout(() => {
+    if (activeChild) {
+      shutdownStatus = 1;
+
+      log("red", "Analysis shutdown timed out.");
+
+      activeChild.kill("SIGKILL");
+    }
+  }, SHUTDOWN_TIMEOUT_MS);
+
+  activeChild.kill("SIGTERM");
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => shutdown(130));
+process.on("SIGTERM", () => shutdown(143));
+process.on("SIGHUP", () => shutdown(129));
 
 refreshWatchers();
 

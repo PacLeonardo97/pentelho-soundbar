@@ -11,21 +11,98 @@ on:
         description: "Preview retention without deleting package versions"
         type: boolean
         default: true
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
   packages: write
+  actions: read
 
 concurrency:
   group: deploy-raspberry-pi
   cancel-in-progress: false
 
 jobs:
+  authorize-deploy:
+    name: Verify mandatory deployment authorization
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Verify caller and current revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CALLER_WORKFLOW: ${{ github.workflow_ref }}
+          RETENTION_ONLY: ${{ inputs.retention_only }}
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = "PacLeonardo97/pentelho-soundbar"
+          test "$GITHUB_REF" = "refs/heads/main"
+
+          if [[ "$CALLER_WORKFLOW" == "$GITHUB_REPOSITORY/.github/workflows/deploy.yml@refs/heads/main" ]]; then
+            test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+            test "$RETENTION_ONLY" = "true"
+            echo "Maintenance-only execution authorized"
+            exit 0
+          fi
+
+          test "$CALLER_WORKFLOW" = "$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main"
+
+          case "$GITHUB_EVENT_NAME" in
+            push|workflow_dispatch) ;;
+            *) exit 1 ;;
+          esac
+
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          test "$current" = "$GITHUB_SHA"
+
+      - name: Download approved Quality Gate
+        if: github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: sonar-quality-gate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/approved-sonar-gate
+
+      - name: Verify Quality Gate identity and approval
+        if: github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository)
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["RUNNER_TEMP"]) / "approved-sonar-gate" / "sonar-quality-gate.json"
+
+          assert path.is_file()
+          assert not path.is_symlink()
+
+          gate = json.loads(path.read_text())
+
+          assert gate["schemaVersion"] == 1
+          assert gate["repository"] == os.environ["GITHUB_REPOSITORY"]
+          assert gate["ref"] == "refs/heads/main"
+          assert gate["sha"] == os.environ["GITHUB_SHA"]
+          assert str(gate["runId"]) == os.environ["GITHUB_RUN_ID"]
+          assert str(gate["runAttempt"]) == os.environ["GITHUB_RUN_ATTEMPT"]
+          assert gate["projectKey"] == "pentelho-soundbar"
+          assert gate["qualityGate"] == "OK"
+
+          for field in ("analysisId", "ceTaskId"):
+              assert isinstance(gate[field], str)
+              assert gate[field].strip()
+
+          print("Quality Gate approval verified")
+          PYTHON
+
   build:
+    needs: authorize-deploy
     name: Build ${{ matrix.service }} (${{ matrix.arch }})
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.retention_only }}
+    if: >-
+      ${{ needs.authorize-deploy.result == 'success' &&
+          github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -129,6 +206,26 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify current main before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = "PacLeonardo97/pentelho-soundbar"
+          test "$GITHUB_REF" = "refs/heads/main"
+
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::error::Deployment revision is no longer current"
+            echo "Approved SHA: $GITHUB_SHA"
+            echo "Current SHA: $current"
+            exit 1
+          fi
+
+          echo "Current main revision verified: $GITHUB_SHA"
+
       - name: Assemble both SHAs before promoting latest
         env:
           DIGEST_DIR: ${{ runner.temp }}/digests
@@ -249,6 +346,26 @@ jobs:
           echo "::error::Raspberry Pi SSH is unreachable."
           exit 1
 
+      - name: Verify current main before remote deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = "PacLeonardo97/pentelho-soundbar"
+          test "$GITHUB_REF" = "refs/heads/main"
+
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::error::Deployment revision is no longer current"
+            echo "Approved SHA: $GITHUB_SHA"
+            echo "Current SHA: $current"
+            exit 1
+          fi
+
+          echo "Current main revision verified: $GITHUB_SHA"
+
       - name: Deploy services on Raspberry Pi
         uses: appleboy/ssh-action@v1.0.3
         env:
@@ -364,12 +481,15 @@ jobs:
 
   retention:
     name: Retain latest and two rollback pairs
-    needs: [publish, deploy]
+    needs: [authorize-deploy, publish, deploy]
     # An unsuccessful publication/deployment never triggers destructive cleanup.
     if: >-
       ${{ always() && !cancelled() &&
+          needs.authorize-deploy.result == 'success' &&
           ((needs.publish.result == 'success' && needs.deploy.result == 'success') ||
-           (github.event_name == 'workflow_dispatch' && inputs.retention_only)) }}
+           (github.event_name == 'workflow_dispatch' &&
+            github.workflow_ref == format('{0}/.github/workflows/deploy.yml@refs/heads/main', github.repository) &&
+            inputs.retention_only)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

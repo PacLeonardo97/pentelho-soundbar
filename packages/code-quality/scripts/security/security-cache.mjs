@@ -4,9 +4,9 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { realPathInside, resolveInside, validateIdentifier } from "./safe-path.mjs";
+import { realPathInside, resolveInside, validateIdentifier } from "../shared/safe-path.mjs";
 
-export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+export const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
 export const QUALITY = resolve(ROOT, "packages/code-quality");
 
@@ -55,8 +55,8 @@ export function fingerprint(audit, version) {
   const paths = new Set([
     ...audit.manifests,
     "packages/code-quality/security.json",
-    "packages/code-quality/scripts/security.mjs",
-    "packages/code-quality/scripts/security-cache.mjs",
+    "packages/code-quality/scripts/security/security.mjs",
+    "packages/code-quality/scripts/security/security-cache.mjs",
   ]);
 
   if (audit.id === "npm" || audit.id === "rust") {
