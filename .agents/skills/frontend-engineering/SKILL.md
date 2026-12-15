@@ -1,321 +1,191 @@
-***
-
+---
 name: frontend-engineering
-description: Mandatory engineering standards for React and Vite frontend architecture, state management, forms, rendering performance, WebSocket subscriptions, visual stability and regression prevention. Apply whenever creating, modifying, refactoring or reviewing frontend code.
+description: Mandatory React, TypeScript and Vite standards for frontend architecture, state ownership, forms, API integration, WebSocket, rendering performance, design system and regression prevention.
 ---
 
-# Frontend Engineering Harness
+# Frontend Engineering
 
-## 1. Scope
+Apply to frontend implementation, refactoring and review.
+Follow repository authorization boundaries in AGENTS.md.
 
-These rules are mandatory for all frontend changes, regardless of the AI agent, development tool or implementation environment.
+## Stack and architecture
 
-Apply this skill before modifying:
+- Use React, TypeScript, Vite, Tailwind CSS, Zustand,
+  TanStack Query, TanStack Form and Zod.
+- Do not introduce React Hook Form, Redux, alternative CSS frameworks,
+  parallel authentication or replacement backend infrastructure.
+- Virtualization requires measured need and authorized dependencies.
+- Reuse shared ESLint, Prettier and TypeScript configuration.
+- Use feature-oriented organization and existing project conventions.
+- Pages compose features; components render; hooks encapsulate reactive
+  behavior; stores own client state; services handle external communication.
+- Use `apps/web/src/pages/<name>/index.tsx` for page components.
+- Export page components without a `Page` suffix.
+- Avoid monolithic pages, stores, hooks and unnecessary abstractions.
 
-- Pages.
-- Components.
-- Layouts.
-- Hooks.
-- Stores.
-- Forms.
-- API integrations.
-- WebSocket integrations.
-- Providers.
-- Navigation.
-- Design system components.
+## State ownership
 
-Preserve existing architecture, functionality, contracts and visual identity.
-
-## 2. Technology standards
-
-Use:
-
-- React.
-- TypeScript.
-- Vite.
-- Zustand.
-- TanStack Query.
-- TanStack Form.
-- Zod.
-- TanStack Virtual when justified.
-- Shared ESLint and Prettier configuration.
-
-Do not introduce React Hook Form, Redux or alternative state management libraries without explicit approval.
-
-## 3. State ownership
-
-Every state must have a clearly defined owner.
-
-| State category              | Owner                             |
-| --------------------------- | --------------------------------- |
-| Local UI state              | useState                          |
-| Complex local transitions   | useReducer                        |
-| Shared client state         | Zustand                           |
-| Remote server state         | TanStack Query                    |
-| Form state                  | TanStack Form                     |
-| Navigation state            | Router / URL                      |
-| Derived state               | Selectors or derived calculations |
-| Non-reactive mutable values | useRef                            |
-| Stable dependencies         | React Context                     |
-
-Never duplicate state unnecessarily.
+| State                       | Owner                     |
+| --------------------------- | ------------------------- |
+| Local UI                    | useState                  |
+| Complex local transitions   | useReducer                |
+| Shared client state         | Zustand                   |
+| Remote server state         | TanStack Query            |
+| Form state                  | TanStack Form             |
+| Navigation                  | Router / URL              |
+| Derived state               | Selectors or calculations |
+| Non-reactive mutable values | useRef                    |
+| Stable dependencies         | React Context             |
 
 Maintain a single source of truth.
+Keep state close to its consumers and avoid unnecessary elevation.
 
-Keep state as close as possible to its consumers.
+## Zustand
 
-Do not elevate state without a concrete requirement.
-
-## 4. Architecture
-
-Use feature-oriented architecture.
-
-Pages compose features.
-
-Components render interfaces.
-
-Hooks encapsulate reusable reactive behavior.
-
-Stores manage shared client state.
-
-Services handle external communication.
-
-Schemas validate data.
-
-Do not place unrelated responsibilities in the same component.
-
-Do not create monolithic pages, hooks or stores.
-
-Avoid unnecessary abstractions.
-
-## 5. Zustand rules
-
-- Use granular selectors.
-- Subscribe only to required properties.
-- Preserve unchanged references.
-- Avoid redundant updates.
+- Use granular selectors and domain-scoped stores.
+- Preserve unchanged references and avoid redundant updates.
 - Use useShallow when appropriate.
-- Separate high-frequency state.
-- Keep stores scoped by domain.
-- Centralize state mutations through actions.
+- Centralize mutations through actions.
+- Isolate high-frequency state.
+- Do not subscribe to entire stores unnecessarily.
+- Do not duplicate TanStack Query data into Zustand without justification.
 
-Never subscribe to an entire store unnecessarily.
+## TanStack Query
 
-Never duplicate TanStack Query data into Zustand without justification.
-
-## 6. TanStack Query rules
-
-- Reuse a centralized QueryClient.
-- Use query key factories.
+- Reuse the centralized QueryClient and query-key factories.
 - Centralize query and mutation options.
-- Use appropriate stale times.
-- Preserve cached data during background fetching.
-- Invalidate only affected resources.
-- Use structural sharing.
-- Cancel obsolete requests.
-- Use optimistic updates when appropriate.
+- Use appropriate stale times and structural sharing.
+- Preserve cached content during background fetching.
+- Cancel obsolete requests and invalidate only affected resources.
 - Reconcile optimistic updates with authoritative server state.
+- Do not implement parallel remote-state caches.
 
-Never implement redundant query caches.
+## TanStack Form
 
-Never replace an entire page with loading UI during background refetch.
-
-## 7. TanStack Form rules
-
-- Use TanStack Form for non-trivial forms.
-- Use Zod schemas.
-- Use field-level subscriptions.
-- Subscribe only to required form state.
-- Use form.Field and form.Subscribe appropriately.
+- Use TanStack Form for non-trivial forms and Zod for validation.
+- Use field-level subscriptions and form.Field/form.Subscribe.
 - Integrate submissions with TanStack Query mutations.
-- Preserve dirty and touched state.
-- Preserve user input during external updates.
+- Preserve dirty, touched and user-entered values.
 - Handle backend validation errors.
-- Reset forms only through explicit user actions or intentional lifecycle transitions.
+- Reset only through explicit actions or intentional lifecycle transitions.
+- Do not subscribe pages to all form values.
+- Do not create one useState per field in complex forms.
+- Never reset forms because of unrelated query or WebSocket updates.
 
-Never subscribe an entire page to all form values.
+## API, pagination and mocks
 
-Never create one useState per field in complex forms.
+- Reuse `apps/web/src/lib/api.ts` and existing authentication.
+- Reuse contracts from `@soundbot/shared`.
+- Do not invent endpoints, duplicate contracts or expose credentials.
+- Keep backend business logic outside rendering components.
+- Follow the pagination contract in AGENTS.md.
+- Include page, limit, filters and sorting in query keys.
+- Consume data and meta; preserve filters and pagination.
+- Use placeholder data during page transitions when appropriate.
+- Invalidate only affected query families.
+- Avoid unnecessary refetches of inactive pages.
 
-Never reset forms automatically on unrelated query or WebSocket updates.
+Reuse `apps/web/src/mocks/mockApi.ts` when applicable.
 
-Never introduce React Hook Form.
+- Keep mock contracts consistent with the backend.
+- Mock fallback must be development-only and explicitly enabled.
+- Network failures, HTTP 5xx and invalid responses may trigger
+  authorized development fallback.
+- HTTP 4xx must never trigger mock fallback.
+- Never present mock mutations as successful real operations.
+- Never mask production backend failures.
 
-## 8. WebSocket rules
+## WebSocket
 
-- Maintain a centralized connection.
-- Dispatch events by domain.
+- Reuse the centralized connection and domain event handlers.
 - Update only affected stores or query caches.
-- Prevent duplicate subscriptions.
-- Clean up listeners.
-- Implement controlled reconnection.
+- Prevent duplicate listeners and clean up subscriptions.
+- Use controlled reconnection and authoritative resynchronization.
 - Preserve the last valid state during temporary disconnections.
-- Resynchronize authoritative state after reconnecting.
-- Isolate high-frequency events.
+- Isolate playback progress, volume, timers and streaming events.
+- Do not propagate every event through global React Context.
+- Do not invalidate the entire query cache.
+- Do not create connections per component.
 
-Never propagate every event through a global React Context.
+## Rendering and visual stability
 
-Never invalidate the entire application after receiving an event.
-
-Never create a WebSocket connection per component.
-
-## 9. Rendering rules
-
-- Preserve component identity.
-- Use stable keys.
-- Avoid nested component declarations.
-- Avoid unnecessary remounts.
-- Avoid redundant effects.
-- Avoid duplicated derived state.
-- Avoid unstable provider values.
-- Preserve unchanged object references.
-- Use memoization only when justified.
-- Virtualize large lists when measurements justify it.
+- Preserve component identity, stable keys and unchanged references.
+- Avoid nested component declarations and unnecessary remounts.
+- Avoid redundant effects and duplicated derived state.
+- Keep provider values stable.
+- Memoize only when justified.
 - Keep high-frequency subscriptions in leaf components.
+- Avoid global updates on every animation frame.
+- Use local interpolation when appropriate.
+- Never disable StrictMode to hide defects.
+- Never use timestamps, random values or playback state as keys.
+- Distinguish React rendering from actual DOM updates.
 
-Never disable StrictMode to hide defects.
+Distinguish initial loading, background fetching, mutation,
+reconnection, empty, error and ready states.
 
-Never use random values, timestamps or mutable playback state as component keys.
+During background updates preserve content, focus, scroll,
+selection, forms, modals and layout dimensions.
 
-Do not assume that every React render causes a DOM update.
+Do not replace stable content with skeletons.
+Reserve asynchronous content dimensions, use tabular numbers
+and respect prefers-reduced-motion.
 
-## 10. High-frequency updates
+## Design system and styling
 
-Progress, timers, playback position, volume, metrics and streaming events require isolated subscriptions.
+- Use Tailwind CSS and the existing visual identity.
+- Preserve typography, tokens, spacing, responsiveness and accessibility.
+- Keep light and dark themes consistent.
+- Keep the existing Tailwind entry stylesheet minimal.
+- Do not introduce additional CSS files or alternative styling systems.
+- Avoid inline styles when Tailwind can express the behavior.
+- Reuse existing shared UI components and variants.
+- Do not redesign unrelated interfaces.
 
-A high-frequency update must not cause unrelated layouts, navigation, libraries, forms or queues to render unnecessarily.
+Required shared components:
 
-Use local interpolation when appropriate.
+| Purpose                           | Component           |
+| --------------------------------- | ------------------- |
+| Text, numeric and multiline input | TextField           |
+| Selection                         | SelectField         |
+| Boolean toggle                    | Switch              |
+| Range control                     | Slider              |
+| File selection                    | FileInput           |
+| Confirmation                      | ConfirmDialog       |
+| Semantic status                   | StatusBadge         |
+| Activity history status           | ActivityStatusBadge |
+| Buttons                           | Button              |
+| Counters                          | CountBadge          |
 
-Avoid global updates on every animation frame.
+Native input, select, textarea and dialog elements belong inside
+their corresponding shared primitives.
 
-Preserve active user interactions during external updates.
+Browser confirmation APIs are prohibited.
+Use StatusBadge for semantic states, not categories, metadata,
+provider names, languages or counters.
+Keep domain-specific status mappings outside generic components.
 
-## 11. Visual stability
+New primitives and architectural exceptions require justification
+and approval. Do not bypass architectural ESLint restrictions.
 
-Distinguish initial loading from background updates.
+## Validation
 
-During background updates:
+Before implementation identify state owners, affected subscribers,
+reusable components and regression risks.
 
-- Preserve existing content.
-- Preserve component identity.
-- Preserve scroll.
-- Preserve focus.
-- Preserve selection.
-- Preserve modal state.
-- Preserve form state.
-- Preserve layout dimensions.
+After implementation verify applicable scenarios:
 
-Reserve image dimensions.
+- Unnecessary renders and remounts.
+- Duplicate requests and listeners.
+- WebSocket lifecycle and reconnection.
+- Form, focus, scroll and selection preservation.
+- Loading transitions and layout stability.
+- High-frequency update isolation.
+- Responsive behavior and accessibility.
 
-Use tabular numbers for changing numeric values.
-
-Avoid unnecessary animations.
-
-Respect prefers-reduced-motion.
-
-Do not replace stable content with skeletons during background fetching.
-
-Do not recreate components to update individual properties.
-
-## 12. Design system
-
-Reuse existing components and design tokens.
-
-Maintain consistent:
-
-- Typography.
-- Colors.
-- Spacing.
-- Borders.
-- Shadows.
-- Responsive behavior.
-- Accessibility.
-- Theme behavior.
-
-Do not redesign unrelated interfaces.
-
-Define stable visual states for loading, fetching, reconnecting, error, empty and ready.
-
-## 13. Performance verification
-
-Before implementing a change:
-
-1. Identify the state owner.
-2. Identify affected subscribers.
-3. Identify potential remounts.
-4. Identify high-frequency updates.
-5. Identify existing reusable components.
-
-After implementing a change:
-
-1. Verify subscription granularity.
-2. Verify component identity.
-3. Verify loading transitions.
-4. Verify WebSocket lifecycle.
-5. Verify form stability.
-6. Verify focus and scroll preservation.
-7. Verify unrelated components remain unaffected.
-8. Profile performance when modifying high-frequency components.
-
+Add regression tests where practical.
+Profile high-frequency changes when instrumentation is available.
 Do not claim performance improvements without evidence.
 
-## 14. Regression prevention
-
-When fixing performance defects, add regression tests where practical.
-
-Validate:
-
-- Unrelated component rendering.
-- Unnecessary remounts.
-- Duplicate listeners.
-- Duplicate requests.
-- Form resets.
-- Focus loss.
-- Scroll resets.
-- Loading flickering.
-- Layout shifts.
-- High-frequency state propagation.
-
-Reuse the existing test infrastructure.
-
-## 15. Definition of done
-
-A frontend change is complete only when:
-
-- State ownership is explicit.
-- Subscriptions are granular.
-- Component responsibilities are clear.
-- Existing functionality is preserved.
-- No unnecessary state duplication exists.
-- No unnecessary remounts are introduced.
-- Visual stability is preserved.
-- Existing API contracts are respected.
-- Accessibility is preserved.
-- Relevant regression tests pass.
-- ESLint passes.
-- Prettier passes.
-- TypeScript passes.
-- Build passes.
-
-If a requirement cannot be verified, report it explicitly.
-
-Do not bypass these requirements to deliver a feature faster.
-
-## 16. Agent behavior
-
-Read this skill before modifying frontend code.
-
-Inspect existing implementations before creating new abstractions.
-
-Prefer incremental changes.
-
-Do not introduce architectural regressions.
-
-Do not duplicate existing functionality.
-
-Do not modify unrelated modules.
-
-If an implementation conflicts with this skill, correct the implementation rather than weakening the skill.
-
-This document is the canonical frontend engineering harness for all AI agents working on this project.
+Run applicable frontend quality gates defined in AGENTS.md.
+Report all unverified requirements.

@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+
+import sys
+import json
+import uuid
+import hashlib
+import subprocess
+import urllib.request
+import urllib.error
+import getpass
+from datetime import datetime, timezone
+
+SOURCE = "436e1677-6288-8103-b2b0-000be408c442"
+PROJECT = "pacleonardo97-pentelho-soundbar"
+WORKSPACE = "default"
+
+def run(args, body=None):
+    result = subprocess.run(
+        args, input=body, text=True,
+        capture_output=True, timeout=90
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f"{args[0]} failed: exit={result.returncode}"
+        )
+    return result.stdout.strip()
+
+def git(*args):
+    return run(["git", *args])
+
+def token():
+    return run([
+        "security", "find-generic-password",
+        "-a", getpass.getuser(),
+        "-s", "task-manager-notion", "-w"
+    ])
+
+def api(path, method="GET", body=None):
+    req = urllib.request.Request(
+        "https://api.notion.com/v1/" + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token(),
+            "Notion-Version": "2025-09-03",
+            "Content-Type": "application/json"
+        }
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Notion HTTP {e.code}") from None
+
+def plain(items):
+    return "".join(x.get("plain_text", "") for x in items)
+
+def prop(page, name):
+    p = page.get("properties", {}).get(name, {})
+    value = p.get(p.get("type"), {})
+    if isinstance(value, list):
+        return plain(value)
+    if isinstance(value, dict):
+        return value.get("name", "")
+    return value or ""
+
+def tasks():
+    body = {"page_size": 100}
+    while True:
+        data = api(
+            f"data_sources/{SOURCE}/query", "POST", body
+        )
+        yield from data["results"]
+        if not data["has_more"]:
+            break
+        body["start_cursor"] = data["next_cursor"]
+
+def resolve(selector):
+    matches = []
+    for page in tasks():
+        if selector.lower() in (
+            page["id"].lower(),
+            page["id"].replace("-", "").lower(),
+            str(prop(page, "Prioridade")).lower(),
+            str(prop(page, "Tarefa")).lower()
+        ):
+            matches.append(page)
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"Task selector matched {len(matches)} pages; use exact page ID"
+        )
+    return matches[0]
+
+def children(parent):
+    cursor = ""
+    while True:
+        data = api(
+            f"blocks/{parent}/children?page_size=100" + cursor
+        )
+        yield from data["results"]
+        if not data["has_more"]:
+            break
+        cursor = "&start_cursor=" + data["next_cursor"]
+
+def blocks(parent, depth=0):
+    for block in children(parent):
+        yield depth, block
+        if block.get("has_children"):
+            yield from blocks(block["id"], depth + 1)
+
+def todos(page):
+    return {
+        b["id"]: b["to_do"]
+        for _, b in blocks(page["id"])
+        if b["type"] == "to_do"
+    }
+
+def read(page):
+    print(f"TASK {page['id']} | {prop(page, 'Tarefa')}")
+    print(f"{prop(page, 'Prioridade')} | {prop(page, 'Status')}")
+    for depth, b in blocks(page["id"]):
+        kind = b["type"]
+        data = b.get(kind, {})
+        text = plain(data.get("rich_text", []))
+        prefix = "  " * depth
+        if kind == "to_do":
+            state = "x" if data["checked"] else " "
+            print(f"{prefix}[{state}] {b['id']} | {text}")
+        elif text:
+            print(prefix + text)
+
+def memory_write(path, body):
+    run([
+        "ai-memory", "write-page",
+        "--workspace", WORKSPACE,
+        "--project", PROJECT,
+        "--path", path,
+        "--kind", "fact",
+        "--tier", "episodic",
+        "--body", "-"
+    ], body)
+
+def update(page, agent):
+    if agent not in ("antigravity", "codex", "claude-code", "manual"):
+        raise RuntimeError("Unknown agent")
+
+    if sys.stdin.isatty():
+        raise RuntimeError("Provide updates through stdin")
+
+    checklist = todos(page)
+    branch = git("branch", "--show-current")
+    head = git("rev-parse", "HEAD")
+    records = []
+
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        fields = line.rstrip("\n").split("|", 2)
+        if len(fields) != 3:
+            raise RuntimeError("Expected ID|done|evidence")
+
+        block_id, state, evidence = (x.strip() for x in fields)
+        block_id = str(uuid.UUID(block_id))
+
+        if block_id not in checklist:
+            raise RuntimeError("Checkbox does not belong to task")
+        if state != "done":
+            raise RuntimeError("Only verified completion is supported")
+        if not evidence or len(evidence) > 1200:
+            raise RuntimeError("Evidence must contain 1-1200 characters")
+
+        records.append((block_id, evidence))
+
+    if not records:
+        raise RuntimeError("No updates received")
+    if len({x[0] for x in records}) != len(records):
+        raise RuntimeError("Duplicate checkbox in batch")
+
+    for block_id, evidence in records:
+        key = hashlib.sha256(
+            json.dumps([
+                page["id"], block_id, agent,
+                branch, head, evidence
+            ], ensure_ascii=False).encode()
+        ).hexdigest()[:24]
+
+        path = f"tasks/{page['id']}/{key}.md"
+        marker = f"task-sync:{key}"
+
+        item = plain(checklist[block_id]["rich_text"])
+        body = (
+            f"# {item}\n\n"
+            f"Task: {page['id']}\n"
+            f"Checkbox: {block_id}\n"
+            f"Agent: {agent}\n"
+            f"Branch: {branch}\n"
+            f"HEAD: {head}\n"
+            f"Evidence: {evidence}\n"
+            f"Event: {marker}\n"
+        )
+
+        # Stable memory path: retry replaces the same event.
+        memory_write(path, body)
+
+        # Avoid duplicating evidence when retrying.
+        existing = any(
+            marker in plain(
+                b.get(b["type"], {}).get("rich_text", [])
+            )
+            for b in children(block_id)
+        )
+
+        if not existing:
+            api(f"blocks/{block_id}/children", "PATCH", {
+                "children": [{
+                    "object": "block",
+                    "type": "paragraph",
+                    "paragraph": {
+                        "rich_text": [{
+                            "type": "text",
+                            "text": {
+                                "content": (
+                                    f"{marker} | {agent} | "
+                                    f"{branch}@{head[:12]} | {evidence}"
+                                )
+                            }
+                        }]
+                    }
+                }]
+            })
+
+        api(f"blocks/{block_id}", "PATCH", {
+            "to_do": {"checked": True}
+        })
+
+        print(f"OK {block_id} notion=1 memory=1", flush=True)
+
+
+def ensure_repository():
+    from pathlib import Path
+
+    expected = Path(__file__).resolve().parents[4]
+    actual = Path(git("rev-parse", "--show-toplevel")).resolve()
+
+    if actual != expected:
+        raise RuntimeError("Run task-sync inside its own repository")
+
+    remote = git("remote", "get-url", "origin")
+    normalized = remote.lower().rstrip("/")
+
+    if normalized.endswith(".git"):
+        normalized = normalized[:-4]
+
+    if not normalized.endswith("pacleonardo97/pentelho-soundbar"):
+        raise RuntimeError("Unexpected repository origin")
+
+
+def main():
+    ensure_repository()
+    args = sys.argv[1:]
+
+    if args == ["list"]:
+        for page in tasks():
+            print(
+                f"{page['id']} | {prop(page, 'Prioridade')} | "
+                f"{prop(page, 'Status')} | {prop(page, 'Tarefa')}"
+            )
+        return
+
+    if len(args) < 2:
+        raise RuntimeError(
+            "Usage: task-sync list | read TASK | resume TASK | "
+            "update TASK AGENT | finish TASK"
+        )
+
+    command, selector = args[:2]
+    page = resolve(selector)
+
+    if command in ("read", "resume"):
+        read(page)
+
+    elif command == "update" and len(args) == 3:
+        update(page, args[2])
+
+    elif command == "finish":
+        checklist = todos(page)
+        pending = sum(not x["checked"] for x in checklist.values())
+        print(f"CHECKED {len(checklist)-pending}/{len(checklist)}")
+        if pending or not checklist:
+            raise RuntimeError("Completion criteria pending")
+        print("READY FOR HUMAN REVIEW")
+
+    else:
+        raise RuntimeError("Invalid command")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
