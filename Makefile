@@ -2,7 +2,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := dev
 TOOLS := bash scripts/toolchain.sh
 
-.PHONY: dev dev-backend dev-frontend test test-rust test-frontend test-python check-env setup doctor versions help
+.PHONY: dev dev-backend dev-frontend test test-rust test-frontend test-e2e test-python test-containers check-env setup doctor versions help
 
 dev:
 	@set -e; \
@@ -26,8 +26,14 @@ test-rust:
 test-frontend:
 	@bash scripts/run-tests.sh frontend
 
+test-e2e:
+	@bash scripts/run-tests.sh frontend-e2e
+
 test-python:
 	@bash scripts/run-tests.sh python
+
+test-containers:
+	@bash scripts/run-tests.sh containers
 
 check-env:
 	@$(TOOLS) check all

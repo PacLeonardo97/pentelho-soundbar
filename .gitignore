@@ -35,6 +35,8 @@ dist/
 # Incremental quality tooling
 .cache/
 *.tsbuildinfo
+playwright-report/
+test-results/
 
 # Rust backend (apps/server-rust)
 /apps/server-rust/target/

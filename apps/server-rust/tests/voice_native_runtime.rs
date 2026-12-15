@@ -356,3 +356,97 @@ fn assert_runtime_persistence_rollback(
         "cache must not hide a broken replacement"
     );
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires native setup and installed Cadu model; run explicitly with --ignored"]
+fn commercial_tts_fallback_synthesizes_with_real_local_piper_provider() {
+    use soundbot_server::domain::voice::engine::{
+        ProviderCapabilities, ProviderCategory, ProviderHealth, ProviderLifecycleState,
+        SynthesisRequest, SynthesisResult, TtsProvider, VoiceError,
+    };
+    use soundbot_server::shared::error::AppError;
+    use std::os::unix::fs::symlink;
+    use std::sync::Arc;
+
+    struct FailingCommercialTts;
+    impl TtsProvider for FailingCommercialTts {
+        fn id(&self) -> &'static str {
+            "elevenlabs"
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                offline: false,
+                streaming: false,
+                supports_custom_models: false,
+                commercial_opt_in: true,
+                languages: vec!["pt-BR".to_owned()],
+                sample_rates_hz: vec![22_050],
+            }
+        }
+        fn health(&self) -> ProviderHealth {
+            ProviderHealth {
+                provider_id: "elevenlabs".to_owned(),
+                display_name: "ElevenLabs".to_owned(),
+                category: ProviderCategory::Tts,
+                state: ProviderLifecycleState::Configured,
+                capabilities: self.capabilities(),
+                latency_ms: Some(10),
+                detail: None,
+                last_error: None,
+            }
+        }
+        fn synthesize(&self, _req: &SynthesisRequest) -> Result<SynthesisResult, VoiceError> {
+            Err(VoiceError::recoverable(
+                "elevenlabs",
+                "simulated commercial 503 outage",
+            ))
+        }
+    }
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let temp = tempfile::tempdir().unwrap();
+    let piper_dir = temp.path().join("models/piper");
+    std::fs::create_dir_all(&piper_dir).unwrap();
+    for suffix in ["onnx", "onnx.json"] {
+        let src = root.join(format!("data/models/piper/pt_BR-cadu-medium.{suffix}"));
+        assert!(src.is_file(), "Cadu model file required: {}", src.display());
+        symlink(&src, piper_dir.join(format!("pt_BR-faber-medium.{suffix}"))).unwrap();
+    }
+
+    let database = soundbot_server::infrastructure::db::Database::open_in_memory().unwrap();
+    let voice =
+        soundbot_server::domain::voice::service::VoiceTriggerService::new(database, temp.path());
+    voice
+        .provider_registry()
+        .register_tts(Arc::new(FailingCommercialTts));
+
+    let mut settings = voice.repo().get_settings().unwrap();
+    settings.tts_enabled = true;
+    settings.tts_provider = "elevenlabs".to_owned();
+    settings.tts_model = "eleven_flash_v2_5".to_owned();
+    settings.tts_voice = "21m00Tcm4TlvDq8ikWAM".to_owned();
+    settings.tts_fallback_enabled = false;
+
+    let err = voice
+        .synthesize_tts_report("Sem fallback.", &settings)
+        .unwrap_err();
+    let AppError::Voice(diag) = err else {
+        panic!("expected voice diagnostic when fallback is disabled");
+    };
+    assert_eq!(diag.provider, "elevenlabs");
+
+    settings.tts_fallback_enabled = true;
+    let (synth, fallback_provider, original) = voice
+        .synthesize_tts_report("Fallback real com Piper local.", &settings)
+        .expect("commercial failure must fall back to real native Piper provider");
+    assert_eq!(fallback_provider, "piper");
+    assert_eq!(original.unwrap().provider, "elevenlabs");
+    let audio = std::fs::read(&synth.wav_path).expect("real fallback WAV must exist on disk");
+    assert!(audio.len() > 44 && &audio[..4] == b"RIFF");
+    let (pcm, _) = parse_wav_to_canonical_16k_mono(&audio).unwrap();
+    assert!(
+        pcm.len() > 4_000,
+        "real Piper fallback must synthesize non-empty PCM audio"
+    );
+}
