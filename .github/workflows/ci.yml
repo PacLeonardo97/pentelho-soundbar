@@ -189,6 +189,7 @@ jobs:
         run: python3 packages/code-quality/scripts/coverage-tools/normalize.py
 
       - name: Prepare backend quality artifacts
+        if: github.ref == 'refs/heads/main'
         working-directory: .
         shell: bash
         run: |
@@ -213,6 +214,7 @@ jobs:
             --reports rust.lcov cppcheck.xml
 
       - name: Upload backend quality artifacts
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: quality-backend-${{ github.sha }}-${{ github.run_attempt }}
@@ -295,6 +297,7 @@ jobs:
         run: npm run coverage:normalize --workspace=@soundbot/code-quality
 
       - name: Prepare frontend quality artifacts
+        if: github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
@@ -318,6 +321,7 @@ jobs:
             --reports frontend.lcov python.xml
 
       - name: Upload frontend quality artifacts
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: quality-frontend-${{ github.sha }}-${{ github.run_attempt }}
