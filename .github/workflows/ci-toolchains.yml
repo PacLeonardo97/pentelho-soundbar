@@ -1,0 +1,43 @@
+name: CI - Toolchains
+"on":
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  arm64:
+    name: Toolchains - ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/server-rust
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Check toolchain policy on ARM64
+        run: |
+          python3 -B ../../scripts/check-toolchains.py
+          python3 -B -m unittest discover -s ../../scripts/tests -p test_toolchains.py -v
+  x64:
+    name: Toolchains - x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: "true"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: setup-node
+        uses: ./.github/actions/setup-node
+      - name: setup-python
+        uses: ./.github/actions/setup-python
+      - name: Check toolchain consistency and resolver
+        run: |
+          bash scripts/toolchain.sh check node
+          bash scripts/toolchain.sh exec python python3 -B scripts/check-toolchains.py
+          bash scripts/toolchain.sh exec python python3 -B -m unittest discover -s scripts/tests -p test_toolchains.py -v

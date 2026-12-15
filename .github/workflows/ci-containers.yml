@@ -1,0 +1,15 @@
+name: CI - Containers
+"on":
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  containers:
+    name: Container policy and GHCR retention
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run consolidated container and policy suite
+        run: bash scripts/run-tests.sh containers

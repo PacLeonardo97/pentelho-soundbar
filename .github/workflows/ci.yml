@@ -1,10 +1,8 @@
 name: CI - Quality Checks
-
-on:
+"on":
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
@@ -13,381 +11,122 @@ on:
       - synchronize
       - reopened
       - ready_for_review
-
   merge_group:
     types:
       - checks_requested
-
-  workflow_dispatch:
-
+  workflow_dispatch: null
 permissions:
   contents: read
-
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
   backend:
-    name: Backend - Rust
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-
-    defaults:
-      run:
-        working-directory: apps/server-rust
-
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: "0"
-      RUST_BACKTRACE: "1"
-      RUSTFLAGS: "-D warnings"
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            pkg-config \
-            libssl-dev \
-            libsqlite3-dev \
-            libopus-dev \
-            clang \
-            cmake \
-            ffmpeg \
-            python3 \
-            patch \
-            unzip
-
-      - name: Check toolchain policy on ARM64
-        run: |
-          python3 -B ../../scripts/check-toolchains.py
-          python3 -B -m unittest discover -s ../../scripts/tests -p test_toolchains.py -v
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.1"
-          components: rustfmt, clippy
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/server-rust -> target
-          shared-key: backend-arm64
-          cache-on-failure: true
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: |
-          cargo clippy \
-            --locked \
-            --workspace \
-            --all-targets \
-            --all-features \
-            -- -D warnings
-
-      - name: Check compilation
-        run: |
-          cargo check \
-            --locked \
-            --workspace \
-            --all-targets \
-            --all-features
-
-      - name: Install native voice runtimes and public test models
-        run: |
-          bash ../../scripts/setup-native-voice.sh
-          mkdir -p data/models/piper data/models/whisper
-          curl --fail --location --retry 3 --output data/models/piper/pt_BR-cadu-medium.onnx https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx
-          curl --fail --location --retry 3 --output data/models/piper/pt_BR-cadu-medium.onnx.json https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx.json
-          curl --fail --location --retry 3 --output data/models/whisper/ggml-tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          curl --fail --location --retry 3 --output /tmp/voice-vosk-model.zip https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip
-          unzip -q /tmp/voice-vosk-model.zip -d data/models
-
-      - name: Run consolidated Rust test suite
-        working-directory: .
-        run: bash scripts/run-tests.sh rust
-
-      - name: Build production binary
-        run: cargo build --locked --release
-
-      - name: Install Rust coverage tools
-        working-directory: .
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          rustup component add llvm-tools-preview \
-            --toolchain 1.100.1
-
-          cargo install cargo-llvm-cov \
-            --version 0.9.4 \
-            --locked
-
-          cargo llvm-cov --version
-
-      - name: Install pinned Cppcheck
-        working-directory: .
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          source_dir="$RUNNER_TEMP/cppcheck-source"
-          build_dir="$RUNNER_TEMP/cppcheck-build"
-          install_dir="$RUNNER_TEMP/cppcheck-install"
-
-          git clone \
-            --depth 1 \
-            --branch 2.23.0 \
-            https://github.com/danmar/cppcheck.git \
-            "$source_dir"
-
-          test "$(git -C "$source_dir" rev-parse HEAD)" = "a49ebecab666e1a8db3341277cb72edaff372d60"
-
-          cmake \
-            -S "$source_dir" \
-            -B "$build_dir" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$install_dir" \
-            -DBUILD_GUI=OFF \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_SHARED_LIBS=OFF
-
-          cmake --build "$build_dir" --parallel 2
-          cmake --install "$build_dir"
-
-          "$install_dir/bin/cppcheck" --version \
-            | grep -Fx 'Cppcheck 2.23.0'
-
-          echo "$install_dir/bin" >> "$GITHUB_PATH"
-
-      - name: Generate Rust coverage
-        working-directory: packages/code-quality
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          bash scripts/coverage-tools/rust.sh
-
-      - name: Generate Cppcheck report
-        working-directory: packages/code-quality
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          bash scripts/analysis/cppcheck.sh
-
-      - name: Normalize backend quality reports
-        working-directory: .
-        run: python3 packages/code-quality/scripts/coverage-tools/normalize.py
-
-      - name: Prepare backend quality artifacts
-        if: github.ref == 'refs/heads/main'
-        working-directory: .
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          reports=packages/code-quality/.cache/reports
-          target="$RUNNER_TEMP/quality-backend"
-
-          mkdir "$target"
-
-          cp "$reports/rust.lcov" "$target/"
-          cp "$reports/cppcheck.xml" "$target/"
-
-          python3 packages/code-quality/scripts/coverage-tools/report-manifest.py create \
-            --directory "$target" \
-            --manifest "$target/backend-manifest.json" \
-            --repository "$GITHUB_REPOSITORY" \
-            --ref "$GITHUB_REF" \
-            --sha "$GITHUB_SHA" \
-            --run-id "$GITHUB_RUN_ID" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --reports rust.lcov cppcheck.xml
-
-      - name: Upload backend quality artifacts
-        if: github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: quality-backend-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/quality-backend/
-          if-no-files-found: error
-          retention-days: 7
-
+    name: Rust
+    uses: ./.github/workflows/ci-rust.yml
   frontend:
-    name: Frontend - React
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-
-    env:
-      CI: "true"
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24.20.0"
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Verify bundled npm
-        run: test "$(npm --version)" = "11.19.0"
-
-      - name: Check toolchain consistency and resolver
-        run: |
-          bash scripts/toolchain.sh check node
-          bash scripts/toolchain.sh exec python python3 -B scripts/check-toolchains.py
-          bash scripts/toolchain.sh exec python python3 -B -m unittest discover -s scripts/tests -p test_toolchains.py -v
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Check formatting
-        run: npm exec -- prettier --check apps/web packages
-
-      - name: Run ESLint
-        run: npm run lint --workspace=@soundbot/web -- --max-warnings=0
-
-      - name: Run TypeScript type checking
-        run: npm run typecheck --workspace=@soundbot/web
-
-      - name: Set up Python for coverage and quality suite
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12.14"
-
-      - name: Prepare Rust tools for Python integration tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.100.1
-          cargo install cargo-watch --version 8.5.3 --locked
-          cargo watch --version
-
-      - name: Install Python coverage dependencies
-        run: npm run setup --workspace=@soundbot/code-quality
-
-      - name: Install Playwright Chromium
-        run: npx --workspace=@soundbot/web playwright install --with-deps chromium
-
-      - name: Generate frontend coverage (Vitest)
-        run: npm run coverage:frontend --workspace=@soundbot/code-quality
-
-      - name: Run Playwright E2E suite
-        run: bash scripts/run-tests.sh frontend-e2e
-
-      - name: Run complete Python suite and coverage
-        run: |
-          bash scripts/run-tests.sh python
-          npm run coverage:python --workspace=@soundbot/code-quality
-
-      - name: Normalize frontend and Python reports
-        run: npm run coverage:normalize --workspace=@soundbot/code-quality
-
-      - name: Prepare frontend quality artifacts
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          reports=packages/code-quality/.cache/reports
-          target="$RUNNER_TEMP/quality-frontend"
-
-          mkdir "$target"
-
-          cp "$reports/frontend.lcov" "$target/"
-          cp "$reports/python.xml" "$target/"
-
-          python3 packages/code-quality/scripts/coverage-tools/report-manifest.py create \
-            --directory "$target" \
-            --manifest "$target/frontend-manifest.json" \
-            --repository "$GITHUB_REPOSITORY" \
-            --ref "$GITHUB_REF" \
-            --sha "$GITHUB_SHA" \
-            --run-id "$GITHUB_RUN_ID" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --reports frontend.lcov python.xml
-
-      - name: Upload frontend quality artifacts
-        if: github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: quality-frontend-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/quality-frontend/
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Build production application
-        run: npm run build --workspace=@soundbot/web
-
+    name: Frontend
+    uses: ./.github/workflows/ci-frontend.yml
+  python:
+    name: Python
+    uses: ./.github/workflows/ci-python.yml
+  cpp:
+    name: C++
+    uses: ./.github/workflows/ci-cpp.yml
+  e2e:
+    name: Playwright
+    uses: ./.github/workflows/ci-e2e.yml
   containers:
-    name: Container policy and GHCR retention
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Run consolidated container and policy suite
-        run: bash scripts/run-tests.sh containers
-
+    name: Containers
+    uses: ./.github/workflows/ci-containers.yml
+  toolchains:
+    name: Toolchains
+    uses: ./.github/workflows/ci-toolchains.yml
   quality-gate:
     name: Quality Gate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-
     needs:
       - backend
       - frontend
+      - python
+      - cpp
+      - e2e
       - containers
-
+      - toolchains
     if: ${{ always() }}
-
     steps:
-      - name: Verify quality checks
+      - name: Verify all quality checks
         env:
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
+          PYTHON_RESULT: ${{ needs.python.result }}
+          CPP_RESULT: ${{ needs.cpp.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
           CONTAINERS_RESULT: ${{ needs.containers.result }}
-
+          TOOLCHAINS_RESULT: ${{ needs.toolchains.result }}
         run: |
           set -euo pipefail
 
-          echo "Backend: $BACKEND_RESULT"
-          echo "Frontend: $FRONTEND_RESULT"
+          failed=0
 
+          echo "backend: $BACKEND_RESULT"
           if [[ "$BACKEND_RESULT" != "success" ]]; then
-            echo "::error::Backend quality checks failed."
-            exit 1
+            echo "::error::backend quality checks failed."
+            failed=1
           fi
 
+          echo "frontend: $FRONTEND_RESULT"
           if [[ "$FRONTEND_RESULT" != "success" ]]; then
-            echo "::error::Frontend quality checks failed."
-            exit 1
+            echo "::error::frontend quality checks failed."
+            failed=1
           fi
 
+          echo "python: $PYTHON_RESULT"
+          if [[ "$PYTHON_RESULT" != "success" ]]; then
+            echo "::error::python quality checks failed."
+            failed=1
+          fi
+
+          echo "cpp: $CPP_RESULT"
+          if [[ "$CPP_RESULT" != "success" ]]; then
+            echo "::error::cpp quality checks failed."
+            failed=1
+          fi
+
+          echo "e2e: $E2E_RESULT"
+          if [[ "$E2E_RESULT" != "success" ]]; then
+            echo "::error::e2e quality checks failed."
+            failed=1
+          fi
+
+          echo "containers: $CONTAINERS_RESULT"
           if [[ "$CONTAINERS_RESULT" != "success" ]]; then
-            echo "::error::Container policy/retention checks failed."
-            exit 1
+            echo "::error::containers quality checks failed."
+            failed=1
           fi
 
-          echo "All quality checks passed successfully."
+          echo "toolchains: $TOOLCHAINS_RESULT"
+          if [[ "$TOOLCHAINS_RESULT" != "success" ]]; then
+            echo "::error::toolchains quality checks failed."
+            failed=1
+          fi
 
+          exit "$failed"
+  artifacts:
+    name: Quality artifacts
+    needs:
+      - quality-gate
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-artifacts.yml
   deploy-production:
     name: Deploy approved main revision
-    needs: [backend, frontend, containers, quality-gate]
-    if: ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    needs:
+      - quality-gate
+      - artifacts
+    if:
+      ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      }}
     permissions:
       contents: read
       packages: write

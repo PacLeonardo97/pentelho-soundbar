@@ -1,0 +1,14 @@
+name: setup-node
+description: Install the pinned Node.js and npm toolchain
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 24.20.0
+        cache: npm
+        cache-dependency-path: package-lock.json
+    - name: Verify bundled npm
+      run: test "$(npm --version)" = "11.19.0"
+      shell: bash
