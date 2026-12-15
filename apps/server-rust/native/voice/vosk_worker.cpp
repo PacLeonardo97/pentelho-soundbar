@@ -69,10 +69,14 @@ static Json recognize(VoskModel *model, float rate, const Json &request) {
         if (!request["grammar"].is_array() || request["grammar"].size() > 1024) {
             throw std::runtime_error("Invalid recognition grammar");
         }
-        for (const auto &phrase : request["grammar"]) {
-            if (!phrase.is_string() || phrase.get_ref<const std::string &>().size() > 1024) {
-                throw std::runtime_error("Invalid recognition phrase");
-            }
+        const bool has_invalid_phrase = std::any_of(
+            request["grammar"].begin(),
+            request["grammar"].end(),
+            [](const Json &phrase) {
+                return !phrase.is_string() || phrase.get_ref<const std::string &>().size() > 1024;
+            });
+        if (has_invalid_phrase) {
+            throw std::runtime_error("Invalid recognition phrase");
         }
         grammar = request["grammar"].dump();
     }

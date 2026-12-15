@@ -339,6 +339,8 @@ while True:
             worker.write_text(worker.read_text().replace("sys.exit(0)", f"sys.exit({child_status})"))
             pid, fd = pty.fork()
             if pid == 0:
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    signal.signal(sig, signal.SIG_DFL)
                 os.execv("/bin/bash", ["bash", str(TOOLCHAIN), "exec", "python", sys.executable, str(worker), str(ready), str(received)])
             original = termios.tcgetattr(fd)
             output = bytearray()

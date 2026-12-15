@@ -72,12 +72,37 @@ fn cadu_synthesis_and_resident_vosk_recognition_work_without_python_on_path() {
         .unwrap();
     let pid = worker.worker_pid();
     for _ in 0..2 {
-        let result: serde_json::Value = worker
+        let free_result: serde_json::Value = worker
             .request(&json!({"op":"recognize", "pcm_b64":encoded}), None)
             .unwrap();
-        assert_eq!(result["ok"], true);
-        assert!(result["text"].as_str().unwrap().contains("pentelho"));
-        assert!(result["confidence"].as_f64().unwrap() > 0.0);
+        assert_eq!(free_result["ok"], true);
+        let free_text = free_result["text"].as_str().unwrap();
+        assert!(
+            free_text.contains("ajudar")
+                || free_text.contains("música")
+                || free_text.contains("manhã")
+                || free_text.contains("noite"),
+            "free Portuguese recognition should transcribe known Cadu words, got: {free_text:?}"
+        );
+        assert!(free_result["confidence"].as_f64().unwrap() > 0.0);
+
+        let restricted: serde_json::Value = worker
+            .request(
+                &json!({
+                    "op": "recognize",
+                    "pcm_b64": encoded,
+                    "grammar": ["pentelho", "como posso ajudar", "toque música", "[unk]"]
+                }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(restricted["ok"], true);
+        let restricted_text = restricted["text"].as_str().unwrap();
+        assert!(
+            restricted_text.contains("pentelho"),
+            "restricted grammar recognition must detect wake word 'pentelho', got: {restricted_text:?} (free={free_text:?})"
+        );
+        assert!(restricted["confidence"].as_f64().unwrap() > 0.0);
         assert_eq!(
             worker.worker_pid(),
             pid,

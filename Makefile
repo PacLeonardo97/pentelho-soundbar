@@ -2,7 +2,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := dev
 TOOLS := bash scripts/toolchain.sh
 
-.PHONY: dev dev-backend dev-frontend check-env setup doctor versions help
+.PHONY: dev dev-backend dev-frontend test test-rust test-frontend test-python check-env setup doctor versions help
 
 dev:
 	@set -e; \
@@ -16,6 +16,18 @@ dev-backend:
 
 dev-frontend:
 	@$(TOOLS) exec node node_modules/.bin/turbo run dev --filter=@soundbot/web --ui=tui
+
+test:
+	@bash scripts/run-tests.sh all
+
+test-rust:
+	@bash scripts/run-tests.sh rust
+
+test-frontend:
+	@bash scripts/run-tests.sh frontend
+
+test-python:
+	@bash scripts/run-tests.sh python
 
 check-env:
 	@$(TOOLS) check all

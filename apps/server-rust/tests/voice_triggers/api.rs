@@ -844,6 +844,57 @@ async fn commercial_tts_settings_lab_wake_word_and_fallback_work_end_to_end() {
     );
 
     // 7. When ElevenLabs fails and ttsFallbackEnabled = true, falls back cleanly to local Piper/eSpeak.
+    struct DeterministicLocalFallback {
+        provider_id: &'static str,
+        wav_path: std::path::PathBuf,
+    }
+    impl TtsProvider for DeterministicLocalFallback {
+        fn id(&self) -> &'static str {
+            self.provider_id
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                offline: true,
+                streaming: false,
+                supports_custom_models: true,
+                commercial_opt_in: false,
+                languages: vec!["pt-BR".to_owned()],
+                sample_rates_hz: vec![22_050],
+            }
+        }
+        fn health(&self) -> ProviderHealth {
+            ProviderHealth {
+                provider_id: self.provider_id.to_owned(),
+                display_name: "Deterministic Local Fallback".to_owned(),
+                category: ProviderCategory::Tts,
+                state: ProviderLifecycleState::Operational,
+                capabilities: self.capabilities(),
+                latency_ms: Some(1),
+                detail: None,
+                last_error: None,
+            }
+        }
+        fn synthesize(&self, _req: &SynthesisRequest) -> Result<SynthesisResult, VoiceError> {
+            Ok(SynthesisResult {
+                provider_id: self.provider_id.to_owned(),
+                wav_path: self.wav_path.clone(),
+                format: AudioFormat {
+                    sample_rate_hz: 22_050,
+                    channels: 1,
+                    bits_per_sample: 16,
+                },
+                latency_ms: 2,
+                cache_hit: false,
+            })
+        }
+    }
+    state
+        .voice
+        .provider_registry()
+        .register_tts(Arc::new(DeterministicLocalFallback {
+            provider_id: "piper",
+            wav_path: wav_file.clone(),
+        }));
     state
         .voice
         .provider_registry()

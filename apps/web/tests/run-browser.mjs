@@ -11,10 +11,12 @@ const fixtures = process.argv[2]
   ? [process.argv[2]]
   : ["torrent-form", "modal-browser", "voice-provider", "kws-models"];
 const candidates = [
+  process.env.CHROME_BIN,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
   "/usr/bin/google-chrome",
-];
+].filter(Boolean);
 
 let browserPath;
 
@@ -29,6 +31,37 @@ for (const path of candidates) {
 }
 
 if (!browserPath) throw new Error("Chrome/Chromium is required for the browser regression test");
+
+const isUnix = process.platform !== "win32";
+const isLinux = process.platform === "linux";
+
+async function terminateProcessGroup(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+
+  const exited = new Promise((resolve) => {
+    child.once("exit", resolve);
+  });
+
+  const sendSignal = (sig) => {
+    try {
+      if (isUnix && child.pid) {
+        process.kill(-child.pid, sig);
+      } else {
+        child.kill(sig);
+      }
+    } catch {
+      /* Process already exited. */
+    }
+  };
+
+  sendSignal("SIGTERM");
+
+  const graceful = await Promise.race([exited.then(() => true), delay(3000).then(() => false)]);
+  if (!graceful) {
+    sendSignal("SIGKILL");
+    await Promise.race([exited, delay(2000)]);
+  }
+}
 
 const temporary = await mkdtemp(join(tmpdir(), "soundbot-torrent-browser-"));
 const reserve = createServer();
@@ -46,37 +79,72 @@ const vite = spawn(
     "--port",
     String(port),
   ],
-  { cwd: workspace, stdio: "ignore" },
+  { cwd: workspace, detached: isUnix, stdio: "ignore" },
 );
-const chrome = spawn(
-  browserPath,
-  [
-    "--headless",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${temporary}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "about:blank",
-  ],
-  { stdio: "ignore" },
-);
+
+const chromeArgs = [
+  "--headless=new",
+  "--remote-debugging-port=0",
+  `--user-data-dir=${temporary}`,
+  "--no-first-run",
+  "--no-default-browser-check",
+  "--disable-gpu",
+  "--disable-dev-shm-usage",
+  "--disable-crash-reporter",
+  "--disable-breakpad",
+  ...(isLinux ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
+  "about:blank",
+];
+
+let chromeStderr = "";
+let stderrDebugPort;
+const chrome = spawn(browserPath, chromeArgs, {
+  detached: isUnix,
+  stdio: ["ignore", "ignore", "pipe"],
+});
+
+chrome.stderr?.on("data", (chunk) => {
+  const text = chunk.toString("utf8");
+  chromeStderr += text;
+
+  const match = text.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+  if (match) stderrDebugPort = Number(match[1]);
+});
 
 let socket;
 try {
   let debugPort;
 
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (stderrDebugPort) {
+      debugPort = stderrDebugPort;
+      break;
+    }
+
+    if (chrome.exitCode !== null) {
+      throw new Error(
+        `Chrome exited prematurely with code ${chrome.exitCode}: ${chromeStderr.trim()}`,
+      );
+    }
+
     try {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- Private mkdtemp browser profile created in this test script.
       const activePort = await readFile(join(temporary, "DevToolsActivePort"), "utf8");
-      debugPort = Number(activePort.split("\n")[0]);
-      break;
+      const parsed = Number(activePort.split("\n")[0]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        debugPort = parsed;
+        break;
+      }
     } catch {
-      await delay(100);
+      /* Wait for DevToolsActivePort or stderr banner. */
     }
+
+    await delay(100);
   }
 
-  if (!debugPort) throw new Error("Chrome did not start");
+  if (!debugPort) {
+    throw new Error(`Chrome did not start within timeout. stderr: ${chromeStderr.trim()}`);
+  }
 
   const pages = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
   socket = new WebSocket(pages.find((page) => page.type === "page").webSocketDebuggerUrl);
@@ -149,8 +217,6 @@ try {
   }
 } finally {
   socket?.close();
-  chrome.kill("SIGTERM");
-  vite.kill("SIGTERM");
-  await delay(300);
+  await Promise.all([terminateProcessGroup(chrome), terminateProcessGroup(vite)]);
   await rm(temporary, { recursive: true, force: true });
 }

@@ -331,6 +331,31 @@ async fn request(url: &str, method: &str, range: Option<&str>) -> (u16, Vec<u8>)
     (status, bytes[split + 4..].to_vec())
 }
 
+async fn assert_bridge_closed(address: &str, bridge_url: &str) {
+    // Bridge::shutdown() drops TcpListener and joins all request tasks before returning.
+    // Guard against Linux TCP simultaneous-open self-connect (local_addr == peer_addr)
+    // or immediate ephemeral port reuse by another concurrent test.
+    if let Ok(stream) = TcpStream::connect(address).await {
+        if stream.local_addr().ok() == stream.peer_addr().ok() {
+            assert!(
+                TcpStream::connect(address).await.is_err(),
+                "listener must be closed after Bridge::shutdown()"
+            );
+        } else {
+            drop(stream);
+            let probe =
+                tokio::time::timeout(Duration::from_secs(2), request(bridge_url, "HEAD", None))
+                    .await;
+            if let Ok((status, _)) = probe {
+                assert_ne!(
+                    status, 200,
+                    "bridge capability path must not respond 200 after shutdown"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -403,8 +428,8 @@ async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
         let throughput =
             f64::from(u32::try_from(data.len()).unwrap()) / transfer_start.elapsed().as_secs_f64();
         eprintln!("consumer_torrent_full_get_bytes_per_second={throughput:.0}");
-        let address = bridge
-            .url()
+        let bridge_url = bridge.url().to_owned();
+        let address = bridge_url
             .strip_prefix("http://")
             .unwrap()
             .split('/')
@@ -412,7 +437,7 @@ async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
             .unwrap()
             .to_owned();
         bridge.shutdown().await.unwrap();
-        assert!(TcpStream::connect(address).await.is_err());
+        assert_bridge_closed(&address, &bridge_url).await;
         eprintln!(
             "consumer_torrent startup_and_ranges_ms={} seek_us={} logical_reserved_bytes={}",
             start.elapsed().as_millis(),
