@@ -159,3 +159,47 @@ fn stage0_tts_baseline_rejects_empty_text_and_unknown_provider() {
     };
     assert!(tts.synthesize(&unknown).is_err());
 }
+
+#[test]
+fn disabled_tts_fallback_calls_only_the_original_provider_and_preserves_diagnostic() {
+    let tts = Arc::new(RecordingTts {
+        calls: Mutex::new(Vec::new()),
+        fail_piper: true,
+    });
+    let service = VoiceTriggerService::with_adapters(
+        Database::open_in_memory().unwrap(),
+        Arc::new(MockVoskRecognizer::new("", 0.0)),
+        tts.clone(),
+        Arc::new(UnavailableAudioDecoder),
+    );
+    let settings = VoiceSettings {
+        tts_provider: "piper".into(),
+        tts_model: "missing-model".into(),
+        tts_voice: "voice".into(),
+        tts_fallback_enabled: false,
+        ..VoiceSettings::default()
+    };
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let captured = observed.clone();
+    service.set_diagnostic_observer(move |error, fallback| {
+        captured
+            .lock()
+            .unwrap()
+            .push((error.correlation_id.clone(), fallback.map(str::to_owned)));
+    });
+    let error = service
+        .synthesize_tts_report("test", &settings)
+        .unwrap_err();
+    let AppError::Voice(error) = error else {
+        panic!("structured diagnostic expected")
+    };
+    let calls = tts.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].provider, "piper");
+    assert_eq!(error.provider, "piper");
+    assert_eq!(error.model.as_deref(), Some("missing-model"));
+    assert_eq!(
+        *observed.lock().unwrap(),
+        vec![(error.correlation_id.clone(), None)]
+    );
+}

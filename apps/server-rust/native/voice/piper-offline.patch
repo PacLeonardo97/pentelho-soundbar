@@ -1,0 +1,123 @@
+--- a/libpiper/src/piper.cpp
++++ b/libpiper/src/piper.cpp
+@@ -1,4 +1,6 @@
++#ifndef BUILDING_LIBPIPER
+ #define BUILDING_LIBPIPER
++#endif
+ #include "piper.h"
+ #include "piper_impl.hpp"
+ 
+@@ -86,6 +88,7 @@
+     -> struct piper_synthesizer * {
+   // onnx
+   static Ort::Env ort_env{ORT_LOGGING_LEVEL_WARNING, "piper"};
++  ort_env.DisableTelemetryEvents(); // soundbot: offline runtime
+ 
+   if (options == nullptr) {
+     return nullptr;
+--- a/libpiper/src/main/utils/wavfile.cpp
++++ b/libpiper/src/main/utils/wavfile.cpp
+@@ -1,6 +1,9 @@
+ #include "wavfile.hpp"
+ #include "wav_headers.hpp"
++#include <algorithm>
++#include <cmath>
+ #include <cstdint>
++#include <vector>
+ #include <limits>
+ #include <stdexcept>
+ 
+@@ -27,14 +30,19 @@
+         writeWavStreamHeader(stream, sampleRate);
+       }
+       const auto bytes =
+-          static_cast<std::uint64_t>(chunk.num_samples) * sizeof(float);
++          static_cast<std::uint64_t>(chunk.num_samples) * sizeof(std::int16_t);
+       if (seekable) {
+         if (bytes > maxDataBytes - dataBytes) {
+           throw std::runtime_error("Piper audio exceeds the WAV size limit");
+         }
+         dataBytes += static_cast<std::uint32_t>(bytes);
+       }
+-      stream.write(reinterpret_cast<const char *>(chunk.samples),
++      std::vector<std::int16_t> pcm(chunk.num_samples);
++      for (std::size_t i = 0; i < chunk.num_samples; ++i) {
++        const auto sample = std::isfinite(chunk.samples[i]) ? chunk.samples[i] : 0.0F;
++        pcm[i] = static_cast<std::int16_t>(std::clamp(sample, -1.0F, 1.0F) * 32767.0F);
++      }
++      stream.write(reinterpret_cast<const char *>(pcm.data()),
+                    static_cast<std::streamsize>(bytes));
+     }
+   } while (status != PIPER_DONE);
+--- a/libpiper/src/main/utils/wav_headers.cpp
++++ b/libpiper/src/main/utils/wav_headers.cpp
+@@ -21,20 +21,20 @@
+ 
+   // Subchunk1ID
+   stream.write("fmt ", 4);
+-  // Subchunk1Size = 16 for PCM/IEEE_FLOAT
++  // Subchunk1Size = 16 for PCM
+   writeNumber<uint32_t>(16, stream); // NOLINT(readability-magic-numbers)
+-  // AudioFormat = 3 (IEEE float)
+-  writeNumber<uint16_t>(3, stream);
++  // AudioFormat = 1 (PCM)
++  writeNumber<uint16_t>(1, stream);
+   // NumChannels = 1 (mono)
+   writeNumber<uint16_t>(1, stream);
+   // SampleRate
+   writeNumber<uint32_t>(sample_rate, stream);
+   // ByteRate = SampleRate * NumChannels * BitsPerSample/8
+-  writeNumber<uint32_t>(sample_rate * 4, stream);
++  writeNumber<uint32_t>(sample_rate * 2, stream);
+   // BlockAlign = NumChannels * BitsPerSample/8
+-  writeNumber<uint16_t>(4, stream);
+-  // BitsPerSample = 32
+-  writeNumber<uint16_t>(32, stream); // NOLINT(readability-magic-numbers)
++  writeNumber<uint16_t>(2, stream);
++  // BitsPerSample = 16
++  writeNumber<uint16_t>(16, stream); // NOLINT(readability-magic-numbers)
+ 
+   // Subchunk2ID
+   stream.write("data", 4);
+--- a/libpiper/CMakeLists.txt
++++ b/libpiper/CMakeLists.txt
+@@ -46,6 +46,7 @@
+ # 021e465, which defines it as 0 when the compiler lacks it. Drop this once the
+ # pinned commit includes that fix.
+ set(ESPEAKNG_PATCH_SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/espeak_ng_patch.cmake)
++configure_file(${CMAKE_CURRENT_SOURCE_DIR}/dependency-hardening.cmake ${CMAKE_CURRENT_BINARY_DIR}/dependency-hardening.cmake COPYONLY)
+ file(WRITE ${ESPEAKNG_PATCH_SCRIPT} [=[
+ foreach(header unistd endian getopt)
+     set(path "${ESPEAKNG_SOURCE_DIR}/src/include/compat/${header}.h")
+@@ -75,11 +76,15 @@
+     string(REPLACE "\n  ipa ${mnemonic}\n" "\n" content "${content}")
+ endforeach()
+ file(WRITE "${path}" "${content}")
++set(VOICE_NATIVE_DEP "espeak")
++set(VOICE_NATIVE_SOURCE "${ESPEAKNG_SOURCE_DIR}")
++include("${CMAKE_CURRENT_LIST_DIR}/dependency-hardening.cmake")
+ ]=])
+ 
+ ExternalProject_Add(espeak_ng_external
+-    GIT_REPOSITORY https://github.com/espeak-ng/espeak-ng.git
+-    GIT_TAG 212928b394a96e8fd2096616bfd54e17845c48f6  # 2025-Mar-22
++    URL https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/212928b394a96e8fd2096616bfd54e17845c48f6
++    URL_HASH SHA256=1f201cabc73e569a7cb434d40d3b30980f923010f8ecd4d1c4ae94691ac2888a
++    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+     PREFIX ${ESPEAKNG_BUILD_DIR}
+     PATCH_COMMAND ${CMAKE_COMMAND} -DESPEAKNG_SOURCE_DIR=<SOURCE_DIR> -P ${ESPEAKNG_PATCH_SCRIPT}
+     CMAKE_ARGS
+@@ -150,9 +155,10 @@
+ endif()
+ 
+ ExternalProject_Add(openjtalk_external
+-    GIT_REPOSITORY https://github.com/tsukumijima/open_jtalk.git
+-    # master as of 2026-09-12; re-pin deliberately on update
+-    GIT_TAG 4a1ef70897689d2ee6b8f9be35454a3a4b15b289
++    URL https://codeload.github.com/tsukumijima/open_jtalk/tar.gz/4a1ef70897689d2ee6b8f9be35454a3a4b15b289
++    URL_HASH SHA256=aede59240df519019d344b0501d50230b566bdb97f795ee4f51b8a0930ed3754
++    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
++    PATCH_COMMAND ${CMAKE_COMMAND} -DVOICE_NATIVE_DEP=jtalk -DVOICE_NATIVE_SOURCE=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/dependency-hardening.cmake
+     PREFIX ${OPENJTALK_BUILD_DIR}
+     SOURCE_SUBDIR src
+     CMAKE_ARGS

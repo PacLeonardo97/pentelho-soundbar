@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "heartbeatMs": 10000,
+  "auditTimeoutMs": 300000,
+  "audits": [
+    {
+      "id": "npm",
+      "name": "npm audit",
+      "manifests": ["package.json", "package-lock.json"]
+    },
+    {
+      "id": "rust",
+      "name": "Cargo Audit",
+      "manifests": ["apps/server-rust/Cargo.toml", "apps/server-rust/Cargo.lock"]
+    },
+    {
+      "id": "python",
+      "name": "Python Audit",
+      "manifests": ["packages/code-quality/requirements.txt"]
+    }
+  ]
+}

@@ -1,7 +1,12 @@
+export { ConfirmDialog, type ConfirmDialogProps } from "../ConfirmDialog";
+export { FileInput, type FileInputProps } from "../FileInput";
+export { Slider, type SliderProps } from "../Slider";
+export { StatusBadge, type StatusBadgeProps, type StatusBadgeTone } from "../StatusBadge";
 export { Switch, type SwitchProps } from "../Switch";
 export { TextField, type TextFieldProps } from "../TextField";
+export { Accordion, type AccordionProps } from "./Accordion";
 export { Alert } from "./Alert";
-export { Button } from "./Button";
+export { Button, type ButtonProps } from "./Button";
 export { CountBadge } from "./CountBadge";
 export { Empty } from "./Empty";
 export { PageHeader } from "./PageHeader";

@@ -1,0 +1,20 @@
+{
+  "name": "@soundbot/code-quality",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "bash scripts/dev.sh",
+    "analyze": "node scripts/analysis/analyze.mjs",
+    "analyze:cpp": "bash scripts/analysis/cppcheck.sh",
+    "check:tools": "bash scripts/shared/check-tools.sh",
+    "setup": "bash scripts/shared/setup.sh",
+    "coverage:frontend": "bash scripts/coverage-tools/frontend.sh",
+    "coverage:rust": "bash scripts/coverage-tools/rust.sh",
+    "coverage:python": "bash scripts/coverage-tools/python.sh",
+    "coverage": "npm run coverage:frontend && npm run coverage:rust && npm run coverage:python",
+    "coverage:normalize": "bash scripts/coverage-tools/normalize.sh",
+    "watch": "node scripts/analysis/watcher.mjs",
+    "security": "node scripts/security/security.mjs",
+    "security:force": "node scripts/security/security.mjs --force"
+  }
+}

@@ -8,6 +8,7 @@
 pub mod audio_convert;
 pub mod cache;
 pub mod contracts;
+pub mod errors;
 pub mod model_manager;
 pub mod registry;
 pub mod session;

@@ -331,6 +331,56 @@ async fn request(url: &str, method: &str, range: Option<&str>) -> (u16, Vec<u8>)
     (status, bytes[split + 4..].to_vec())
 }
 
+async fn assert_bridge_closed(address: &str, mut inflight: TcpStream) {
+    // 1. Prove active request tasks were terminated by Bridge::shutdown():
+    //    the in-flight socket must reach EOF or connection reset promptly.
+    let mut buf = [0u8; 64];
+    let closed_result = tokio::time::timeout(Duration::from_secs(2), inflight.read(&mut buf))
+        .await
+        .expect("in-flight bridge connection must close promptly after Bridge::shutdown()");
+    match closed_result {
+        Ok(0) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        other => panic!("expected in-flight bridge connection to close cleanly, got {other:?}"),
+    }
+    drop(inflight);
+
+    // 2. Prove the original TcpListener socket was released by the OS kernel:
+    //    binding the exact loopback address must succeed (EADDRINUSE if still listening).
+    let target_addr: SocketAddr = address.parse().expect("valid bridge socket address");
+    let probe_listener = tokio::net::TcpListener::bind(target_addr)
+        .await
+        .expect("original bridge listener must be closed after Bridge::shutdown()");
+    drop(probe_listener);
+
+    // 3. Prove connecting from a guaranteed distinct local port is refused,
+    //    mathematically preventing Linux TCP simultaneous-open self-connect.
+    let client_socket = loop {
+        let candidate = tokio::net::TcpSocket::new_v4().expect("create ipv4 tcp socket");
+        candidate
+            .bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind distinct ephemeral local port");
+        if candidate.local_addr().expect("local addr") != target_addr {
+            break candidate;
+        }
+    };
+    let err = client_socket
+        .connect(target_addr)
+        .await
+        .expect_err("connecting to closed bridge address must fail");
+    assert_eq!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionRefused,
+        "expected ConnectionRefused on closed bridge address, got {err:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -403,16 +453,18 @@ async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
         let throughput =
             f64::from(u32::try_from(data.len()).unwrap()) / transfer_start.elapsed().as_secs_f64();
         eprintln!("consumer_torrent_full_get_bytes_per_second={throughput:.0}");
-        let address = bridge
-            .url()
+        let bridge_url = bridge.url().to_owned();
+        let address = bridge_url
             .strip_prefix("http://")
             .unwrap()
             .split('/')
             .next()
             .unwrap()
             .to_owned();
+        let mut inflight = TcpStream::connect(&address).await.unwrap();
+        inflight.write_all(b"GET /").await.unwrap();
         bridge.shutdown().await.unwrap();
-        assert!(TcpStream::connect(address).await.is_err());
+        assert_bridge_closed(&address, inflight).await;
         eprintln!(
             "consumer_torrent startup_and_ranges_ms={} seek_us={} logical_reserved_bytes={}",
             start.elapsed().as_millis(),

@@ -40,6 +40,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 uuid = { version = "1.16", features = ["serde", "v4", "v7"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 whisper-rs = { version = "0.16", features = ["tracing_backend"] }
 
 [dev-dependencies]
@@ -71,3 +72,10 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 struct_excessive_bools = "allow"
+
+# Preserve optimized media execution and panic unwinding/backtraces. Thin LTO
+# removes cross-crate dead code; debug-only sections are not runtime payload.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

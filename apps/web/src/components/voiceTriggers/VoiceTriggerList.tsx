@@ -1,11 +1,22 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Copy, Pencil, Plus, Trash2 } from "lucide-react";
+import { useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { voiceActionLabels } from "../../features/voice-triggers/model";
 import { useApi } from "../../hooks/useApi";
 import type { VoiceTrigger } from "../../types/voiceTriggers";
-import { Alert, Button, CountBadge, Empty, Panel, SectionHeading, Switch } from "../ui";
+import {
+  Alert,
+  Button,
+  ConfirmDialog,
+  CountBadge,
+  Empty,
+  Panel,
+  SectionHeading,
+  StatusBadge,
+  Switch,
+} from "../ui";
 
 export function VoiceTriggerList({
   onCreate,
@@ -14,6 +25,8 @@ export function VoiceTriggerList({
   onCreate: () => void;
   onEdit: (trigger: VoiceTrigger) => void;
 }) {
+  const [triggerToDelete, setTriggerToDelete] = useState<VoiceTrigger | null>(null);
+
   const client = useQueryClient();
   const { data: triggers, error } = useApi<VoiceTrigger[]>("/voice-triggers");
   const refresh = () => client.invalidateQueries({ queryKey: ["/voice-triggers"], exact: true });
@@ -24,7 +37,20 @@ export function VoiceTriggerList({
   });
   const duplicate = useMutation({ mutationFn: voiceTriggerApi.duplicate, onSuccess: refresh });
   const remove = useMutation({ mutationFn: voiceTriggerApi.remove, onSuccess: refresh });
-  const mutationError = change.error ?? duplicate.error ?? remove.error;
+  const mutationError = change.error ?? duplicate.error;
+
+  const sortedTriggers =
+    triggers && Array.isArray([...triggers])
+      ? [...triggers].sort((a, b) => {
+          if (a.enabled !== b.enabled) {
+            return a.enabled ? -1 : 1;
+          }
+
+          return a.name.localeCompare(b.name, "pt-BR", {
+            sensitivity: "base",
+          });
+        })
+      : [];
 
   return (
     <Panel aria-labelledby="voice-trigger-list-title">
@@ -53,7 +79,7 @@ export function VoiceTriggerList({
         <Empty>Nenhum trigger cadastrado. Crie o primeiro para começar.</Empty>
       ) : (
         <ul className="grid gap-3">
-          {triggers.map((trigger) => (
+          {sortedTriggers.map((trigger) => (
             <li
               key={trigger.id}
               className="rounded-xl border border-[#2c3749] bg-[#111a29] p-4 sm:p-5"
@@ -69,11 +95,7 @@ export function VoiceTriggerList({
                           ? "Contém"
                           : "Com parâmetros"}
                     </span>
-                    {!trigger.enabled && (
-                      <span className="rounded-full border border-slate-600 px-2 py-0.5 text-xs text-slate-400">
-                        Desativado
-                      </span>
-                    )}
+                    {!trigger.enabled && <StatusBadge tone="neutral">Desativado</StatusBadge>}
                   </div>
                   {trigger.description && (
                     <p className="mt-1 text-sm leading-relaxed text-slate-400">
@@ -133,8 +155,8 @@ export function VoiceTriggerList({
                     aria-label={`Excluir ${trigger.name}`}
                     disabled={remove.isPending}
                     onClick={() => {
-                      if (confirm(`Excluir o trigger “${trigger.name}”?`))
-                        remove.mutate(trigger.id);
+                      remove.reset();
+                      setTriggerToDelete(trigger);
                     }}
                   >
                     <Trash2 size={17} />
@@ -145,6 +167,34 @@ export function VoiceTriggerList({
           ))}
         </ul>
       )}
+
+      <ConfirmDialog
+        open={triggerToDelete !== null}
+        title="Excluir trigger?"
+        description={
+          <>
+            O trigger <strong className="text-slate-100">{triggerToDelete?.name}</strong> será
+            removido permanentemente.
+          </>
+        }
+        variant="danger"
+        confirmLabel="Excluir trigger"
+        pending={remove.isPending}
+        error={remove.error?.message}
+        onCancel={() => {
+          setTriggerToDelete(null);
+          remove.reset();
+        }}
+        onConfirm={() => {
+          if (!triggerToDelete) return;
+
+          remove.mutate(triggerToDelete.id, {
+            onSuccess: () => {
+              setTriggerToDelete(null);
+            },
+          });
+        }}
+      />
     </Panel>
   );
 }

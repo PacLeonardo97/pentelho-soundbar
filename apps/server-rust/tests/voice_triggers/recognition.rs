@@ -158,9 +158,11 @@ async fn streamforge_voice_audio_decoder_decodes_real_teamspeak_opus_packets_to_
     let decoder = StreamforgeVoiceAudioDecoder::new();
     assert!(decoder.is_available());
 
+    let first_packet = opus_packets[0].clone();
     let mut decoded_samples = Vec::new();
     for opus_payload in opus_packets {
         let pkt = RawTeamspeakVoicePacket {
+            received_at: std::time::Instant::now(),
             client_id: 42,
             codec: TS_CODEC_OPUS_VOICE,
             opus_payload,
@@ -172,6 +174,7 @@ async fn streamforge_voice_audio_decoder_decodes_real_teamspeak_opus_packets_to_
     // Send TeamSpeak end-of-speech marker (empty Opus payload) to flush remaining packets.
     if let Some(tail) = decoder
         .ingest_packet(&RawTeamspeakVoicePacket {
+            received_at: std::time::Instant::now(),
             client_id: 42,
             codec: TS_CODEC_OPUS_VOICE,
             opus_payload: Vec::new(),
@@ -195,6 +198,31 @@ async fn streamforge_voice_audio_decoder_decodes_real_teamspeak_opus_packets_to_
     assert!(
         peak > 1_000,
         "decoded 16 kHz PCM must preserve audio energy"
+    );
+    let old = RawTeamspeakVoicePacket {
+        received_at: std::time::Instant::now(),
+        client_id: 43,
+        codec: TS_CODEC_OPUS_VOICE,
+        opus_payload: first_packet,
+    };
+    assert!(decoder.ingest_packet(&old).await.unwrap().is_none());
+    decoder.reset();
+    assert!(
+        decoder.ingest_packet(&old).await.unwrap().is_none(),
+        "packets captured before reset must not re-enter recognition"
+    );
+    assert!(
+        decoder
+            .ingest_packet(&RawTeamspeakVoicePacket {
+                received_at: std::time::Instant::now(),
+                client_id: 43,
+                codec: TS_CODEC_OPUS_VOICE,
+                opus_payload: Vec::new()
+            })
+            .await
+            .unwrap()
+            .is_none(),
+        "pre-acknowledgement decoder buffers must be discarded"
     );
 }
 

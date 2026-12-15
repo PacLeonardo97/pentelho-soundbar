@@ -95,6 +95,26 @@ impl ModelManager {
     where
         F: FnOnce(&ModelManifest) -> Result<(), String>,
     {
+        self.switch_active_model_with_diagnostic(category, target_model_id, |manifest| {
+            validator(manifest).map_err(|reason| {
+                VoiceError::recoverable(&manifest.provider, reason).context(
+                    "model_manager",
+                    Some(target_model_id),
+                    None,
+                )
+            })
+        })
+    }
+
+    pub fn switch_active_model_with_diagnostic<F>(
+        &mut self,
+        category: ProviderCategory,
+        target_model_id: &str,
+        validator: F,
+    ) -> Result<ManagedModelRecord, VoiceError>
+    where
+        F: FnOnce(&ModelManifest) -> Result<(), VoiceError>,
+    {
         let key = (category, target_model_id.to_owned());
         let manifest = self
             .models
@@ -104,6 +124,7 @@ impl ModelManager {
                     "model_manager",
                     format!("Modelo '{target_model_id}' não registrado"),
                 )
+                .context("model_manager", Some(target_model_id), None)
             })?
             .manifest
             .clone();
@@ -112,13 +133,13 @@ impl ModelManager {
             rec.status = ModelLifecycleStatus::Validating;
         }
 
-        if let Err(reason) = validator(&manifest) {
+        if let Err(error) = validator(&manifest) {
             if let Some(rec) = self.models.get_mut(&key) {
                 rec.status = ModelLifecycleStatus::Failed;
-                rec.validation_error = Some(reason.clone());
+                rec.validation_error = Some(error.technical_details.clone());
             }
             // Previous active model stays Active (automatic rollback).
-            return Err(VoiceError::recoverable("model_manager", reason));
+            return Err(error.context("model_manager", Some(target_model_id), None));
         }
 
         if let Some(prev_id) = self.active_by_category.get(&category).cloned()

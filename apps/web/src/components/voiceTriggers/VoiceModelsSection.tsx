@@ -4,13 +4,23 @@ import { useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
 import { useApi } from "../../hooks/useApi";
-import { cx } from "../../lib/class-names";
 import { useVoiceModelDownloads, voiceModelDownloadKey } from "../../state/voice-model-downloads";
 import type { VoiceModelDownloadProgress, VoiceModelInfo } from "../../types/voiceTriggers";
-import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
+import {
+  Alert,
+  Button,
+  Empty,
+  Panel,
+  SectionHeading,
+  StatusBadge,
+  type StatusBadgeTone,
+} from "../ui";
 import { ExternalModelModal } from "./ExternalModelModal";
+import { KwsModelModal } from "./KwsModelModal";
+import { KwsModels } from "./KwsModels";
+import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
-type KindFilter = "all" | "tts" | "stt";
+type KindFilter = "all" | "tts" | "stt" | "kws";
 
 function formatBytes(bytes: number) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -18,9 +28,19 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function compareVoiceModels(a: VoiceModelInfo, b: VoiceModelInfo) {
+  if (a.installed !== b.installed) return a.installed ? -1 : 1;
+
+  const byName = a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" });
+  if (byName !== 0) return byName;
+
+  return a.id.localeCompare(b.id, "pt-BR", { sensitivity: "base" });
+}
+
 export function VoiceModelsSection() {
   const client = useQueryClient();
   const [filter, setFilter] = useState<KindFilter>("all");
+  const [kwsOpen, setKwsOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const { data: models, isPending, error } = useApi<VoiceModelInfo[]>("/voice-triggers/models");
@@ -92,7 +112,9 @@ export function VoiceModelsSection() {
     return [...extraInstalling, ...base];
   })();
 
-  const items = mergedModels.filter((item) => filter === "all" || item.kind === filter);
+  const items = mergedModels
+    .filter((item) => filter === "all" || item.kind === filter)
+    .sort(compareVoiceModels);
   const installedCount = mergedModels.filter((item) => item.installed).length;
 
   return (
@@ -104,6 +126,7 @@ export function VoiceModelsSection() {
               ["all", "Todos"],
               ["tts", "TTS (Voz / Piper & eSpeak)"],
               ["stt", "STT (Vosk & Whisper)"],
+              ["kws", "KWS (Wake Word)"],
             ] as const
           ).map(([value, label]) => (
             <Button
@@ -122,6 +145,9 @@ export function VoiceModelsSection() {
               {installedCount} de {mergedModels.length} instalados
             </span>
           )}
+          <Button variant="primary" onClick={() => setKwsOpen(true)}>
+            Criar modelo Wake Word
+          </Button>
           <Button variant="primary" onClick={() => setModalOpen(true)}>
             <Globe size={16} />
             Baixar modelo externo
@@ -131,18 +157,18 @@ export function VoiceModelsSection() {
 
       {install.isError && (
         <div className="mb-4">
-          <Alert>Falha ao iniciar download: {install.error.message}</Alert>
+          <VoiceDiagnosticAlert error={install.error} />
         </div>
       )}
       {remove.isError && (
         <div className="mb-4">
-          <Alert>Falha ao remover modelo: {remove.error.message}</Alert>
+          <VoiceDiagnosticAlert error={remove.error} />
         </div>
       )}
 
       <Panel>
         <SectionHeading
-          title="Modelos offline (Vosk, Whisper, Piper & externos)"
+          title="Modelos offline (KWS, Whisper, Piper & externos)"
           description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nos seletores de Voice Triggers."
         />
         {isPending && !models && <p role="status">Carregando modelos de voz…</p>}
@@ -152,27 +178,31 @@ export function VoiceModelsSection() {
         )}
 
         <ul className="divide-y divide-[#2c3749]">
-          {items.map((model) => {
-            const key = voiceModelDownloadKey(model.provider, model.id);
+          <KwsModels models={items} />
+          {items
+            .filter((model) => model.provider !== "native_kws")
+            .map((model) => {
+              const key = voiceModelDownloadKey(model.provider, model.id);
 
-            return (
-              <VoiceModelRow
-                key={key}
-                model={model}
-                isRemoving={removingKey === key}
-                installDisabled={install.isPending || remove.isPending}
-                removeDisabled={remove.isPending}
-                cancelDisabled={cancel.isPending}
-                onInstall={() => install.mutate(model.id)}
-                onRemove={() => remove.mutate({ provider: model.provider, id: model.id })}
-                onCancel={() => cancel.mutate({ provider: model.provider, id: model.id })}
-                onClearError={() => clearDownload(model.provider, model.id)}
-              />
-            );
-          })}
+              return (
+                <VoiceModelRow
+                  key={key}
+                  model={model}
+                  isRemoving={removingKey === key}
+                  installDisabled={install.isPending || remove.isPending}
+                  removeDisabled={remove.isPending}
+                  cancelDisabled={cancel.isPending}
+                  onInstall={() => install.mutate(model.id)}
+                  onRemove={() => remove.mutate({ provider: model.provider, id: model.id })}
+                  onCancel={() => cancel.mutate({ provider: model.provider, id: model.id })}
+                  onClearError={() => clearDownload(model.provider, model.id)}
+                />
+              );
+            })}
         </ul>
       </Panel>
 
+      {kwsOpen && <KwsModelModal onClose={() => setKwsOpen(false)} />}
       {modalOpen && <ExternalModelModal onClose={() => setModalOpen(false)} />}
     </>
   );
@@ -194,12 +224,12 @@ function modelStatusLabel(model: VoiceModelInfo, dl?: VoiceModelDownloadProgress
   return model.installed ? "Instalado" : "Não instalado";
 }
 
-function modelStatusTone(model: VoiceModelInfo, dl?: VoiceModelDownloadProgress) {
-  if (isDownloadActive(dl)) return "border-sky-600 text-sky-300";
-  if (dl?.status === "error") return "border-rose-700 text-rose-300";
-  if (model.installed) return "border-emerald-700 text-emerald-300";
+function modelStatusTone(model: VoiceModelInfo, dl?: VoiceModelDownloadProgress): StatusBadgeTone {
+  if (isDownloadActive(dl)) return "info";
+  if (dl?.status === "error") return "danger";
+  if (model.installed) return "success";
 
-  return "border-slate-600 text-slate-400";
+  return "neutral";
 }
 
 function VoiceModelRow({
@@ -244,16 +274,8 @@ function VoiceModelRow({
                 {model.language}
               </span>
               <span className="text-xs text-slate-500">{model.sizeLabel}</span>
-              {model.active && (
-                <span className="rounded-full border border-indigo-600/70 bg-indigo-950/50 px-2.5 py-0.5 text-xs font-medium text-indigo-200">
-                  Ativo
-                </span>
-              )}
-              {model.loaded && (
-                <span className="rounded-full border border-emerald-600/70 bg-emerald-950/50 px-2.5 py-0.5 text-xs font-medium text-emerald-200">
-                  Carregado em memória
-                </span>
-              )}
+              {model.active && <StatusBadge tone="primary">Ativo</StatusBadge>}
+              {model.loaded && <StatusBadge tone="success">Carregado em memória</StatusBadge>}
             </div>
             <p className="text-sm text-slate-400">{model.description}</p>
             <small className="font-mono text-xs text-slate-500">{model.id}</small>
@@ -279,7 +301,11 @@ function VoiceModelRow({
 
       {dl?.status === "error" && dl.error && (
         <div className="ml-0 flex items-center justify-between gap-3 rounded-lg border border-rose-800/70 bg-rose-950/30 px-3 py-2 text-xs text-rose-200 sm:ml-14">
-          <span>{dl.error}</span>
+          {dl.diagnostic ? (
+            <VoiceDiagnosticAlert diagnostic={dl.diagnostic} />
+          ) : (
+            <span>{dl.error}</span>
+          )}
           <button
             type="button"
             className="shrink-0 rounded p-1 text-rose-300 hover:bg-rose-900/40"
@@ -321,15 +347,14 @@ function VoiceModelActions({
 }) {
   return (
     <div className="flex shrink-0 items-center gap-2">
-      <span
-        className={cx(
-          "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs tabular-nums",
-          modelStatusTone(model, dl),
-        )}
+      <StatusBadge
+        tone={modelStatusTone(model, dl)}
+        pulse={active}
+        icon={model.installed && !active ? <CheckCircle2 size={13} /> : undefined}
+        className="tabular-nums"
       >
-        {model.installed && !active && <CheckCircle2 size={13} />}
         {modelStatusLabel(model, dl)}
-      </span>
+      </StatusBadge>
 
       {active && (
         <Button variant="secondary" disabled={cancelDisabled} onClick={onCancel}>

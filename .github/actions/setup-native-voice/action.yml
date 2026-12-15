@@ -1,0 +1,16 @@
+name: setup-native-voice
+description: Install native voice runtimes and test models
+runs:
+  using: composite
+  steps:
+    - name: Install native voice runtimes and public test models
+      run: |
+        bash ../../scripts/setup-native-voice.sh
+        mkdir -p data/models/piper data/models/whisper
+        curl --fail --location --retry 3 --output data/models/piper/pt_BR-cadu-medium.onnx https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx
+        curl --fail --location --retry 3 --output data/models/piper/pt_BR-cadu-medium.onnx.json https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx.json
+        curl --fail --location --retry 3 --output data/models/whisper/ggml-tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+        curl --fail --location --retry 3 --output /tmp/voice-vosk-model.zip https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip
+        unzip -q /tmp/voice-vosk-model.zip -d data/models
+      working-directory: apps/server-rust
+      shell: bash

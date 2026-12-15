@@ -1,0 +1,101 @@
+name: CI - Rust
+"on":
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/server-rust
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libsqlite3-dev \
+            libopus-dev \
+            clang \
+            cmake \
+            ffmpeg \
+            python3 \
+            patch \
+            unzip
+      - name: setup-rust
+        uses: ./.github/actions/setup-rust
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/server-rust -> target
+          shared-key: backend-arm64
+          cache-on-failure: "true"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: |
+          cargo clippy \
+            --locked \
+            --workspace \
+            --all-targets \
+            --all-features \
+            -- -D warnings
+      - name: Check compilation
+        run: |
+          cargo check \
+            --locked \
+            --workspace \
+            --all-targets \
+            --all-features
+      - name: setup-native-voice
+        uses: ./.github/actions/setup-native-voice
+      - name: Run consolidated Rust test suite
+        working-directory: .
+        run: bash scripts/run-tests.sh rust
+      - name: Build production binary
+        run: cargo build --locked --release
+      - name: Install Rust coverage tools
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          rustup component add llvm-tools-preview \
+            --toolchain 1.100.1
+
+          cargo install cargo-llvm-cov \
+            --version 0.9.4 \
+            --locked
+
+          cargo llvm-cov --version
+      - name: Generate Rust coverage
+        working-directory: packages/code-quality
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          bash scripts/coverage-tools/rust.sh
+      - name: Normalize backend quality reports
+        working-directory: .
+        run: python3 packages/code-quality/scripts/coverage-tools/normalize.py
+      - name: Upload intermediate rust report
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intermediate-rust-${{ github.sha }}
+          overwrite: true
+          path: packages/code-quality/.cache/reports/rust.lcov
+          if-no-files-found: error
+          retention-days: 7

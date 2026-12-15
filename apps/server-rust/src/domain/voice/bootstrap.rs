@@ -1,290 +1,156 @@
+//! Native executable discovery and bounded model archive installation.
+//! Development startup never installs packages or creates environments.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::config::env::NodeEnv;
-
-/// Summary returned by the development `.venv` voice dependency bootstrapper.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DevVoiceBootstrapReport {
-    pub venv_dir: PathBuf,
-    pub created_venv: bool,
-    pub installed_packages: Vec<String>,
-    pub espeak_available: bool,
-}
-
-/// Resolves the local `.venv` directory (`VOICE_VENV_DIR` or `<base_dir>/.venv`).
 #[must_use]
-pub fn resolve_venv_dir(base_dir: &Path) -> PathBuf {
-    std::env::var("VOICE_VENV_DIR")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map_or_else(|| base_dir.join(".venv"), PathBuf::from)
-}
-
-#[must_use]
-pub fn venv_python_path(venv_dir: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        venv_dir.join("Scripts").join("python.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        venv_dir.join("bin").join("python3")
-    }
-}
-
-#[must_use]
-pub fn venv_pip_path(venv_dir: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        venv_dir.join("Scripts").join("pip.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        venv_dir.join("bin").join("pip")
-    }
-}
-
-#[must_use]
-pub fn venv_piper_path(venv_dir: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        venv_dir.join("Scripts").join("piper.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        venv_dir.join("bin").join("piper")
-    }
-}
-
-/// Resolves the Python executable for Vosk: explicit override -> local `.venv` -> `python3`.
-#[must_use]
-pub fn resolve_vosk_python_bin(explicit: Option<&str>, venv_dir: &Path) -> String {
+pub fn resolve_native_bin(explicit: Option<&str>, name: &str) -> String {
     if let Some(bin) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return bin.to_owned();
     }
-    let venv_py = venv_python_path(venv_dir);
-    if venv_py.is_file() {
-        return venv_py.to_string_lossy().into_owned();
+    let installed = Path::new("/opt/voice-native/bin").join(name);
+    if installed.is_file() {
+        return installed.to_string_lossy().into_owned();
     }
-    "python3".to_owned()
+    let local = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/voice-native/install/bin")
+        .join(name);
+    if local.is_file() {
+        return local.to_string_lossy().into_owned();
+    }
+    name.to_owned()
 }
 
-/// Resolves the Piper binary for local TTS:
-/// 1. Explicit `PIPER_BIN` override
-/// 2. Standalone native C++ Piper binaries (zero Python dependency: `/opt/piper/piper`, `/usr/local/bin/piper`, `/opt/homebrew/bin/piper`)
-/// 3. Legacy `.venv/bin/piper` fallback
-/// 4. `"piper"` on `PATH`
-#[must_use]
-pub fn resolve_piper_bin(explicit: Option<&str>, venv_dir: &Path) -> String {
-    if let Some(bin) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return bin.to_owned();
-    }
-    for native_candidate in [
-        "/opt/piper/piper",
-        "/usr/local/bin/piper",
-        "/opt/homebrew/bin/piper",
-    ] {
-        if Path::new(native_candidate).is_file() {
-            return native_candidate.to_owned();
-        }
-    }
-    let venv_piper = venv_piper_path(venv_dir);
-    if venv_piper.is_file() {
-        return venv_piper.to_string_lossy().into_owned();
-    }
-    "piper".to_owned()
-}
-
-/// Spawns optional legacy `.venv` setup on startup ONLY when explicitly requested via
-/// `VOICE_LEGACY_PYTHON_BOOTSTRAP=1` in development mode (`NODE_ENV=development`).
-/// The modern native voice stack (Earshot/Energy VAD + Native KWS + Whisper + native C++ Piper)
-/// has ZERO Python runtime dependencies (`python3` is kept exclusively for `yt-dlp`).
-pub fn spawn_dev_voice_bootstrap(node_env: &NodeEnv, base_dir: &Path) {
-    if *node_env != NodeEnv::Development {
-        return;
-    }
-    let legacy_opt_in = std::env::var("VOICE_LEGACY_PYTHON_BOOTSTRAP")
-        .is_ok_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
-    if !legacy_opt_in {
-        return;
-    }
-
-    let venv_dir = resolve_venv_dir(base_dir);
-    tokio::task::spawn_blocking(move || match ensure_dev_voice_venv(&venv_dir) {
-        Ok(report) => {
-            tracing::info!(
-                venv = %report.venv_dir.display(),
-                created_venv = report.created_venv,
-                installed = ?report.installed_packages,
-                espeak_available = report.espeak_available,
-                "development voice .venv ready"
-            );
-            if !report.espeak_available {
-                tracing::info!(
-                    "espeak-ng not found on PATH (optional system binary; install via 'brew install espeak-ng' on macOS or 'apt install espeak-ng' on Linux)"
-                );
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                venv = %venv_dir.display(),
-                error = %err,
-                "development voice .venv auto-bootstrap failed"
-            );
-        }
-    });
-}
-
-/// Idempotently creates `<venv_dir>` and installs missing Python voice packages (`vosk`, `piper-tts`).
-pub fn ensure_dev_voice_venv(venv_dir: &Path) -> Result<DevVoiceBootstrapReport, String> {
-    let py = venv_python_path(venv_dir);
-    let mut created_venv = false;
-
-    if !py.is_file() {
-        tracing::info!(venv = %venv_dir.display(), "creating development Python .venv for voice providers");
-        let status = Command::new("python3")
-            .args(["-m", "venv"])
-            .arg(venv_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|err| format!("failed to run 'python3 -m venv': {err}"))?;
-        if !status.status.success() {
-            let stderr = String::from_utf8_lossy(&status.stderr);
-            return Err(format!("python3 -m venv failed: {}", stderr.trim()));
-        }
-        created_venv = true;
-    }
-
-    let mut missing = Vec::new();
-    let has_vosk = Command::new(&py)
-        .args(["-c", "import vosk"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !has_vosk {
-        missing.push("vosk".to_owned());
-    }
-
-    if !venv_piper_path(venv_dir).is_file() {
-        missing.push("piper-tts".to_owned());
-    }
-
-    if !missing.is_empty() {
-        let pip = venv_pip_path(venv_dir);
-        tracing::info!(
-            venv = %venv_dir.display(),
-            packages = ?missing,
-            "installing missing offline voice packages into .venv"
+/// Only native executables may be selected for voice inference. Explicit
+/// overrides do not permit an interpreter script to reintroduce a hidden runtime.
+pub fn validate_native_binary(binary: &str) -> Result<PathBuf, String> {
+    use std::io::Read;
+    let path = if Path::new(binary).components().count() > 1 {
+        PathBuf::from(binary)
+    } else {
+        std::env::var_os("PATH")
+            .and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(binary))
+                    .find(|path| path.is_file())
+            })
+            .ok_or_else(|| format!("Binário nativo '{binary}' não encontrado"))?
+    };
+    let mut file = std::fs::File::open(&path)
+        .map_err(|error| format!("Binário nativo indisponível: {error}"))?;
+    let mut magic = [0_u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|error| format!("Binário nativo inválido: {error}"))?;
+    if !matches!(
+        magic,
+        [0x7f, b'E', b'L', b'F']
+            | [0xcf, 0xfa, 0xed, 0xfe]
+            | [0xfe, 0xed, 0xfa, 0xcf]
+            | [0xca, 0xfe, 0xba, 0xbe | 0xbf]
+            | [0xbe, 0xba, 0xfe, 0xca]
+    ) {
+        return Err(
+            "O runtime de voz deve ser um executável nativo ELF ou Mach-O; scripts não são aceitos"
+                .to_owned(),
         );
-        let output = Command::new(&pip)
-            .args(["install", "--disable-pip-version-check", "--quiet"])
-            .args(&missing)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|err| format!("failed to run '{}': {err}", pip.display()))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "pip install {:?} failed: {}",
-                missing,
-                stderr.trim()
-            ));
-        }
     }
-
-    let espeak_available = is_espeak_available();
-
-    Ok(DevVoiceBootstrapReport {
-        venv_dir: venv_dir.to_path_buf(),
-        created_venv,
-        installed_packages: missing,
-        espeak_available,
-    })
+    Ok(path)
 }
 
-/// Returns whether the local offline `espeak-ng` binary is available on PATH.
+#[must_use]
+pub fn resolve_piper_bin(explicit: Option<&str>) -> String {
+    resolve_native_bin(explicit, "piper_exe")
+}
+
 #[must_use]
 pub fn is_espeak_available() -> bool {
-    let espeak_bin = std::env::var("ESPEAK_BIN").unwrap_or_else(|_| "espeak-ng".to_owned());
-    Command::new(&espeak_bin)
+    let bin = std::env::var("ESPEAK_BIN").unwrap_or_else(|_| "espeak-ng".to_owned());
+    Command::new(bin)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|status| status.success())
 }
 
-/// Extracts a downloaded Vosk ZIP archive into `dest_dir` using Python's stdlib `zipfile`.
+/// Extract exactly one model directory into a private staging directory. Validate
+/// every entry before writing and publish by rename; never overwrite a model.
 pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let extract = Command::new("python3")
-        .args([
-            "-m",
-            "zipfile",
-            "-e",
-            &zip_path.to_string_lossy(),
-            &dest_dir.to_string_lossy(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|err| format!("Falha ao extrair modelo Vosk: {err}"))?;
-
-    if !extract.status.success() {
-        let stderr = String::from_utf8_lossy(&extract.stderr);
-        return Err(format!(
-            "Erro ao extrair arquivo ZIP do modelo Vosk: {}",
-            stderr.trim()
-        ));
+    let file = std::fs::File::open(zip_path).map_err(|error| error.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
+    if archive.len() > 4096 {
+        return Err("Arquivo ZIP contém entradas demais".into());
     }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_explicit_then_venv_then_system_binaries() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let venv = dir.path().join(".venv");
-
-        // Fallback to system PATH when .venv does not exist yet.
-        assert_eq!(resolve_vosk_python_bin(None, &venv), "python3");
-        assert_eq!(resolve_piper_bin(None, &venv), "piper");
-
-        // Explicit env override always wins.
-        assert_eq!(
-            resolve_vosk_python_bin(Some("/opt/voice-venv/bin/python3"), &venv),
-            "/opt/voice-venv/bin/python3"
-        );
-        assert_eq!(
-            resolve_piper_bin(Some("/opt/voice-venv/bin/piper"), &venv),
-            "/opt/voice-venv/bin/piper"
-        );
-
-        // Once .venv binaries exist on disk, they are automatically selected.
-        let py = venv_python_path(&venv);
-        let piper = venv_piper_path(&venv);
-        std::fs::create_dir_all(py.parent().expect("bin dir")).expect("mkdir");
-        std::fs::write(&py, b"").expect("touch python");
-        std::fs::write(&piper, b"").expect("touch piper");
-
-        assert_eq!(
-            resolve_vosk_python_bin(None, &venv),
-            py.to_string_lossy().as_ref()
-        );
-        assert_eq!(
-            resolve_piper_bin(None, &venv),
-            piper.to_string_lossy().as_ref()
-        );
+    let mut total = 0_u64;
+    let mut model_root: Option<PathBuf> = None;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        let path = entry
+            .enclosed_name()
+            .ok_or("Caminho inválido no arquivo ZIP")?;
+        let root = path.components().next().ok_or("Entrada ZIP vazia")?;
+        let root = PathBuf::from(root.as_os_str());
+        if model_root
+            .as_ref()
+            .is_some_and(|existing| *existing != root)
+        {
+            return Err("ZIP deve conter um único diretório de modelo".into());
+        }
+        model_root = Some(root);
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170_000 == 0o120_000)
+        {
+            return Err("Links simbólicos não são permitidos em modelos".into());
+        }
+        total = total
+            .checked_add(entry.size())
+            .ok_or("Tamanho ZIP inválido")?;
+        if total > 4 * 1024 * 1024 * 1024 {
+            return Err("Modelo descompactado excede 4 GiB".into());
+        }
     }
+    let model_root = model_root.ok_or("Arquivo ZIP vazio")?;
+    std::fs::create_dir_all(dest_dir).map_err(|error| error.to_string())?;
+    let target = dest_dir.join(&model_root);
+    if target.exists() {
+        return Err("Modelo já instalado; remova-o antes de reinstalar".into());
+    }
+    let staging = dest_dir.join(format!(".extract-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&staging).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+    }
+    let result = (|| {
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+            let path = staging.join(entry.enclosed_name().ok_or("Caminho ZIP inválido")?);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+            } else {
+                std::fs::create_dir_all(path.parent().ok_or("Caminho ZIP inválido")?)
+                    .map_err(|error| error.to_string())?;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|error| error.to_string())?;
+                std::io::copy(&mut entry, &mut file).map_err(|error| error.to_string())?;
+                file.sync_all().map_err(|error| error.to_string())?;
+            }
+        }
+        let extracted = staging.join(model_root);
+        if !extracted.is_dir() {
+            return Err("ZIP não contém um diretório de modelo".into());
+        }
+        std::fs::rename(extracted, target).map_err(|error| error.to_string())
+    })();
+    if let Err(error) = std::fs::remove_dir_all(&staging) {
+        tracing::warn!(target: "soundbot::voice::models", error = %error, "model extraction staging cleanup failed");
+    }
+    result
 }

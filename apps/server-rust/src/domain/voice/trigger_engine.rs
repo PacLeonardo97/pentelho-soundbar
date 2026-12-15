@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::domain::voice::wake_word::strip_wake_word_prefix;
-use crate::infrastructure::repositories::voice_triggers::{
+use crate::domain::voice::configuration::{
     VoiceActionParameters, VoiceMatchType, VoiceSettings, VoiceTrigger,
 };
+use crate::domain::voice::wake_word::strip_wake_word_prefix;
 
 /// Context for evaluating a voice utterance against configured triggers.
 #[derive(Debug, Clone)]
@@ -435,6 +435,46 @@ pub fn render_template<S: std::hash::BuildHasher>(
     let mut out = template.to_owned();
     for (k, v) in vars {
         out = out.replace(&format!("{{{k}}}"), v);
+    }
+    out
+}
+
+pub fn build_restricted_grammar(wake_word: &str, triggers: &[VoiceTrigger]) -> Vec<String> {
+    let mut phrases = std::collections::BTreeSet::new();
+    let norm_wake = normalize_text(wake_word);
+    if !norm_wake.is_empty() {
+        phrases.insert(norm_wake.clone());
+    }
+
+    for trigger in triggers.iter().filter(|t| t.enabled) {
+        for raw_phrase in &trigger.phrases {
+            // Strip `{placeholder}` tokens so Vosk grammar contains only spoken static words.
+            let static_part = strip_placeholders(raw_phrase);
+            let norm = normalize_text(&static_part);
+            if !norm.is_empty() {
+                phrases.insert(norm.clone());
+                if trigger.require_wake_word && !norm_wake.is_empty() {
+                    phrases.insert(format!("{norm_wake} {norm}"));
+                }
+            }
+        }
+    }
+
+    let mut grammar: Vec<String> = phrases.into_iter().collect();
+    grammar.push("[unk]".to_owned());
+    grammar
+}
+
+fn strip_placeholders(phrase: &str) -> String {
+    let mut out = String::with_capacity(phrase.len());
+    let mut in_brace = false;
+    for ch in phrase.chars() {
+        match ch {
+            '{' => in_brace = true,
+            '}' => in_brace = false,
+            _ if !in_brace => out.push(ch),
+            _ => {}
+        }
     }
     out
 }

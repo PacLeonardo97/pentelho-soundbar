@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { readVoiceDiagnostic } from "../types/voiceDiagnostic";
 import type { VoiceModelDownloadProgress } from "../types/voiceTriggers";
 
 export const voiceModelDownloadKey = (provider: string, id: string) => `${provider}:${id}`;
@@ -57,6 +58,7 @@ export function applyVoiceModelProgress(payload: unknown) {
     downloadedBytes: typeof data.downloadedBytes === "number" ? data.downloadedBytes : 0,
     totalBytes: typeof data.totalBytes === "number" ? data.totalBytes : null,
     stage: typeof data.stage === "string" ? data.stage : "",
+    diagnostic: readVoiceDiagnostic(data.diagnostic),
     error: typeof data.error === "string" ? data.error : null,
   });
 }

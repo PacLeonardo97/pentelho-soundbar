@@ -10,8 +10,9 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::voice::bootstrap::{extract_zip_to_dir, is_espeak_available};
-use crate::domain::voice::whisper::{WhisperRecognizer, is_valid_ggml_file};
-use crate::infrastructure::repositories::voice_triggers::VoiceSettings;
+use crate::domain::voice::configuration::VoiceSettings;
+use crate::domain::voice::ports::WhisperRuntime;
+use crate::domain::voice::whisper::is_valid_ggml_file;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::security::assert_scoped_path;
 
@@ -30,6 +31,8 @@ pub struct VoiceModelDownloadProgress {
     pub total_bytes: Option<u64>,
     pub stage: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
 }
 
 /// Request payload to install an external voice model from `PiperHub`, `HuggingFace`, or Vosk URLs.
@@ -72,20 +75,25 @@ pub struct VoiceModelInfo {
     pub loaded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download: Option<VoiceModelDownloadProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_error: Option<String>,
 }
 
-/// Maximum size for an imported KWS model file (`.rpw` / `.onnx`): 50 MiB.
-pub const MAX_KWS_MODEL_BYTES: usize = 50 * 1024 * 1024;
+/// Maximum size for a native KWS WAV template.
+pub const MAX_KWS_MODEL_BYTES: usize = 10 * 1024 * 1024;
 
-/// Validates and atomically imports a custom KWS wake-word model (`.rpw` for Rustpotter
-/// or `.onnx` for openWakeWord/sherpa-onnx) into `data/models/kws/`.
+/// Validates acoustic features before atomically importing a native KWS WAV template.
 pub fn import_kws_model_bytes(
     data_root: &Path,
     filename: &str,
     bytes: &[u8],
 ) -> AppResult<VoiceModelInfo> {
+    static IMPORT_LOCK: Mutex<()> = Mutex::new(());
+    let _import = IMPORT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let trimmed = filename.trim();
-    if trimmed.is_empty()
+    if !is_valid_model_id(trimmed)
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
@@ -103,11 +111,9 @@ pub fn import_kws_model_bytes(
         .map(str::to_ascii_lowercase);
     let provider = match ext.as_deref() {
         Some("wav") => "native_kws",
-        Some("rpw") => "rustpotter",
-        Some("onnx") => "kws_onnx",
         _ => {
             return Err(AppError::bad_request(
-                "Formato de modelo KWS não suportado (use .wav, .rpw ou .onnx)",
+                "Formato de modelo KWS não executável neste runtime (use uma amostra .wav)",
             ));
         }
     };
@@ -116,13 +122,38 @@ pub fn import_kws_model_bytes(
     }
     if bytes.len() > MAX_KWS_MODEL_BYTES {
         return Err(AppError::bad_request(
-            "Arquivo de modelo KWS excede o limite de 50 MiB",
+            "Arquivo de modelo KWS excede o limite de 10 MiB",
         ));
     }
 
+    let (pcm, _) = crate::domain::voice::engine::parse_wav_to_canonical_16k_mono(bytes)
+        .map_err(AppError::from)?;
+    if crate::domain::voice::kws_native::extract_mfcc_frames(&pcm).len() < 8 {
+        return Err(AppError::bad_request(
+            "Amostra KWS sem fala suficiente para cadastrar a palavra de ativação",
+        ));
+    }
+    let canonical = encode_kws_wav(&pcm)?;
+    let bytes = canonical.as_slice();
     let kws_dir = data_root.join("models").join("kws");
     std::fs::create_dir_all(&kws_dir)?;
     let target = assert_scoped_path(&kws_dir, &kws_dir.join(trimmed))?;
+    if !target.exists()
+        && std::fs::read_dir(&kws_dir)?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            })
+            .count()
+            >= 64
+    {
+        return Err(AppError::bad_request(
+            "Limite de 64 amostras KWS atingido. Remova uma amostra antes de importar.",
+        ));
+    }
     let tmp = assert_scoped_path(&kws_dir, &kws_dir.join(format!("{trimmed}.part")))?;
     std::fs::write(&tmp, bytes)?;
     if let Err(err) = std::fs::rename(&tmp, &target) {
@@ -138,6 +169,7 @@ pub fn import_kws_model_bytes(
     };
 
     Ok(VoiceModelInfo {
+        validation_error: None,
         id: trimmed.to_owned(),
         name: format!("KWS Custom ({trimmed})"),
         provider: provider.to_owned(),
@@ -151,6 +183,28 @@ pub fn import_kws_model_bytes(
         loaded: false,
         download: None,
     })
+}
+
+fn encode_kws_wav(pcm: &[i16]) -> AppResult<Vec<u8>> {
+    let mut canonical = Vec::with_capacity(44 + pcm.len() * 2);
+    let data_len = u32::try_from(pcm.len() * 2)
+        .map_err(|_| AppError::bad_request("Amostra KWS muito longa"))?;
+    canonical.extend_from_slice(b"RIFF");
+    canonical.extend_from_slice(&(36 + data_len).to_le_bytes());
+    canonical.extend_from_slice(b"WAVEfmt ");
+    canonical.extend_from_slice(&16_u32.to_le_bytes());
+    canonical.extend_from_slice(&1_u16.to_le_bytes());
+    canonical.extend_from_slice(&1_u16.to_le_bytes());
+    canonical.extend_from_slice(&16000_u32.to_le_bytes());
+    canonical.extend_from_slice(&32000_u32.to_le_bytes());
+    canonical.extend_from_slice(&2_u16.to_le_bytes());
+    canonical.extend_from_slice(&16_u16.to_le_bytes());
+    canonical.extend_from_slice(b"data");
+    canonical.extend_from_slice(&data_len.to_le_bytes());
+    for sample in pcm {
+        canonical.extend_from_slice(&sample.to_le_bytes());
+    }
+    Ok(canonical)
 }
 
 struct CatalogEntry {
@@ -573,7 +627,7 @@ pub fn derive_model_id_from_url(url: &str) -> Option<String> {
 pub fn list_voice_models_with_runtime(
     data_root: &Path,
     settings: &VoiceSettings,
-    whisper: &WhisperRecognizer,
+    whisper: &dyn WhisperRuntime,
 ) -> Vec<VoiceModelInfo> {
     let mut models = list_voice_models(data_root);
     for model in &mut models {
@@ -583,6 +637,8 @@ pub fn list_voice_models_with_runtime(
             || (model.provider == "whisper"
                 && settings.stt_provider == "whisper"
                 && model.id == settings.stt_model)
+            || (model.provider == settings.wake_word_provider
+                && model.id == settings.wake_word_model)
             || (model.provider == settings.tts_provider
                 && (model.id == settings.tts_model || model.id == settings.tts_voice));
         let is_loaded = model.provider == "whisper" && whisper.is_model_loaded(&model.id);
@@ -623,6 +679,7 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
             .cloned();
         seen.insert((entry.provider.to_owned(), entry.id.to_owned()));
         models.push(VoiceModelInfo {
+            validation_error: None,
             id: entry.id.to_owned(),
             name: entry.name.to_owned(),
             provider: entry.provider.to_owned(),
@@ -653,7 +710,8 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                 }
                 let looks_vosk = name.starts_with("vosk-")
                     || path.join("am").is_dir()
-                    || path.join("conf").is_dir();
+                    || path.join("conf").is_dir()
+                    || (path.join("final.mdl").is_file() && path.join("mfcc.conf").is_file());
                 looks_vosk.then_some(name)
             })
             .collect();
@@ -662,6 +720,7 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
             if seen.insert(("vosk".to_owned(), id.clone())) {
                 let dl = downloads_snapshot.get(&download_key("vosk", &id)).cloned();
                 models.push(VoiceModelInfo {
+                    validation_error: None,
                     name: format!("Vosk Local ({id})"),
                     id,
                     provider: "vosk".to_owned(),
@@ -702,6 +761,7 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
                     .get(&download_key("whisper", &id))
                     .cloned();
                 models.push(VoiceModelInfo {
+                    validation_error: None,
                     name: format!("Whisper Local ({id})"),
                     id,
                     provider: "whisper".to_owned(),
@@ -741,6 +801,7 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
             if seen.insert(("piper".to_owned(), id.clone())) {
                 let dl = downloads_snapshot.get(&download_key("piper", &id)).cloned();
                 models.push(VoiceModelInfo {
+                    validation_error: None,
                     name: format!("Piper ({id})"),
                     id,
                     provider: "piper".to_owned(),
@@ -758,12 +819,61 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
         }
     }
 
+    // Native acoustic templates are executable models, not invisible import metadata.
+    if let Ok(entries) = std::fs::read_dir(models_root_dir(data_root).join("kws")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("wav"))
+            {
+                continue;
+            }
+            let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let validation_error = (|| -> AppResult<()> {
+                let root = models_root_dir(data_root).join("kws");
+                let safe = assert_scoped_path(&root, &path)?;
+                if std::fs::metadata(&safe)?.len() > MAX_KWS_MODEL_BYTES as u64 {
+                    return Err(AppError::bad_request("Amostra excede 10 MiB"));
+                }
+                let bytes = std::fs::read(safe)?;
+                let (pcm, _) =
+                    crate::domain::voice::engine::parse_wav_to_canonical_16k_mono(&bytes)
+                        .map_err(AppError::from)?;
+                if crate::domain::voice::kws_native::extract_mfcc_frames(&pcm).len() < 8 {
+                    return Err(AppError::bad_request("Amostra sem fala suficiente"));
+                }
+                Ok(())
+            })()
+            .err()
+            .map(|error| error.to_string());
+            models.push(VoiceModelInfo {
+                validation_error,
+                id: id.to_owned(),
+                name: format!("KWS ({id})"),
+                provider: "native_kws".to_owned(),
+                kind: "kws".to_owned(),
+                language: "pt-BR".to_owned(),
+                description: "Template acústico MFCC/DTW local".to_owned(),
+                size_label: "Local".to_owned(),
+                installed: true,
+                removable: true,
+                active: false,
+                loaded: false,
+                download: None,
+            });
+        }
+    }
+
     // 4. Include in-progress external downloads that are not yet in catalog or on disk.
     for progress in downloads_snapshot.values() {
         if seen.insert((progress.provider.clone(), progress.id.clone())) {
             models.insert(
                 0,
                 VoiceModelInfo {
+                    validation_error: None,
                     id: progress.id.clone(),
                     name: progress.name.clone(),
                     provider: progress.provider.clone(),
@@ -791,6 +901,7 @@ pub fn list_voice_models(data_root: &Path) -> Vec<VoiceModelInfo> {
     // 5. Built-in eSpeak NG voices.
     for &(id, name, language) in ESPEAK_VOICES {
         models.push(VoiceModelInfo {
+            validation_error: None,
             id: id.to_owned(),
             name: name.to_owned(),
             provider: "espeak-ng".to_owned(),

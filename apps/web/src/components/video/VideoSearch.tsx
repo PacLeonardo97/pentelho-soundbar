@@ -1,12 +1,12 @@
 import { Link, Search } from "lucide-react";
-import type { FormEvent } from "react";
+import type { SubmitEvent } from "react";
 
 import { useVideoSearch } from "../../features/video/hooks";
 import { Button, Panel, SectionHeading } from "../ui";
 
 export function VideoSearch() {
   const model = useVideoSearch();
-  function submit(event: FormEvent) {
+  function submit(event: SubmitEvent) {
     event.preventDefault();
     void model.form.handleSubmit();
   }

@@ -1,3 +1,4 @@
+import type { VoiceDiagnostic } from "./voiceDiagnostic";
 export type VoiceMatchType = "exact" | "contains" | "pattern";
 
 export type VoiceAction =
@@ -71,6 +72,7 @@ export type VoiceSettings = {
 };
 
 export type VoiceEngineProviderHealth = {
+  diagnostic?: VoiceDiagnostic | null;
   providerId: string;
   displayName: string;
   category: "vad" | "kws" | "stt" | "tts";
@@ -111,6 +113,8 @@ export type VoiceEngineSessionSnapshot = {
 };
 
 export type StandaloneTtsResponse = {
+  fallbackUsed?: boolean;
+  diagnostic?: VoiceDiagnostic | null;
   provider: string;
   latencyMs: number;
   audioBase64: string;
@@ -168,12 +172,15 @@ export type ActionTemplateSpec = {
 };
 
 export type PreviewTtsTemplateResponse = {
+  diagnostic?: VoiceDiagnostic | null;
+  fallbackProvider?: string | null;
   renderedText: string;
   spoken: boolean;
   message: string;
 };
 
 export type VoiceModelDownloadProgress = {
+  diagnostic?: VoiceDiagnostic | null;
   id: string;
   name: string;
   provider: "vosk" | "piper" | "espeak-ng" | string;
@@ -206,6 +213,7 @@ export type VoiceModelInfo = {
   active?: boolean;
   loaded?: boolean;
   download?: VoiceModelDownloadProgress;
+  validationError?: string;
 };
 
 export type VoiceRecognitionStatus = {

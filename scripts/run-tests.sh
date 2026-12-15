@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Consolidated test orchestrator for Pentelho Soundbar.
+# Usage: bash scripts/run-tests.sh [all|rust|rust-unit|frontend|frontend-unit|frontend-components|frontend-e2e|python|containers]
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+suite="${1:-all}"
+tools="$repo_root/scripts/toolchain.sh"
+
+run_rust_unit() {
+    local rust_dir="$repo_root/apps/server-rust"
+
+    echo "==> [rust] cargo test --locked --workspace --all-features --no-fail-fast"
+    (
+        cd "$rust_dir"
+        bash "$tools" exec rust cargo test --locked --workspace --all-features --no-fail-fast
+    )
+
+    echo "==> [rust] media infrastructure boundary checks"
+    bash "$tools" exec python python3 -B "$repo_root/scripts/check-media-boundaries.py" --metadata
+}
+
+run_rust() {
+    local rust_dir="$repo_root/apps/server-rust"
+    local native_bin="$rust_dir/target/voice-native/install/bin"
+    local cadu_model="$rust_dir/data/models/piper/pt_BR-cadu-medium.onnx"
+    local vosk_model="$rust_dir/data/models/vosk-model-small-pt-0.3"
+    local whisper_model="$rust_dir/data/models/whisper/ggml-tiny.bin"
+
+    run_rust_unit
+
+    if [[ ! -x "$native_bin/piper_exe" || ! -x "$native_bin/soundbot-vosk-worker" || ! -f "$cadu_model" || ! -d "$vosk_model" ]]; then
+        echo "ERROR: Mandatory native voice runtime binaries or models are missing." >&2
+        echo "Expected: $native_bin/piper_exe, $native_bin/soundbot-vosk-worker, $cadu_model, $vosk_model" >&2
+        echo "Run bash scripts/setup-native-voice.sh and install required models, or run 'rust-unit' explicitly." >&2
+        return 1
+    fi
+
+    echo "==> [rust] native voice runtime integration suite"
+    (
+        cd "$rust_dir"
+        bash "$tools" exec rust cargo test --locked --test voice_native_runtime -- --ignored --test-threads=1
+    )
+
+    if [[ ! -f "$whisper_model" ]]; then
+        echo "ERROR: Mandatory Whisper test model is missing: $whisper_model" >&2
+        return 1
+    fi
+
+    echo "==> [rust] real Whisper model integration test"
+    (
+        cd "$rust_dir"
+        bash "$tools" exec rust cargo test --locked --test voice_triggers real_whisper_models_load_infer_and_switch_cleanly_when_present -- --ignored --nocapture
+    )
+}
+
+run_frontend_unit() {
+    echo "==> [frontend] Vitest unit tests"
+    bash "$tools" exec node npm run test:unit --workspace=@soundbot/web
+}
+
+run_frontend_components() {
+    echo "==> [frontend] Vitest component tests"
+    bash "$tools" exec node npm run test:components --workspace=@soundbot/web
+}
+
+run_frontend_e2e() {
+    echo "==> [frontend] Playwright E2E browser tests"
+    bash "$tools" exec node npm run test:e2e --workspace=@soundbot/web
+}
+
+run_frontend() {
+    if [[ "${SKIP_FRONTEND_UNIT:-0}" != "1" ]]; then
+        echo "==> [frontend] Vitest unit & component tests"
+        bash "$tools" exec node npm run test --workspace=@soundbot/web
+    fi
+    run_frontend_e2e
+}
+
+run_python() {
+    echo "==> [python] toolchain consistency check"
+    bash "$tools" exec python python3 -B "$repo_root/scripts/check-toolchains.py"
+    echo "==> [python] repository script unit & integration tests"
+    bash "$tools" exec all python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_*.py' -v
+    echo "==> [python] code-quality suite tests"
+    bash "$tools" exec all python3 -B -m unittest discover -s "$repo_root/packages/code-quality/scripts/tests" -p 'test_*.py' -v
+}
+
+run_containers() {
+    echo "==> [containers] policy and retention tests"
+    bash "$tools" exec python python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_ghcr_retention.py' -v
+    bash "$tools" exec python python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_image_*.py' -v
+    bash "$tools" exec python python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_container_*.py' -v
+    echo "==> [containers] Docker build-context exclusions"
+    bash "$tools" exec python python3 -B "$repo_root/scripts/test-docker-contexts.py"
+    if ! command -v shellcheck >/dev/null 2>&1; then
+        echo "ERROR: shellcheck is required for container script verification" >&2
+        return 1
+    fi
+    echo "==> [containers] shellcheck"
+    shellcheck \
+        "$repo_root/scripts/prepare-native-voice-runtime.sh" \
+        "$repo_root/scripts/setup-native-voice.sh" \
+        "$repo_root/scripts/run-tests.sh"
+}
+
+case "$suite" in
+    rust) run_rust ;;
+    rust-unit) run_rust_unit ;;
+    frontend) run_frontend ;;
+    frontend-unit) run_frontend_unit ;;
+    frontend-components) run_frontend_components ;;
+    frontend-e2e) run_frontend_e2e ;;
+    python) run_python ;;
+    containers) run_containers ;;
+    all)
+        run_rust
+        run_frontend
+        run_python
+        run_containers
+        ;;
+    *)
+        echo "Usage: bash scripts/run-tests.sh [all|rust|rust-unit|frontend|frontend-unit|frontend-components|frontend-e2e|python|containers]" >&2
+        exit 2
+        ;;
+esac

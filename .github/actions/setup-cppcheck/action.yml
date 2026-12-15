@@ -1,0 +1,39 @@
+name: setup-cppcheck
+description: Build and install the pinned Cppcheck release
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Cppcheck
+      working-directory: .
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        source_dir="$RUNNER_TEMP/cppcheck-source"
+        build_dir="$RUNNER_TEMP/cppcheck-build"
+        install_dir="$RUNNER_TEMP/cppcheck-install"
+
+        git clone \
+          --depth 1 \
+          --branch 2.23.0 \
+          https://github.com/danmar/cppcheck.git \
+          "$source_dir"
+
+        test "$(git -C "$source_dir" rev-parse HEAD)" = "a49ebecab666e1a8db3341277cb72edaff372d60"
+
+        cmake \
+          -S "$source_dir" \
+          -B "$build_dir" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$install_dir" \
+          -DBUILD_GUI=OFF \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_SHARED_LIBS=OFF
+
+        cmake --build "$build_dir" --parallel 2
+        cmake --install "$build_dir"
+
+        "$install_dir/bin/cppcheck" --version \
+          | grep -Fx 'Cppcheck 2.23.0'
+
+        echo "$install_dir/bin" >> "$GITHUB_PATH"

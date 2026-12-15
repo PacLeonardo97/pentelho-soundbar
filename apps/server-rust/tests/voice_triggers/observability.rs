@@ -51,33 +51,35 @@ fn decoupled_vad_segmentation_handles_multi_speaker_burst_without_blocking_ingre
 }
 
 #[test]
+#[ignore = "requires a real Whisper model; enforced by the native integration CI step"]
 fn real_whisper_models_load_infer_and_switch_cleanly_when_present() {
     let models_dir = std::env::var("WHISPER_TEST_MODELS_DIR").map_or_else(
         |_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/models/whisper"),
         PathBuf::from,
     );
 
-    let q5_path = models_dir.join("ggml-base-q5_1.bin");
-    if !q5_path.is_file() {
-        // Real GGML binaries are not committed to Git; skip gracefully in clean CI checkouts.
-        return;
-    }
-
-    let rec = WhisperRecognizer::new(models_dir.clone());
+    let model_id = ["ggml-base-q5_1.bin", "ggml-small.bin", "ggml-tiny.bin"]
+        .into_iter()
+        .find(|id| models_dir.join(id).is_file())
+        .expect("install a Whisper model before running this explicit integration");
+    let rec = WhisperRecognizer::with_worker_binary(
+        models_dir.clone(),
+        PathBuf::from(env!("CARGO_BIN_EXE_soundbot-server")),
+    );
     assert_eq!(rec.engine_state(), WhisperEngineState::Unavailable);
 
-    // 1. Preload real quantized base-q5_1 model and measure load latency.
+    // 1. Preload the selected real model and measure load latency.
     let load_start = Instant::now();
-    rec.preload_model("ggml-base-q5_1.bin")
-        .expect("load real ggml-base-q5_1.bin");
-    let q5_load_ms = load_start.elapsed().as_millis();
+    rec.preload_model(model_id)
+        .expect("load selected real model");
+    let load_ms = load_start.elapsed().as_millis();
     assert_eq!(rec.engine_state(), WhisperEngineState::Loaded);
-    assert!(rec.is_model_loaded("ggml-base-q5_1.bin"));
+    assert!(rec.is_model_loaded(model_id));
 
     // 2. Run 2 consecutive real inferences on speech-like PCM.
     let audio = generate_speech_and_silence_pcm();
     let opts = WhisperTranscribeOptions {
-        model_id: "ggml-base-q5_1.bin".to_owned(),
+        model_id: model_id.to_owned(),
         language: "pt".to_owned(),
         threads: 2,
         timeout_ms: 15_000,
@@ -95,12 +97,12 @@ fn real_whisper_models_load_infer_and_switch_cleanly_when_present() {
         .transcribe_pcm(&audio, &opts)
         .expect("real Whisper inference #2");
     let infer2_ms = infer2_start.elapsed().as_millis();
-    assert!(rec.probe("ggml-base-q5_1.bin").name.contains("operacional"));
+    assert!(rec.probe(model_id).name.contains("operacional"));
 
     eprintln!(
-        "[BENCH] whisper ggml-base-q5_1.bin ({}): load={}ms infer1={}ms infer2={}ms",
+        "[BENCH] whisper {model_id} ({}): load={}ms infer1={}ms infer2={}ms",
         std::env::consts::ARCH,
-        q5_load_ms,
+        load_ms,
         infer1_ms,
         infer2_ms
     );
@@ -113,7 +115,7 @@ fn real_whisper_models_load_infer_and_switch_cleanly_when_present() {
             .expect("switch to real ggml-base.bin");
         let base_load_ms = base_load_start.elapsed().as_millis();
         assert!(rec.is_model_loaded("ggml-base.bin"));
-        assert!(!rec.is_model_loaded("ggml-base-q5_1.bin"));
+        assert!(!rec.is_model_loaded(model_id));
 
         let base_infer_start = Instant::now();
         let _hyp3 = rec
@@ -138,4 +140,58 @@ fn real_whisper_models_load_infer_and_switch_cleanly_when_present() {
     rec.unload();
     assert!(rec.loaded_model_id().is_none());
     assert_eq!(rec.engine_state(), WhisperEngineState::Unavailable);
+}
+
+#[test]
+fn registered_vad_preserves_capture_time_until_the_command_session_check() {
+    use soundbot_server::domain::voice::{
+        configuration::VoiceSettings,
+        engine::{ActivationPolicy, AudioSource, SessionTransitionError, VoiceSessionOrchestrator},
+    };
+    use std::time::Duration;
+    let directory = tempfile::tempdir().unwrap();
+    let service = VoiceTriggerService::new(Database::open_in_memory().unwrap(), directory.path());
+    service.apply_settings_live(&VoiceSettings {
+        vad_provider: "energy_vad".to_owned(),
+        ..VoiceSettings::default()
+    });
+    let captured_at = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
+    let mut frames = Vec::new();
+    for (index, samples) in generate_speech_and_silence_pcm()
+        .chunks(VOICE_FRAME_SAMPLES_20MS)
+        .enumerate()
+    {
+        frames.extend(service.segment_pcm_frames_at(
+            41,
+            samples,
+            captured_at + Duration::from_millis(u64::try_from(index).unwrap() * 20),
+        ));
+    }
+    if let Some(frame) = service.flush_vad_frame(41) {
+        frames.push(frame);
+    }
+    assert!(!frames.is_empty());
+    let source = AudioSource::TeamSpeak {
+        channel_id: None,
+        client_id: 41,
+        user_uid: None,
+    };
+    let mut sessions = VoiceSessionOrchestrator::default();
+    let now = Instant::now();
+    sessions
+        .on_wake_detected(
+            source.clone(),
+            uuid::Uuid::new_v4(),
+            "vosk".to_owned(),
+            ActivationPolicy::Isolated,
+            true,
+            now,
+        )
+        .unwrap();
+    sessions.on_acknowledgement_finished(&source, now).unwrap();
+    assert!(frames[0].captured_at < now);
+    assert_eq!(
+        sessions.begin_transcribing(&frames[0], now),
+        Err(SessionTransitionError::StaleAudio)
+    );
 }

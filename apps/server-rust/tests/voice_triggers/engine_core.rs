@@ -546,11 +546,26 @@ fn stage9_model_manager_safe_rollback_active_delete_guard_and_storage_summary() 
             Err("GGML magic inválido".to_owned())
         })
         .expect_err("corrupt model must fail");
-    assert!(err.message.contains("GGML"));
+    assert!(err.technical_details.contains("GGML"));
+    assert_eq!(err.code, "model_invalid");
+    assert_eq!(err.model.as_deref(), Some("ggml-corrupt.bin"));
     assert_eq!(
         mgr.active_model_id(ProviderCategory::Stt),
         Some("ggml-base-q5_1.bin")
     );
+
+    let original = soundbot_server::domain::voice::engine::VoiceError::recoverable(
+        "whisper",
+        "Timeout no worker isolado",
+    );
+    let preserved = mgr
+        .switch_active_model_with_diagnostic(ProviderCategory::Stt, "ggml-corrupt.bin", |_| {
+            Err(original.clone())
+        })
+        .unwrap_err();
+    assert_eq!(preserved.correlation_id, original.correlation_id);
+    assert_eq!(preserved.code, original.code);
+    assert_eq!(preserved.technical_details, original.technical_details);
 
     // Switching to valid model succeeds and demotes previous active to Installed
     let activated = mgr
@@ -736,7 +751,9 @@ fn stage11_supervised_ipc_worker_handles_ping_timeout_and_crash_recovery() {
     let err = worker
         .request::<PingReq, PingResp>(&PingReq { op: "ping" }, Some(Duration::from_millis(120)))
         .expect_err("hung worker must time out");
-    assert!(err.to_string().contains("Timeout"));
+    let diagnostic = err.into_voice_error("test-ipc", "worker", None, None);
+    assert_eq!(diagnostic.code, "timeout");
+    assert!(diagnostic.technical_details.contains("Timeout"));
     assert!(!worker.is_running());
     assert_eq!(worker.health().consecutive_crashes, 1);
     assert_eq!(worker.health().state, WorkerLifecycleState::Restarting);
@@ -753,14 +770,45 @@ fn stage4_kws_model_import_validates_extension_blocks_traversal_and_writes_atomi
     assert!(import_kws_model_bytes(dir.path(), "pentelho.exe", b"data").is_err());
     assert!(import_kws_model_bytes(dir.path(), "pentelho.rpw", b"").is_err());
 
-    // Valid .rpw and .onnx files imported atomically with no leftover .part files
+    // Import only a validated, executable acoustic template; never accept arbitrary legacy bytes.
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.rpw", b"RPW-MODEL-DATA").is_err());
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.onnx", b"invalid").is_err());
+    assert!(import_kws_model_bytes(dir.path(), "pentelho.wav", b"invalid").is_err());
+    let pcm = super::generate_speech_and_silence_pcm();
+    let raw: Vec<_> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let wav = soundbot_server::domain::voice::tts_commercial::normalize_remote_audio_to_wav(
+        CommercialTtsKind::AmazonPolly,
+        &raw,
+    )
+    .unwrap()
+    .0;
     let info =
-        import_kws_model_bytes(dir.path(), "pentelho.rpw", b"RPW-MODEL-DATA").expect("import .rpw");
-    assert_eq!(info.id, "pentelho.rpw");
-    assert_eq!(info.provider, "rustpotter");
+        import_kws_model_bytes(dir.path(), "pentelho.wav", &wav).expect("import validated WAV");
+    assert_eq!(info.id, "pentelho.wav");
+    assert_eq!(info.provider, "native_kws");
     assert_eq!(info.kind, "kws");
-    assert!(dir.path().join("models/kws/pentelho.rpw").is_file());
-    assert!(!dir.path().join("models/kws/pentelho.rpw.part").exists());
+    assert!(dir.path().join("models/kws/pentelho.wav").is_file());
+    assert!(!dir.path().join("models/kws/pentelho.wav.part").exists());
+    let service = soundbot_server::domain::voice::service::VoiceTriggerService::new(
+        soundbot_server::infrastructure::db::Database::open_in_memory().unwrap(),
+        dir.path(),
+    );
+    service
+        .switch_active_model(dir.path(), ProviderCategory::Kws, "pentelho.wav")
+        .unwrap();
+    assert_eq!(
+        service.repo().get_settings().unwrap().wake_word_model,
+        "pentelho.wav"
+    );
+    assert!(
+        service
+            .switch_active_model(dir.path(), ProviderCategory::Kws, "missing.wav")
+            .is_err()
+    );
+    assert_eq!(
+        service.repo().get_settings().unwrap().wake_word_model,
+        "pentelho.wav"
+    );
 }
 
 #[test]
@@ -792,10 +840,10 @@ fn stage11_isolated_whisper_worker_survives_sigkill_and_recovers() {
     let err = rec
         .ping_worker()
         .expect_err("ping after SIGKILL must return recoverable error");
-    assert!(
-        err.to_string().contains("Worker IPC"),
-        "unexpected error: {err}"
-    );
+    let diagnostic = err.into_voice_error("whisper", "stt", None, None);
+    assert_eq!(diagnostic.code, "worker_failed");
+    assert!(diagnostic.technical_details.contains("Worker IPC"));
+    assert!(diagnostic.technical_details.contains("SIGKILL"));
     let health = rec.worker_health();
     assert_eq!(health.state, WorkerLifecycleState::Restarting);
     assert_eq!(health.consecutive_crashes, 1);
@@ -1013,6 +1061,143 @@ async fn stage8_commercial_tts_real_http_transport_writes_wav_and_redacts_errors
 }
 
 #[test]
+fn commercial_tts_audio_normalizer_wraps_pcm_and_rejects_invalid_payloads() {
+    use soundbot_server::domain::voice::tts_commercial::{
+        CommercialTtsKind, normalize_remote_audio_to_wav,
+    };
+
+    // 1. Raw ElevenLabs pcm_22050 bytes -> valid 22050 Hz mono 16-bit RIFF/WAV
+    let raw_pcm = vec![0x10u8; 640];
+    let (wav, fmt) = normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, &raw_pcm)
+        .expect("raw pcm_22050 must wrap to WAV");
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    assert_eq!(wav.len(), 44 + 640);
+    assert_eq!(fmt.sample_rate_hz, 22_050);
+    assert_eq!(fmt.channels, 1);
+
+    // 2. Raw Amazon Polly 16 kHz PCM -> valid 16000 Hz mono 16-bit RIFF/WAV
+    let (polly_wav, polly_fmt) =
+        normalize_remote_audio_to_wav(CommercialTtsKind::AmazonPolly, &raw_pcm)
+            .expect("raw polly pcm must wrap to WAV");
+    assert_eq!(&polly_wav[0..4], b"RIFF");
+    assert_eq!(polly_fmt.sample_rate_hz, 16_000);
+
+    // 3. Valid RIFF/WAV passed through verbatim
+    let (pass_wav, pass_fmt) = normalize_remote_audio_to_wav(CommercialTtsKind::CustomRemote, &wav)
+        .expect("valid wav passes through");
+    assert_eq!(pass_wav, wav);
+    assert_eq!(pass_fmt.sample_rate_hz, 22_050);
+
+    // 4. JSON/HTML error bodies and compressed MP3 rejected explicitly
+    let json_err = br#"{"detail":{"status":"quota_exceeded","message":"Not enough credits"}}"#;
+    assert!(normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, json_err).is_err());
+
+    let html_err = b"<html><body><h1>502 Bad Gateway</h1><p>Upstream error</p></body></html>";
+    assert!(normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, html_err).is_err());
+
+    let mut mp3_bytes = b"ID3\x03\x00\x00\x00\x00\x00\x00".to_vec();
+    mp3_bytes.resize(128, 0xAA);
+    assert!(normalize_remote_audio_to_wav(CommercialTtsKind::ElevenLabs, &mp3_bytes).is_err());
+}
+
+#[test]
+fn kws_handles_teamspeak_unk_noise_and_single_phrase_while_rejecting_casual_speech() {
+    use soundbot_server::domain::voice::engine::ActivationPolicy;
+    use soundbot_server::domain::voice::wake_word::evaluate_wake_word_text;
+
+    // Isolated mode: allows exact wake word and at most 1 leading/trailing [unk] breath/mic-click.
+    assert_eq!(
+        evaluate_wake_word_text("pentelho", "Pentelho", ActivationPolicy::Isolated),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text("[unk] pentelho", "Pentelho", ActivationPolicy::Isolated),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text("pentelho [unk]", "Pentelho", ActivationPolicy::Isolated),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] pentelho [unk]",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (true, None)
+    );
+    // Isolated mode rejects multi-word sentences or wake word in the middle of speech.
+    assert_eq!(
+        evaluate_wake_word_text(
+            "pentelho [unk] [unk]",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] [unk] pentelho",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "esse cara é pentelho",
+            "Pentelho",
+            ActivationPolicy::Isolated
+        ),
+        (false, None)
+    );
+
+    // SinglePhrase mode: allows optional 1 leading [unk] + wake word + trailing [unk] command speech.
+    assert_eq!(
+        evaluate_wake_word_text(
+            "pentelho [unk] [unk] [unk]",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] pentelho [unk] [unk]",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (true, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "pentelho toca musica",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (true, Some("toca musica".to_owned()))
+    );
+    // SinglePhrase still rejects wake word embedded after multiple [unk] or real words.
+    assert_eq!(
+        evaluate_wake_word_text(
+            "[unk] [unk] pentelho [unk]",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        evaluate_wake_word_text(
+            "esse cara é pentelho",
+            "Pentelho",
+            ActivationPolicy::SinglePhrase
+        ),
+        (false, None)
+    );
+}
+
+#[test]
 fn stage10_native_voice_runtime_operates_with_zero_python_dependency() {
     use soundbot_server::domain::voice::bootstrap::resolve_piper_bin;
     use soundbot_server::domain::voice::engine::{
@@ -1023,9 +1208,8 @@ fn stage10_native_voice_runtime_operates_with_zero_python_dependency() {
     use soundbot_server::domain::voice::vad::EarshotVadSegmenter;
 
     // 1. Native Piper binary resolution accepts explicit native path without requiring `.venv`.
-    let empty_venv = tempfile::tempdir().expect("tempdir");
     assert_eq!(
-        resolve_piper_bin(Some("/opt/piper/piper"), empty_venv.path()),
+        resolve_piper_bin(Some("/opt/piper/piper")),
         "/opt/piper/piper"
     );
 

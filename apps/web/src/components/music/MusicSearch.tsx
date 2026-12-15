@@ -1,12 +1,12 @@
 import { Search } from "lucide-react";
-import type { FormEvent } from "react";
+import type { SubmitEvent } from "react";
 
 import { useMusicSearchForm } from "../../features/music/hooks";
 import { Button, Panel, SectionHeading } from "../ui";
 
 export function MusicSearch() {
   const model = useMusicSearchForm();
-  function submit(event: FormEvent) {
+  function submit(event: SubmitEvent) {
     event.preventDefault();
     void model.form.handleSubmit();
   }

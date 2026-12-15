@@ -1,11 +1,13 @@
 import type { Command as BotCommand, Sound } from "@soundbot/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { z } from "zod";
 
 import { Action } from "../../components/Action";
 import {
   Alert,
   Button,
+  ConfirmDialog,
   Empty,
   PageHeader,
   Panel,
@@ -31,6 +33,9 @@ function commandSlug(name: string) {
 export function Commands() {
   const qc = useQueryClient();
   const change = useResourceMutation();
+  const deleteCommand = useResourceMutation();
+
+  const [commandToDelete, setCommandToDelete] = useState<BotCommand | null>(null);
   const { data = [] } = useApi<BotCommand[]>("/commands");
   const { data: sounds = [] } = useApi<Sound[]>("/sounds");
   const { data: settings } = useApi<{ prefix: string }>("/settings");
@@ -158,14 +163,10 @@ export function Commands() {
                   <Action label="Testar" path={`/commands/${x.id}/execute`} />
                   <Button
                     variant="danger"
-                    onClick={async () => {
-                      if (confirm(`Excluir ${prefix} ${x.trigger}?`)) {
-                        try {
-                          await change.mutateAsync({ path: `/commands/${x.id}`, method: "DELETE" });
-                        } catch (cause) {
-                          alert(cause instanceof Error ? cause.message : String(cause));
-                        }
-                      }
+                    disabled={deleteCommand.isPending}
+                    onClick={() => {
+                      deleteCommand.reset();
+                      setCommandToDelete(x);
                     }}
                   >
                     Excluir
@@ -176,6 +177,43 @@ export function Commands() {
           </ul>
         </Panel>
       </div>
+
+      <ConfirmDialog
+        open={commandToDelete !== null}
+        title="Excluir comando?"
+        description={
+          <>
+            O comando{" "}
+            <strong className="text-slate-100">
+              {prefix} {commandToDelete?.trigger}
+            </strong>{" "}
+            será removido permanentemente.
+          </>
+        }
+        variant="danger"
+        confirmLabel="Excluir comando"
+        pending={deleteCommand.isPending}
+        error={deleteCommand.error?.message}
+        onCancel={() => {
+          setCommandToDelete(null);
+          deleteCommand.reset();
+        }}
+        onConfirm={() => {
+          if (!commandToDelete) return;
+
+          deleteCommand.mutate(
+            {
+              path: `/commands/${commandToDelete.id}`,
+              method: "DELETE",
+            },
+            {
+              onSuccess: () => {
+                setCommandToDelete(null);
+              },
+            },
+          );
+        }}
+      />
     </>
   );
 }

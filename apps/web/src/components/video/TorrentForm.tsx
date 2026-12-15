@@ -1,6 +1,6 @@
 import { useTorrentForm } from "../../features/video/torrent";
 import { videoSize } from "../../types/video";
-import { Alert, Button } from "../ui";
+import { Alert, Button, StatusBadge } from "../ui";
 
 export function TorrentForm({ onQueued }: { onQueued: () => void }) {
   const model = useTorrentForm(onQueued);
@@ -38,9 +38,9 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
         <div className="grid gap-2 rounded-xl border border-[#2a3547] bg-[#111a29] p-4 text-sm text-slate-300">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <strong>{model.metadata.name}</strong>
-            <span className="rounded-full border border-[#2a3547] px-2 py-0.5 text-xs text-slate-300">
+            <StatusBadge tone={model.metadata.declaredOnly ? "warning" : "success"}>
               {model.metadata.declaredOnly ? "Metadados declarados" : "Metadados verificados"}
-            </span>
+            </StatusBadge>
           </div>
           <span className="tabular-nums">
             Info hash: {model.metadata.infoHash.slice(0, 12)}… · Total:{" "}

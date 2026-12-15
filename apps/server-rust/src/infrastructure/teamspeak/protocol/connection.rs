@@ -486,6 +486,7 @@ fn parse_s2c_voice_packet(plaintext: &[u8]) -> Option<RawTeamspeakVoicePacket> {
     let codec = plaintext[4];
     let opus_payload = plaintext[5..].to_vec();
     Some(RawTeamspeakVoicePacket {
+        received_at: std::time::Instant::now(),
         client_id,
         codec,
         opus_payload,

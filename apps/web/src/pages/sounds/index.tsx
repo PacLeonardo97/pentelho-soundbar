@@ -1,7 +1,7 @@
 import type { Sound } from "@soundbot/shared";
-import { useStore } from "@tanstack/react-form";
+import { useSelector } from "@tanstack/react-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AudioLines, Upload } from "lucide-react";
+import { AudioLines } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
 
@@ -9,7 +9,16 @@ import { Action } from "../../components/Action";
 import { MediaHistory } from "../../components/history/MediaHistory";
 import { MusicPlayer } from "../../components/music/MusicPlayer";
 import { MediaQueue } from "../../components/queue/MediaQueue";
-import { Alert, Button, Empty, PageHeader, Panel, TextField } from "../../components/ui";
+import {
+  Alert,
+  Button,
+  ConfirmDialog,
+  Empty,
+  FileInput,
+  PageHeader,
+  Panel,
+  TextField,
+} from "../../components/ui";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
@@ -19,6 +28,8 @@ export function Sounds() {
   const change = useResourceMutation();
   const { data = [] } = useApi<Sound[]>("/sounds");
   const [search, setSearch] = useState("");
+  const [soundToDelete, setSoundToDelete] = useState<Sound | null>(null);
+
   const mutation = useMutation({
     mutationFn: async (files: File[]) => {
       let uploaded = 0;
@@ -45,6 +56,19 @@ export function Sounds() {
       };
     },
   });
+
+  const deleteSound = useMutation({
+    mutationFn: (soundId: Sound["id"]) =>
+      change.mutateAsync({
+        path: `/sounds/${soundId}`,
+        method: "DELETE",
+      }),
+
+    onSuccess: () => {
+      setSoundToDelete(null);
+    },
+  });
+
   const form = useAppForm({
     defaultValues: { files: [] as File[] },
     validators: {
@@ -57,7 +81,8 @@ export function Sounds() {
       form.reset();
     },
   });
-  const files = useStore(form.store, (state) => state.values.files);
+
+  const files = useSelector(form.store, (state) => state.values.files);
   const setFiles = (files: File[]) => {
     form.setFieldValue("files", files);
     mutation.reset();
@@ -82,20 +107,15 @@ export function Sounds() {
           onChange={(e) => setSearch(e.target.value)}
         />
         <div className="flex gap-3">
-          <label className="inline-flex min-h-10 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#222e45] px-4 text-sm text-slate-200 hover:bg-[#2b3a57] sm:flex-none">
-            <Upload size={16} /> Selecionar áudios
-            <input
-              type="file"
-              multiple
-              className="hidden"
-              accept=".mp3,.ogg,.oga,.wav,.flac,.m4a,audio/mpeg,audio/ogg,audio/wav,audio/flac,audio/mp4"
-              onChange={(e) => {
-                setFiles(Array.from(e.target.files || []));
-
-                e.target.value = "";
-              }}
-            />
-          </label>
+          <FileInput
+            variant="button"
+            multiple
+            resetOnSelect
+            disabled={busy}
+            accept=".mp3,.ogg,.oga,.wav,.flac,.m4a,audio/mpeg,audio/ogg,audio/wav,audio/flac,audio/mp4"
+            label="Selecionar áudios"
+            onFilesChange={setFiles}
+          />
           <Button disabled={!files.length || busy} onClick={upload}>
             {busy ? "Enviando..." : `Enviar${files.length ? ` (${files.length})` : ""}`}
           </Button>
@@ -145,36 +165,17 @@ export function Sounds() {
                     <track kind="captions" />
                   </audio>
                 </div>
-                <label className="grid gap-2 text-sm text-slate-300">
-                  Volume {x.volume}%
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    className="w-full accent-blue-500"
-                    defaultValue={x.volume}
-                    onPointerUp={(event) =>
-                      change.mutate(
-                        {
-                          path: `/sounds/${x.id}`,
-                          method: "PATCH",
-                          body: { volume: Number(event.currentTarget.value) },
-                        },
-                        { onError: (error) => alert(error.message) },
-                      )
-                    }
-                    onKeyUp={(event) =>
-                      change.mutate(
-                        {
-                          path: `/sounds/${x.id}`,
-                          method: "PATCH",
-                          body: { volume: Number(event.currentTarget.value) },
-                        },
-                        { onError: (error) => alert(error.message) },
-                      )
-                    }
-                  />
-                </label>
+                <FileInput
+                  variant="dropzone"
+                  multiple
+                  resetOnSelect
+                  disabled={busy}
+                  className="mb-6"
+                  accept=".mp3,.ogg,.oga,.wav,.flac,.m4a,audio/mpeg,audio/ogg,audio/wav,audio/flac,audio/mp4"
+                  label="Arraste seus arquivos de áudio até aqui"
+                  description="MP3, OGG, WAV, FLAC ou M4A"
+                  onFilesChange={setFiles}
+                />
                 <div className="mt-auto flex flex-wrap gap-2 border-t border-[#2c3749] pt-4">
                   <Button
                     variant="secondary"
@@ -192,14 +193,9 @@ export function Sounds() {
                   </Button>
                   <Button
                     variant="danger"
-                    onClick={async () => {
-                      if (confirm(`Excluir ${x.name}?`)) {
-                        try {
-                          await change.mutateAsync({ path: `/sounds/${x.id}`, method: "DELETE" });
-                        } catch (e) {
-                          alert(String(e));
-                        }
-                      }
+                    onClick={() => {
+                      deleteSound.reset();
+                      setSoundToDelete(x);
                     }}
                   >
                     Excluir
@@ -220,6 +216,29 @@ export function Sounds() {
           <MediaQueue id="sounds-queue-title" />
         </div>
       </div>
+      <ConfirmDialog
+        open={soundToDelete !== null}
+        title="Excluir som?"
+        description={
+          <>
+            O som <strong className="text-slate-100">{soundToDelete?.name}</strong> será removido
+            permanentemente da biblioteca.
+          </>
+        }
+        variant="danger"
+        confirmLabel="Excluir som"
+        pending={deleteSound.isPending}
+        error={deleteSound.error?.message}
+        onCancel={() => {
+          setSoundToDelete(null);
+          deleteSound.reset();
+        }}
+        onConfirm={() => {
+          if (soundToDelete) {
+            deleteSound.mutate(soundToDelete.id);
+          }
+        }}
+      />
     </>
   );
 }

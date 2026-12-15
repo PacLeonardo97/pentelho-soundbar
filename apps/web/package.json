@@ -12,8 +12,11 @@
     "lint:fix": "bash ../../scripts/toolchain.sh exec node npm run lint -- --fix",
     "format": "bash ../../scripts/toolchain.sh exec node prettier . --write",
     "format:check": "bash ../../scripts/toolchain.sh exec node prettier . --check",
-    "test": "bash ../../scripts/toolchain.sh exec node node --import tsx --test tests/*.test.mjs",
-    "test:browser": "bash ../../scripts/toolchain.sh exec node node tests/run-browser.mjs"
+    "test": "bash ../../scripts/toolchain.sh exec node vitest run",
+    "test:unit": "bash ../../scripts/toolchain.sh exec node vitest run tests/unit",
+    "test:components": "bash ../../scripts/toolchain.sh exec node vitest run tests/components",
+    "test:coverage": "bash ../../scripts/toolchain.sh exec node vitest run --coverage",
+    "test:e2e": "bash ../../scripts/toolchain.sh exec node playwright test"
   },
   "dependencies": {
     "@soundbot/shared": "0.1.0",
@@ -27,15 +30,20 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@soundbot/code-style": "0.1.0",
     "@tailwindcss/vite": "^4.0.0",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^24.10.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "node": "24.20.0",
-    "npm": "11.19.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "jsdom": "^31.3.0",
     "tailwindcss": "^4.0.0",
-    "tsx": "^4.23.15",
     "typescript": "^5.9.0",
-    "vite": "^7.0.0"
+    "vite": "^7.0.0",
+    "vitest": "^5.1.2"
   }
 }

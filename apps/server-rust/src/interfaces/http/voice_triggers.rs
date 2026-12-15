@@ -67,6 +67,7 @@ pub struct CancelVoiceModelRequest {
 pub struct ImportKwsModelRequest {
     pub filename: String,
     pub data_base64: String,
+    pub wake_word: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -88,6 +89,8 @@ pub struct PreviewTtsTemplateRequest {
 #[derive(Debug, serde::Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewTtsTemplateResponse {
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
+    pub fallback_provider: Option<String>,
     pub rendered_text: String,
     pub spoken: bool,
     pub message: String,
@@ -111,6 +114,8 @@ pub struct StandaloneTtsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct StandaloneTtsResponse {
     pub provider: String,
+    pub fallback_used: bool,
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
     pub latency_ms: i64,
     pub audio_base64: String,
     pub mime_type: String,
@@ -180,7 +185,7 @@ pub struct VoiceProviderConfigResponse {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateVoiceProviderConfigRequest {
     pub enabled: bool,
@@ -254,7 +259,9 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/voice-triggers/models/import-kws",
-            post(import_kws_model),
+            post(import_kws_model).layer(axum::extract::DefaultBodyLimit::max(
+                (MAX_KWS_MODEL_BYTES * 4) / 3 + 4096,
+            )),
         )
         .route(
             "/api/voice-triggers/engine/models/summary",
@@ -267,7 +274,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/voice-triggers/models/cancel", post(cancel_model))
         .route(
             "/api/voice-triggers/models/{provider}/{id}",
-            axum::routing::delete(delete_model),
+            get(preview_kws_sample).delete(delete_model),
         )
         .route("/api/voice-triggers/simulate", post(simulate_voice_trigger))
         .route("/api/voice-triggers/history", get(list_voice_history))
@@ -307,14 +314,29 @@ pub async fn patch_voice_settings(
     State(state): State<AppState>,
     Json(mut settings): Json<VoiceSettings>,
 ) -> AppResult<Json<VoiceSettings>> {
-    validate_voice_settings(&mut settings)?;
+    validate_voice_settings(&state, &mut settings)?;
     let previous = state.voice.repo().get_settings().ok();
+    if settings.enabled
+        && previous.as_ref().is_some_and(|prev| {
+            prev.wake_word_provider != settings.wake_word_provider
+                || prev.wake_word_model != settings.wake_word_model
+        })
+    {
+        let voice = state.voice.clone();
+        let provider = settings.wake_word_provider.clone();
+        let model = settings.wake_word_model.clone();
+        tokio::task::spawn_blocking(move || voice.activate_kws_model(&provider, &model))
+            .await
+            .map_err(|error| voice_worker_error("kws", &error))??;
+    }
     let saved = state.voice.repo().save_settings(&settings)?;
     state.voice.apply_settings_live(&saved);
     if let Some(prev) = previous
         && (prev.stt_provider != saved.stt_provider || prev.stt_model != saved.stt_model)
     {
-        state.voice.whisper().unload();
+        state
+            .voice
+            .on_model_uninstalled(ProviderCategory::Stt, &prev.stt_model);
     }
     if let Ok(val) = serde_json::to_value(&saved) {
         state.broadcast("voice_triggers.settings.updated", val);
@@ -348,14 +370,22 @@ pub async fn get_voice_providers(State(state): State<AppState>) -> Json<Vec<Voic
     Json(state.voice.providers())
 }
 
+#[derive(serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceProviderDiagnosticHealth {
+    #[serde(flatten)]
+    pub health: ProviderHealth,
+    pub diagnostic: Option<crate::domain::voice::engine::VoiceError>,
+}
+
 #[utoipa::path(
     get,
     path = "/api/voice-triggers/engine/providers",
-    responses((status = 200, body = Vec<ProviderHealth>))
+    responses((status = 200, body = Vec<VoiceProviderDiagnosticHealth>))
 )]
 pub async fn get_voice_engine_providers(
     State(state): State<AppState>,
-) -> Json<Vec<ProviderHealth>> {
+) -> Json<Vec<VoiceProviderDiagnosticHealth>> {
     let mut list = state.voice.refresh_provider_health();
     for kind in [
         CommercialTtsKind::ElevenLabs,
@@ -385,7 +415,33 @@ pub async fn get_voice_engine_providers(
         };
         list.push(adapter.health());
     }
-    Json(list)
+    Json(
+        list.into_iter()
+            .map(|mut health| {
+                let diagnostic = health.last_error.as_ref().map(|error| {
+                    crate::domain::voice::engine::VoiceError::recoverable(
+                        &health.provider_id,
+                        error,
+                    )
+                    .context(
+                        match health.category {
+                            ProviderCategory::Vad => "vad",
+                            ProviderCategory::Kws => "kws",
+                            ProviderCategory::Stt => "stt",
+                            ProviderCategory::Tts => "tts",
+                        },
+                        None,
+                        None,
+                    )
+                });
+                health.last_error = diagnostic.as_ref().map(|error| error.message.clone());
+                health.detail = health
+                    .detail
+                    .map(|detail| crate::domain::voice::engine::errors::sanitize(&detail, &[]));
+                VoiceProviderDiagnosticHealth { health, diagnostic }
+            })
+            .collect(),
+    )
 }
 
 #[utoipa::path(
@@ -490,6 +546,12 @@ pub async fn update_voice_provider_config(
                 kind.display_name()
             )));
         }
+        if kind == CommercialTtsKind::AmazonPolly {
+            crate::domain::voice::tts_commercial::validate_polly_credentials(
+                next_api_key.as_deref().unwrap_or(""),
+            )
+            .map_err(AppError::bad_request)?;
+        }
     }
 
     let data = StoredProviderConfigData {
@@ -509,6 +571,13 @@ pub async fn update_voice_provider_config(
         .voice
         .repo()
         .save_provider_config(&cat, &provider_id, body.enabled, &data)?;
+    if cat == "tts" {
+        state.voice.sync_commercial_tts_providers();
+    }
+    state.broadcast(
+        "voice_engine.providers.updated",
+        json!({ "category": saved.category, "providerId": saved.provider_id }),
+    );
 
     Ok(Json(VoiceProviderConfigResponse {
         category: saved.category,
@@ -572,25 +641,21 @@ pub async fn synthesize_standalone_tts(
         settings.tts_speed = s.clamp(0.25, 4.0);
     }
 
-    let provider_used = settings.tts_provider.clone();
-    let req = crate::domain::voice::ports::TtsSynthesisRequest {
-        text: text.to_owned(),
-        provider: settings.tts_provider,
-        model: settings.tts_model,
-        voice: settings.tts_voice,
-        speed: settings.tts_speed,
-        volume: settings.tts_volume,
-    };
+    let text_owned = text.to_owned();
     let voice_svc = state.voice.clone();
-    let res = tokio::task::spawn_blocking(move || voice_svc.synthesize_tts(&req))
-        .await
-        .map_err(|err| AppError::internal(format!("Falha no worker TTS: {err}")))??;
+    let (res, provider_used, diagnostic) = tokio::task::spawn_blocking(move || {
+        voice_svc.synthesize_tts_report(&text_owned, &settings)
+    })
+    .await
+    .map_err(|err| voice_worker_error("tts", &err))??;
 
     let bytes = std::fs::read(&res.wav_path)
         .map_err(|err| AppError::internal(format!("Falha ao ler WAV sintetizado: {err}")))?;
     let audio_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(Json(StandaloneTtsResponse {
         provider: provider_used,
+        fallback_used: diagnostic.is_some(),
+        diagnostic,
         latency_ms: res.latency_ms,
         audio_base64,
         mime_type: "audio/wav".to_owned(),
@@ -663,7 +728,7 @@ pub async fn transcribe_standalone_stt(
         )
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha no worker STT: {err}")))??;
+    .map_err(|err| voice_worker_error("stt", &err))??;
 
     let confidence = if provider.eq_ignore_ascii_case("whisper") || hyp.confidence <= 0.0 {
         None
@@ -700,7 +765,13 @@ pub async fn test_standalone_kws(
     let provider_id = body
         .provider
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "vosk_kws".to_owned());
+        .unwrap_or_else(|| {
+            if settings.wake_word_provider == "vosk" {
+                "vosk_kws".to_owned()
+            } else {
+                settings.wake_word_provider.clone()
+            }
+        });
     let wake_word = body
         .wake_word
         .filter(|s| !s.trim().is_empty())
@@ -730,8 +801,8 @@ pub async fn test_standalone_kws(
         detector.detect(&pcm_16k, &wake_word, sensitivity, policy)
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha no worker KWS: {err}")))?
-    .map_err(|err| AppError::service_unavailable(err.message))?;
+    .map_err(|err| voice_worker_error("kws", &err))?
+    .map_err(|err| AppError::from(err.context("kws", None, None)))?;
 
     Ok(Json(StandaloneKwsTestResponse {
         detected: detection.detected,
@@ -781,6 +852,8 @@ pub async fn preview_tts_template(
     if rendered_text.is_empty() {
         return Ok(Json(PreviewTtsTemplateResponse {
             rendered_text,
+            diagnostic: None,
+            fallback_provider: None,
             spoken: false,
             message: "Template vazio: nenhuma confirmação falada será emitida.".to_owned(),
         }));
@@ -789,6 +862,8 @@ pub async fn preview_tts_template(
     if !body.speak {
         return Ok(Json(PreviewTtsTemplateResponse {
             rendered_text,
+            diagnostic: None,
+            fallback_provider: None,
             spoken: false,
             message: "Prévia renderizada sem executar a ação.".to_owned(),
         }));
@@ -798,12 +873,13 @@ pub async fn preview_tts_template(
     let voice_svc = state.voice.clone();
     let text_for_tts = rendered_text.clone();
     let settings_for_tts = settings.clone();
-    let synth = tokio::task::spawn_blocking(move || {
-        voice_svc.synthesize_tts_with_fallback(&text_for_tts, &settings_for_tts)
+    let (synth, provider_used, diagnostic) = tokio::task::spawn_blocking(move || {
+        voice_svc.synthesize_tts_report(&text_for_tts, &settings_for_tts)
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha ao sintetizar TTS: {err}")))??;
+    .map_err(|err| voice_worker_error("tts", &err))??;
 
+    let fallback_provider = diagnostic.as_ref().map(|_| provider_used);
     let wav_path = synth.wav_path;
     if state.teamspeak.status().connected {
         let play_res = play_tts_wav_to_teamspeak(&state, &wav_path, settings.tts_volume).await;
@@ -811,6 +887,8 @@ pub async fn preview_tts_template(
         play_res?;
         return Ok(Json(PreviewTtsTemplateResponse {
             rendered_text,
+            diagnostic,
+            fallback_provider,
             spoken: true,
             message: format!(
                 "Resposta TTS reproduzida no TeamSpeak sem executar a ação ({} ms).",
@@ -822,9 +900,11 @@ pub async fn preview_tts_template(
 
     Ok(Json(PreviewTtsTemplateResponse {
         rendered_text,
+        diagnostic,
+        fallback_provider,
         spoken: false,
         message: format!(
-            "Áudio TTS sintetizado localmente ({} ms). Conecte o bot ao TeamSpeak para ouvir no canal.",
+            "Áudio TTS sintetizado ({} ms). Conecte o bot ao TeamSpeak para ouvir no canal.",
             synth.latency_ms
         ),
     }))
@@ -837,11 +917,16 @@ pub async fn preview_tts_template(
 )]
 pub async fn list_models(State(state): State<AppState>) -> AppResult<Json<Vec<VoiceModelInfo>>> {
     let settings = state.voice.repo().get_settings()?;
-    Ok(Json(list_voice_models_with_runtime(
-        &state.env.storage.data_root,
-        &settings,
-        state.voice.whisper(),
-    )))
+    let models = tokio::task::spawn_blocking(move || {
+        list_voice_models_with_runtime(
+            &state.env.storage.data_root,
+            &settings,
+            state.voice.whisper(),
+        )
+    })
+    .await
+    .map_err(|_| AppError::bad_request("Falha ao consultar modelos"))?;
+    Ok(Json(models))
 }
 
 #[utoipa::path(
@@ -910,19 +995,88 @@ pub async fn import_kws_model(
     let trimmed = body.data_base64.trim();
     if trimmed.is_empty() || trimmed.len() > max_b64 {
         return Err(AppError::bad_request(
-            "Conteúdo base64 do modelo KWS inválido ou acima de 50 MiB",
+            "Conteúdo base64 do modelo KWS inválido ou acima de 10 MiB",
         ));
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(trimmed)
         .map_err(|err| AppError::bad_request(format!("Base64 inválido: {err}")))?;
-    let info = import_kws_model_bytes(&state.env.storage.data_root, &body.filename, &bytes)?;
-    state.voice.reload_kws_templates();
+    let filename = if let Some(word) = body.wake_word {
+        let normalized = crate::domain::voice::trigger_engine::normalize_text(&word);
+        if normalized.is_empty()
+            || normalized.len() > 80
+            || !normalized
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ' ')
+        {
+            return Err(AppError::bad_request(
+                "Informe uma palavra de ativação válida com até 80 caracteres",
+            ));
+        }
+        format!(
+            "{}__{}.wav",
+            normalized.replace(' ', "_"),
+            uuid::Uuid::new_v4().simple()
+        )
+    } else {
+        body.filename
+    };
+    let root = state.env.storage.data_root.clone();
+    let info =
+        tokio::task::spawn_blocking(move || import_kws_model_bytes(&root, &filename, &bytes))
+            .await
+            .map_err(|_| AppError::bad_request("Falha ao processar amostra KWS"))??;
+    let voice = state.voice.clone();
+    tokio::task::spawn_blocking(move || voice.reload_kws_templates())
+        .await
+        .map_err(|_| AppError::bad_request("Amostra salva, mas houve falha ao recarregar KWS"))?;
     state.broadcast(
         "voice_triggers.models.updated",
         json!({ "provider": info.provider, "id": info.id }),
     );
     Ok(Json(info))
+}
+
+/// Authenticated, bounded preview of a single enrolled native sample.
+#[utoipa::path(get, path = "/api/voice-triggers/models/{provider}/{id}",
+    params(("provider" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = serde_json::Value), (status = 400, body = crate::shared::error::ErrorBody), (status = 404, body = crate::shared::error::ErrorBody))
+)]
+pub async fn preview_kws_sample(
+    State(state): State<AppState>,
+    Path((provider, id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    if provider != "native_kws"
+        || id.contains("..")
+        || !std::path::Path::new(&id)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(AppError::bad_request(
+            "Identificador de amostra KWS inválido",
+        ));
+    }
+    let root = state.env.storage.data_root.join("models/kws");
+    if !root.is_dir() {
+        return Err(AppError::not_found("Amostra KWS não encontrada"));
+    }
+    let path = crate::shared::security::assert_scoped_path(&root, &root.join(&id))?;
+    if !path.is_file() {
+        return Err(AppError::not_found("Amostra KWS não encontrada"));
+    }
+    if tokio::fs::metadata(&path).await?.len() > MAX_KWS_MODEL_BYTES as u64 {
+        return Err(AppError::bad_request("Amostra KWS excede 10 MiB"));
+    }
+    let bytes = tokio::fs::read(path).await?;
+    if bytes.len() > MAX_KWS_MODEL_BYTES {
+        return Err(AppError::bad_request("Amostra KWS excede 10 MiB"));
+    }
+    Ok(Json(
+        json!({ "audioBase64": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+    ))
 }
 
 #[utoipa::path(
@@ -960,7 +1114,7 @@ pub async fn switch_active_voice_model(
         voice.switch_active_model(&data_root, category, &model_id)
     })
     .await
-    .map_err(|err| AppError::internal(format!("Falha ao trocar modelo de voz: {err}")))??;
+    .map_err(|err| voice_worker_error("model_manager", &err))??;
 
     state.broadcast(
         "voice_triggers.models.updated",
@@ -990,14 +1144,29 @@ pub async fn delete_model(
     State(state): State<AppState>,
     Path((provider, id)): Path<(String, String)>,
 ) -> AppResult<Json<OkResponse>> {
-    let settings = state.voice.repo().get_settings()?;
-    remove_installed_model_checked(
-        &state.env.storage.data_root,
-        &provider,
-        &id,
-        &settings,
-        state.voice.whisper(),
-    )?;
+    let voice = state.voice.clone();
+    let data_root = state.env.storage.data_root.clone();
+    let removed_provider = provider.clone();
+    let removed_id = id.clone();
+    tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let settings = voice.repo().get_settings()?;
+        remove_installed_model_checked(
+            &data_root,
+            &removed_provider,
+            &removed_id,
+            &settings,
+            voice.whisper(),
+        )?;
+        let category = match removed_provider.as_str() {
+            "piper" | "espeak-ng" => ProviderCategory::Tts,
+            "native_kws" | "rustpotter" | "kws_onnx" => ProviderCategory::Kws,
+            _ => ProviderCategory::Stt,
+        };
+        voice.on_model_uninstalled(category, &removed_id);
+        Ok(())
+    })
+    .await
+    .map_err(|error| voice_worker_error("model_manager", &error))??;
     state.broadcast(
         "voice_triggers.models.updated",
         json!({ "provider": provider, "id": id }),
@@ -1193,7 +1362,7 @@ fn sanitize_trigger_input(input: &mut VoiceTriggerInput) {
     input.response_tts = input.response_tts.trim().to_owned();
 }
 
-fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
+fn validate_voice_settings(state: &AppState, settings: &mut VoiceSettings) -> AppResult<()> {
     settings.language = settings.language.trim().to_owned();
     settings.wake_word_provider = settings.wake_word_provider.trim().to_ascii_lowercase();
     settings.wake_word_model = settings.wake_word_model.trim().to_owned();
@@ -1211,12 +1380,25 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
         ));
     }
 
+    if state
+        .voice
+        .provider_registry()
+        .create_vad(&settings.vad_provider)
+        .is_none()
+    {
+        return Err(AppError::bad_request("Provider VAD não registrado"));
+    }
     if settings.language.len() < 2 || settings.language.len() > 20 {
         return Err(AppError::bad_request("Idioma inválido"));
     }
-    if settings.wake_word_provider != "vosk" {
+    if state
+        .voice
+        .provider_registry()
+        .get_kws(&settings.wake_word_provider)
+        .is_none()
+    {
         return Err(AppError::bad_request(
-            "Apenas o provider offline 'vosk' é suportado para Wake Word",
+            "Provider de Wake Word não registrado",
         ));
     }
     if settings.wake_word_model.is_empty() {
@@ -1235,30 +1417,70 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
             "Timeout da wake word deve estar entre 1 e 60 segundos",
         ));
     }
-    if !matches!(settings.stt_provider.as_str(), "vosk" | "whisper") {
+    if !state
+        .voice
+        .provider_registry()
+        .get_stt(&settings.stt_provider)
+        .is_some_and(|provider| provider.capabilities().offline)
+    {
         return Err(AppError::bad_request(
-            "Apenas providers STT offline ('vosk' ou 'whisper') são suportados (sem OpenAI ou nuvem)",
+            "Selecione um provider STT offline registrado",
         ));
     }
+    validate_voice_parameters(settings)?;
+    if settings.stt_model.is_empty() {
+        return Err(AppError::bad_request("Modelo STT obrigatório"));
+    }
+    if settings.tts_provider == "espeak" {
+        "espeak-ng".clone_into(&mut settings.tts_provider);
+    }
+    let is_local_tts = matches!(settings.tts_provider.as_str(), "piper" | "espeak-ng");
+    let commercial_kind = CommercialTtsKind::from_id(&settings.tts_provider);
+    if !is_local_tts && commercial_kind.is_none() {
+        return Err(AppError::bad_request(
+            "Provider TTS não suportado (use 'piper', 'espeak-ng' ou um provider remoto habilitado)",
+        ));
+    }
+    if let Some(kind) = commercial_kind {
+        let cfg = state.voice.repo().get_provider_config("tts", kind.id())?;
+        if !cfg.as_ref().is_some_and(|c| c.enabled) {
+            return Err(AppError::bad_request(format!(
+                "Provider TTS '{}' está desativado. Ative e configure-o em Providers & Integrações antes de selecioná-lo.",
+                kind.display_name()
+            )));
+        }
+        if settings.tts_voice.is_empty()
+            && let Some(saved_voice) = cfg.and_then(|c| c.data.voice_id)
+        {
+            settings.tts_voice = saved_voice;
+        }
+    }
+    if settings.tts_model.is_empty() || settings.tts_voice.is_empty() {
+        return Err(AppError::bad_request("Modelo e voz TTS são obrigatórios"));
+    }
+    Ok(())
+}
+
+fn voice_worker_error(category: &str, error: &tokio::task::JoinError) -> AppError {
+    crate::domain::voice::engine::VoiceError::fatal(
+        "voice_worker",
+        format!(
+            "Worker encerrado: panic={}, cancelado={}",
+            error.is_panic(),
+            error.is_cancelled(),
+        ),
+    )
+    .context(category, None, None)
+    .into()
+}
+
+fn validate_voice_parameters(settings: &VoiceSettings) -> AppResult<()> {
     if !(1..=8).contains(&settings.whisper_threads) {
         return Err(AppError::bad_request(
             "Quantidade de threads do Whisper deve estar entre 1 e 8",
         ));
     }
-    if settings.stt_model.is_empty() {
-        return Err(AppError::bad_request("Modelo STT obrigatório"));
-    }
-    if !matches!(
-        settings.tts_provider.as_str(),
-        "piper" | "espeak-ng" | "espeak"
-    ) {
-        return Err(AppError::bad_request(
-            "Apenas providers TTS locais offline ('piper' ou 'espeak-ng') são suportados",
-        ));
-    }
-    if settings.tts_model.is_empty() || settings.tts_voice.is_empty() {
-        return Err(AppError::bad_request("Modelo e voz TTS são obrigatórios"));
-    }
+
     if !(0.25..=4.0).contains(&settings.tts_speed) {
         return Err(AppError::bad_request(
             "Velocidade TTS deve estar entre 0.25 e 4.0",
@@ -1266,6 +1488,11 @@ fn validate_voice_settings(settings: &mut VoiceSettings) -> AppResult<()> {
     }
     if settings.tts_volume > 100 {
         return Err(AppError::bad_request("Volume TTS deve estar entre 0 e 100"));
+    }
+    if !(1..=32).contains(&settings.max_concurrent_sessions) {
+        return Err(AppError::bad_request(
+            "Limite de sessões deve estar entre 1 e 32",
+        ));
     }
     Ok(())
 }

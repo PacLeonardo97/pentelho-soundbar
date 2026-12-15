@@ -1,40 +1,71 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Cpu,
-  Mic,
-  Pencil,
-  Play,
-  Radio,
-  RefreshCw,
-  ShieldAlert,
-  Square,
-  Upload,
-} from "lucide-react";
+import { Cpu, Mic, Pencil, Play, Radio, RefreshCw, ShieldAlert, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
+import { groupKwsModels } from "../../features/voice-triggers/kws-models";
+import { useAppForm } from "../../forms/form";
+import { useApi } from "../../hooks/useApi";
 import { type MicRecordingHandle, startBrowserMicRecording } from "../../lib/audio-recorder";
 import { cx } from "../../lib/class-names";
 import { resourceOptions } from "../../lib/query-options";
 import type {
   VoiceEngineProviderHealth,
   VoiceEngineSessionSnapshot,
+  VoiceModelInfo,
 } from "../../types/voiceTriggers";
-import { Alert, Button, Empty, Panel, SectionHeading } from "../ui";
-import { field, labelText } from "../ui-styles";
+import {
+  Alert,
+  Button,
+  Empty,
+  FileInput,
+  Panel,
+  SectionHeading,
+  StatusBadge,
+  type StatusBadgeTone,
+  TextField,
+} from "../ui";
+import { labelText } from "../ui-styles";
 import { ProviderConfigModal } from "./ProviderConfigModal";
+import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
 const providerStateBadge: Record<
   VoiceEngineProviderHealth["state"],
-  { label: string; className: string }
+  {
+    label: string;
+    tone: StatusBadgeTone;
+    pulse?: boolean;
+  }
 > = {
-  operational: { label: "Operacional", className: "border-emerald-700 text-emerald-300" },
-  initialized: { label: "Inicializado", className: "border-sky-700 text-sky-300" },
-  configured: { label: "Configurado", className: "border-indigo-700 text-indigo-300" },
-  registered: { label: "Registrado", className: "border-slate-600 text-slate-300" },
-  recovering: { label: "Recuperando", className: "border-amber-700 text-amber-300" },
-  unavailable: { label: "Desativado", className: "border-slate-600 text-slate-400" },
-  failed: { label: "Requer atenção", className: "border-rose-700 text-rose-300" },
+  operational: {
+    label: "Operacional",
+    tone: "success",
+  },
+  initialized: {
+    label: "Inicializado",
+    tone: "info",
+  },
+  configured: {
+    label: "Configurado",
+    tone: "primary",
+  },
+  registered: {
+    label: "Registrado",
+    tone: "neutral",
+  },
+  recovering: {
+    label: "Recuperando",
+    tone: "warning",
+    pulse: true,
+  },
+  unavailable: {
+    label: "Desativado",
+    tone: "neutral",
+  },
+  failed: {
+    label: "Requer atenção",
+    tone: "danger",
+  },
 };
 
 const categoryOrder: VoiceEngineProviderHealth["category"][] = ["vad", "kws", "stt", "tts"];
@@ -84,11 +115,28 @@ export function VoiceEngineProviders() {
         ) : (
           <div className="grid gap-5 lg:grid-cols-2">
             {categoryOrder.map((category) => {
-              const items = data.filter((p) => p.category === category);
+              const items = data
+                .filter((p) => p.category === category)
+                .sort((a, b) => {
+                  const aOperational = a.state === "operational" || a.state === "initialized";
+                  const bOperational = b.state === "operational" || b.state === "initialized";
+
+                  if (aOperational !== bOperational) {
+                    return aOperational ? -1 : 1;
+                  }
+
+                  return a.displayName.localeCompare(b.displayName, "pt-BR", {
+                    sensitivity: "base",
+                  });
+                });
+
               if (items.length === 0) return null;
 
               return (
-                <div key={category} className="rounded-xl border border-[#2c3749] bg-[#121823] p-4">
+                <div
+                  key={category}
+                  className="rounded-xl border border-[#2c3749] bg-[#121823] p-4 max-h-fit"
+                >
                   <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
                     {categoryTitle[category]}
                   </h4>
@@ -96,10 +144,21 @@ export function VoiceEngineProviders() {
                     {items.map((item) => {
                       const isCommercialDisabled =
                         item.capabilities.commercialOptIn && item.state === "unavailable";
-                      const badge = isCommercialDisabled
-                        ? { label: "Desativado", className: "border-slate-600 text-slate-400" }
+
+                      const badge: {
+                        label: string;
+                        tone: StatusBadgeTone;
+                        pulse?: boolean;
+                      } = isCommercialDisabled
+                        ? {
+                            label: "Desativado",
+                            tone: "neutral",
+                          }
                         : item.state === "unavailable"
-                          ? { label: "Indisponível", className: "border-amber-700 text-amber-300" }
+                          ? {
+                              label: "Indisponível",
+                              tone: "warning",
+                            }
                           : providerStateBadge[item.state];
 
                       return (
@@ -113,19 +172,17 @@ export function VoiceEngineProviders() {
                               {item.displayName}
                             </strong>
                             {item.capabilities.commercialOptIn && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-700/70 px-2 py-0.5 text-[11px] text-amber-300">
-                                <ShieldAlert size={11} />
+                              <StatusBadge
+                                tone="warning"
+                                size="sm"
+                                icon={<ShieldAlert size={11} />}
+                              >
                                 Opt-in
-                              </span>
+                              </StatusBadge>
                             )}
-                            <span
-                              className={cx(
-                                "rounded-full border px-2 py-0.5 text-xs",
-                                badge.className,
-                              )}
-                            >
+                            <StatusBadge tone={badge.tone} pulse={badge.pulse}>
                               {badge.label}
-                            </span>
+                            </StatusBadge>
                             <Button
                               variant="subtle"
                               icon
@@ -141,9 +198,15 @@ export function VoiceEngineProviders() {
                             {item.latencyMs !== null && (
                               <span className="ml-2 tabular-nums">· {item.latencyMs} ms</span>
                             )}
-                            {item.detail && <p className="mt-1 text-slate-400">{item.detail}</p>}
-                            {item.lastError && (
-                              <p className="mt-1 text-rose-300">{item.lastError}</p>
+                            {item.detail && (
+                              <p className="mt-1 text-slate-400 mb-2">{item.detail}</p>
+                            )}
+                            {item.diagnostic ? (
+                              <VoiceDiagnosticAlert diagnostic={item.diagnostic} />
+                            ) : (
+                              item.lastError && (
+                                <p className="mt-1 text-rose-300">{item.lastError}</p>
+                              )
                             )}
                           </div>
                         </li>
@@ -211,11 +274,14 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 function VoiceEngineAudioTester() {
+  const { data: models = [] } = useApi<VoiceModelInfo[]>("/voice-triggers/models");
+  const kwsForm = useAppForm({ defaultValues: { word: "" } });
   const [wavBase64, setWavBase64] = useState<string | null>(null);
   const [wavName, setWavName] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const recorderRef = useRef<MicRecordingHandle | null>(null);
+  const audioGeneration = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -235,12 +301,25 @@ function VoiceEngineAudioTester() {
     mutationFn: () => {
       if (!wavBase64) return Promise.reject(new Error("Selecione um arquivo WAV primeiro"));
 
-      return voiceTriggerApi.testStandaloneKws({ audioBase64: wavBase64 });
+      const word = kwsForm.getFieldValue("word");
+
+      return voiceTriggerApi.testStandaloneKws({
+        audioBase64: wavBase64,
+        ...(word ? { provider: "native_kws", wakeWord: word } : {}),
+      });
     },
   });
 
   const toggleMicRecording = async () => {
     setMicError(null);
+    kwsTest.reset();
+    sttTest.reset();
+    audioGeneration.current++;
+    if (!recording) {
+      setWavBase64(null);
+      setWavName(null);
+    }
+
     if (recording && recorderRef.current) {
       const handle = recorderRef.current;
       recorderRef.current = null;
@@ -267,27 +346,49 @@ function VoiceEngineAudioTester() {
 
   return (
     <div className="grid gap-2 border-t border-[#2c3749] pt-4">
+      <kwsForm.AppField name="word" listeners={{ onChange: () => kwsTest.reset() }}>
+        {(field) => (
+          <field.SelectInput id="lab-kws-word" label="Modelo Wake Word para testar">
+            <option value="">Modelo ativo nas configurações</option>
+            {groupKwsModels(models.filter((model) => !model.validationError)).map(
+              ({ word, samples }) => (
+                <option key={word} value={word}>
+                  {word} ({samples.length} amostras) · KWS nativo
+                </option>
+              ),
+            )}
+          </field.SelectInput>
+        )}
+      </kwsForm.AppField>
       <label className={labelText} htmlFor="engine-wav-upload">
         Testar STT e Wake Word com microfone ou arquivo WAV (PCM 16-bit)
       </label>
       <div className="flex flex-wrap items-center gap-2">
-        <label
-          htmlFor="engine-wav-upload"
-          className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#3a4860] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#232d3f]"
-        >
-          <Upload size={14} />
-          {wavName ? wavName : "Selecionar arquivo .wav"}
-        </label>
-        <input
+        <FileInput
           id="engine-wav-upload"
-          type="file"
+          variant="button"
           accept=".wav,audio/wav"
-          className="sr-only"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
+          label={wavName || "Selecionar arquivo .wav"}
+          onFilesChange={(files) => {
+            const file = files[0];
+
             if (!file) return;
+
+            kwsTest.reset();
+            sttTest.reset();
             setWavName(file.name);
-            void readFileAsBase64(file).then(setWavBase64);
+
+            setWavBase64(null);
+
+            const generation = ++audioGeneration.current;
+            void readFileAsBase64(file)
+              .then((audio) => {
+                if (generation === audioGeneration.current) setWavBase64(audio);
+              })
+              .catch((error: unknown) => {
+                if (generation === audioGeneration.current)
+                  setMicError(error instanceof Error ? error.message : "Falha ao ler WAV");
+              });
           }}
         />
         <Button
@@ -316,7 +417,7 @@ function VoiceEngineAudioTester() {
         </Button>
       </div>
       {micError && <Alert>{micError}</Alert>}
-      {sttTest.isError && <Alert>{sttTest.error.message}</Alert>}
+      {sttTest.isError && <VoiceDiagnosticAlert error={sttTest.error} />}
       {sttTest.data && (
         <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
           <strong className="block text-indigo-300">
@@ -329,7 +430,7 @@ function VoiceEngineAudioTester() {
           </span>
         </div>
       )}
-      {kwsTest.isError && <Alert>{kwsTest.error.message}</Alert>}
+      {kwsTest.isError && <VoiceDiagnosticAlert error={kwsTest.error} />}
       {kwsTest.data && (
         <div className="rounded-lg border border-[#2c3749] bg-[#141a24] p-3 text-xs text-slate-200">
           <strong className="block text-indigo-300">
@@ -362,24 +463,19 @@ export function VoiceEngineTestLab() {
 
   return (
     <Panel aria-labelledby="voice-test-lab-title">
-      <SectionHeading
-        id="voice-test-lab-title"
-        title="Laboratório do Voice Engine"
-        description="Teste síntese TTS no navegador e STT/KWS com microfone ou arquivo WAV sem depender do TeamSpeak."
-      />
+      <SectionHeading id="voice-test-lab-title" title="Laboratório do Voice Engine" />
 
       <div className="grid gap-5">
         <div className="grid gap-2">
-          <label className={labelText} htmlFor="engine-tts-preview-text">
-            Testar síntese TTS no navegador
-          </label>
           <div className="flex flex-wrap gap-2">
-            <input
+            <TextField
+              label="Testar síntese TTS no navegador"
               id="engine-tts-preview-text"
               type="text"
-              className={cx(field, "min-w-0 flex-1")}
+              className="min-w-0 flex-1"
               value={ttsText}
               maxLength={500}
+              tooltip="Teste síntese TTS no navegador e STT/KWS com microfone ou arquivo WAV sem depender do TeamSpeak."
               onChange={(event) => setTtsText(event.target.value)}
               placeholder="Digite uma frase para sintetizar…"
             />
@@ -392,7 +488,13 @@ export function VoiceEngineTestLab() {
               {ttsPreview.isPending ? "Gerando…" : "Ouvir"}
             </Button>
           </div>
-          {ttsPreview.isError && <Alert>{ttsPreview.error.message}</Alert>}
+          {ttsPreview.isError && <VoiceDiagnosticAlert error={ttsPreview.error} />}
+          {ttsPreview.data?.diagnostic && (
+            <VoiceDiagnosticAlert
+              diagnostic={ttsPreview.data.diagnostic}
+              fallbackProvider={ttsPreview.data.provider}
+            />
+          )}
           {audioDataUrl && (
             <div className="mt-1 grid gap-1">
               <audio controls src={audioDataUrl} className="h-9 w-full">

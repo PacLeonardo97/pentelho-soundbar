@@ -2,9 +2,10 @@
 min_version = "2026.11.15"
 
 [tools]
+"cargo:cargo-llvm-cov" = "0.9.4"
 # npm 11.19.0 ships with this Node distribution; do not install a second npm.
 node = "24.20.0"
-rust = { version = "1.100.1", components = "rustfmt,clippy" }
+rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools" }
 python = "3.12.14"
 "cargo:cargo-watch" = "8.5.3"
 
@@ -15,3 +16,4 @@ python_min = "3.11.0"
 rust_min = "1.100"
 rustfmt_version = "1.11.0"
 clippy_version = "0.1.100"
+cppcheck_version = "2.23.0"

@@ -42,7 +42,7 @@ const settingsFormSchema = z.object({
     .trim()
     .max(255)
     .refine((value) => !value || (!value.includes("://") && !/[\s/]/.test(value)), {
-      message: "Informe apenas o domínio ou IP",
+      error: "Informe apenas o domínio ou IP",
     }),
   port: z.number().int().min(1).max(65535),
   channel: z.string().max(200),

@@ -1,0 +1,10 @@
+name: setup-rust
+description: Install the pinned Rust toolchain
+runs:
+  using: composite
+  steps:
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.100.1
+        components: rustfmt, clippy

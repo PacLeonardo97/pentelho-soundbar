@@ -1,7 +1,7 @@
 //! Background model installation, downloads and extraction.
 use super::{
     AppError, AppResult, AppState, Command, Duration, InstallExternalVoiceModelRequest,
-    MODEL_CATALOG, Path, Stdio, VoiceModelDownloadProgress, VoiceSettings, WhisperRecognizer,
+    MODEL_CATALOG, Path, Stdio, VoiceModelDownloadProgress, VoiceSettings, WhisperRuntime,
     assert_scoped_path, clear_download_progress, derive_model_id_from_url, extract_piperhub_links,
     extract_zip_to_dir, has_onnx_ext, is_download_cancelled, is_valid_ggml_file, is_valid_model_id,
     models_root_dir, piper_models_dir, register_download_cancel, remove_download_cancel,
@@ -33,6 +33,7 @@ pub fn start_catalog_model_install(
         total_bytes: None,
         stage: "Iniciando download…".to_owned(),
         error: None,
+        diagnostic: None,
     };
     let _ = register_download_cancel(entry.provider, entry.id);
     set_download_progress(&state, &initial);
@@ -120,6 +121,7 @@ pub fn start_external_model_install(
         total_bytes: None,
         stage: "Resolvendo arquivos do modelo…".to_owned(),
         error: None,
+        diagnostic: None,
     };
     let _ = register_download_cancel(&provider, &model_id);
     set_download_progress(&state, &initial);
@@ -167,6 +169,7 @@ pub(super) fn finish_download_task(
                 total_bytes: None,
                 stage: "Instalação concluída".to_owned(),
                 error: None,
+                diagnostic: None,
             };
             if let Ok(val) = serde_json::to_value(&done) {
                 state.broadcast("voice_triggers.models.progress", val);
@@ -185,7 +188,16 @@ pub(super) fn finish_download_task(
                 clear_download_progress(provider, id);
                 return;
             }
-            tracing::warn!(provider, id, error = %err, "voice model download failed");
+            let diagnostic = match err {
+                AppError::Voice(error) => *error,
+                other => crate::domain::voice::engine::VoiceError::recoverable(
+                    provider,
+                    other.to_string(),
+                )
+                .context("model_manager", Some(id), None),
+            };
+            tracing::warn!(target: "soundbot::voice::diagnostic", provider, code = %diagnostic.code,
+                correlation_id = %diagnostic.correlation_id, "voice model download failed");
             let failed = VoiceModelDownloadProgress {
                 id: id.to_owned(),
                 name: name.to_owned(),
@@ -196,7 +208,8 @@ pub(super) fn finish_download_task(
                 downloaded_bytes: 0,
                 total_bytes: None,
                 stage: "Falha no download".to_owned(),
-                error: Some(err.to_string()),
+                error: Some(diagnostic.message.clone()),
+                diagnostic: Some(diagnostic),
             };
             set_download_progress(state, &failed);
         }
@@ -209,7 +222,7 @@ pub fn remove_installed_model_checked(
     provider: &str,
     model_id: &str,
     settings: &VoiceSettings,
-    whisper: &WhisperRecognizer,
+    whisper: &dyn WhisperRuntime,
 ) -> AppResult<()> {
     let id = model_id.trim();
     let in_use = (provider == "vosk"
@@ -218,6 +231,7 @@ pub fn remove_installed_model_checked(
         || (provider == "whisper"
             && ((settings.stt_provider == "whisper" && id == settings.stt_model)
                 || whisper.is_model_loaded(id)))
+        || (provider == settings.wake_word_provider && id == settings.wake_word_model)
         || (provider == settings.tts_provider
             && (id == settings.tts_model || id == settings.tts_voice));
     if in_use {
@@ -257,6 +271,16 @@ pub fn remove_installed_model(data_root: &Path, provider: &str, model_id: &str) 
             std::fs::remove_file(&target)?;
             Ok(())
         }
+        "native_kws" => {
+            let root = models_root_dir(data_root).join("kws");
+            let target = root.join(id);
+            assert_scoped_path(&root, &target)?;
+            if !target.is_file() {
+                return Err(AppError::not_found("Template KWS não instalado"));
+            }
+            std::fs::remove_file(&target)?;
+            Ok(())
+        }
         "piper" => {
             let root = piper_models_dir(data_root);
             let onnx = root.join(format!("{id}.onnx"));
@@ -272,7 +296,7 @@ pub fn remove_installed_model(data_root: &Path, provider: &str, model_id: &str) 
             Ok(())
         }
         _ => Err(AppError::bad_request(
-            "Apenas modelos 'vosk', 'whisper' ou 'piper' podem ser removidos",
+            "Provider de modelo não suporta remoção",
         )),
     }
 }
@@ -552,6 +576,7 @@ pub(super) async fn download_to_file_with_progress(
             total_bytes,
             stage: step_label.to_owned(),
             error: None,
+            diagnostic: None,
         },
     );
 
@@ -594,6 +619,7 @@ pub(super) async fn download_to_file_with_progress(
                         total_bytes,
                         stage: step_label.to_owned(),
                         error: None,
+                diagnostic: None,
                     },
                 );
             }
@@ -646,6 +672,7 @@ pub(super) async fn install_vosk_from_url(
             total_bytes: None,
             stage: "Extraindo modelo Vosk…".to_owned(),
             error: None,
+            diagnostic: None,
         },
     );
 

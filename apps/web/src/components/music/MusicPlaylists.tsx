@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import type { SubmitEvent } from "react";
 
 import { useMusicPlaylists } from "../../features/music/hooks";
 import { SelectField } from "../SelectField";
@@ -8,7 +8,7 @@ import { MiniRow } from "./MiniRow";
 
 export function MusicPlaylists() {
   const model = useMusicPlaylists();
-  function create(event: FormEvent) {
+  function create(event: SubmitEvent) {
     event.preventDefault();
     void model.form.handleSubmit();
   }

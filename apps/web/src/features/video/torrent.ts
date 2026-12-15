@@ -1,5 +1,5 @@
 import type { PaginatedResponse, TorrentFileItem, TorrentMetadata } from "@soundbot/shared";
-import { useStore } from "@tanstack/react-form";
+import { useSelector } from "@tanstack/react-form";
 import {
   keepPreviousData,
   skipToken,
@@ -97,13 +97,13 @@ export function useTorrentForm(onQueued: () => void) {
       }
     },
   });
-  const magnet = useStore(form.store, (state) => state.values.magnet);
+  const magnet = useSelector(form.store, (state) => state.values.magnet);
   useEffect(() => {
     controller.current?.abort();
   }, [magnet]);
   useEffect(() => () => controller.current?.abort(), []);
 
-  const selectedIndex = useStore(form.store, (state) => state.values.fileIndex);
+  const selectedIndex = useSelector(form.store, (state) => state.values.fileIndex);
   const selectedFile = client
     .getQueriesData<PaginatedResponse<TorrentFileItem>>({
       queryKey: ["/videos/torrent/files", resolutionId],

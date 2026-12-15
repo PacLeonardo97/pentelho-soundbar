@@ -115,6 +115,11 @@ O diretório temporário é removido ao terminar. Códigos de saída são preser
 SIGINT/SIGTERM são encaminhados ao processo filho; o supervisor usa grupos de processos para preservar sinais padrão. No terminal,
 o filho recebe o foreground para preservar a TUI; fora dele, sinais são encaminhados
 ao grupo do filho. Isso evita a herança de SIGINT ignorado por tarefas assíncronas do Bash.
+A execução interativa usa `wait` interrompível, desabilita job control antes de
+transferir o foreground e restaura o estado do terminal na saída. Apenas essa
+transferência POSIX usa o Python já instalado (>= 3.11); comandos Node/Rust não
+interativos continuam sem depender de Python. SIGINT, SIGTERM e SIGHUP são
+encaminhados ao grupo isolado do filho, com prazo limitado de encerramento.
 
 ```bash
 make versions
@@ -146,6 +151,33 @@ no PATH ou o launcher `exec rust`. Chamadas arbitrárias a executáveis externos
 podem ser interceptadas pelo repositório; os pontos de entrada suportados fazem a
 validação. O mesmo vale para invocar diretamente um script Python com um interpretador
 antigo: use `exec python` para validar antes de iniciar o interpretador.
+
+## Ciclo de vida da sessão de desenvolvimento
+
+O ambiente local de Code Quality funciona independentemente de containers
+e de serviços externos de análise centralizada. Os comandos locais mantêm
+as verificações, testes, cobertura, análise estática, auditoria de
+dependências e monitoramento de alterações.
+
+O supervisor de desenvolvimento separa o proprietário da sessão do
+processo responsável pelo monitoramento. A comunicação usa um pipe POSIX
+e o monitor mantém um lock exclusivo durante a execução.
+
+Quando o proprietário termina abruptamente, o monitor detecta EOF no
+pipe e solicita o encerramento cooperativo do wrapper. O lock permanece
+retido enquanto o supervisor aguarda esse encerramento.
+
+O mecanismo não adiciona dependências externas e preserva a execução
+interativa do Turbo TUI.
+
+A recuperação foi validada no macOS ARM64 com workers isolados, incluindo
+um descendente em grupo de processos independente. A proteção não garante
+recuperação após SIGKILL direto do monitor, morte simultânea dos processos
+de supervisão ou encerramento de descendentes arbitrários que escapem
+dos mecanismos de limpeza dos launchers.
+
+A análise centralizada oficial será executada exclusivamente para
+commits publicados na branch main, após a configuração do CI.
 
 ## Manutenção e consistência
 

@@ -1,6 +1,8 @@
 name: CI - Quality Checks
-
-on:
+"on":
+  push:
+    branches:
+      - main
   pull_request:
     branches:
       - main
@@ -9,185 +11,125 @@ on:
       - synchronize
       - reopened
       - ready_for_review
-
   merge_group:
     types:
       - checks_requested
-
-  workflow_dispatch:
-
+  workflow_dispatch: null
 permissions:
   contents: read
-
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   backend:
-    name: Backend - Rust
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
-
-    defaults:
-      run:
-        working-directory: apps/server-rust
-
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: "0"
-      RUST_BACKTRACE: "1"
-      RUSTFLAGS: "-D warnings"
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            pkg-config \
-            libssl-dev \
-            libsqlite3-dev \
-            libopus-dev \
-            clang \
-            cmake \
-            ffmpeg \
-            python3
-
-      - name: Check toolchain policy on ARM64
-        run: |
-          python3 -B ../../scripts/check-toolchains.py
-          python3 -B -m unittest discover -s ../../scripts/tests -p test_toolchains.py -v
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.1"
-          components: rustfmt, clippy
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/server-rust -> target
-          shared-key: backend-arm64
-          cache-on-failure: true
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: |
-          cargo clippy \
-            --locked \
-            --workspace \
-            --all-targets \
-            --all-features \
-            -- -D warnings
-
-      - name: Check compilation
-        run: |
-          cargo check \
-            --locked \
-            --workspace \
-            --all-targets \
-            --all-features
-
-      - name: Run tests
-        run: |
-          cargo test \
-            --locked \
-            --workspace \
-            --all-features \
-            --no-fail-fast
-
-      - name: Check media infrastructure boundaries
-        run: |
-          python3 -B ../../scripts/check-media-boundaries.py --metadata
-          python3 -B -m unittest discover -s ../../scripts/tests -p 'test_media_boundaries.py' -v
-
-      - name: Build production binary
-        run: cargo build --locked --release
-
+    name: Rust
+    uses: ./.github/workflows/ci-rust.yml
   frontend:
-    name: Frontend - React
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
-    env:
-      CI: "true"
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24.20.0"
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Verify bundled npm
-        run: test "$(npm --version)" = "11.19.0"
-
-      - name: Check toolchain consistency and resolver
-        run: |
-          bash scripts/toolchain.sh check node
-          bash scripts/toolchain.sh exec python python3 -B scripts/check-toolchains.py
-          bash scripts/toolchain.sh exec python python3 -B -m unittest discover -s scripts/tests -p test_toolchains.py -v
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Check formatting
-        run: npm exec -- prettier --check apps/web packages
-
-      - name: Run ESLint
-        run: npm run lint --workspace=@soundbot/web -- --max-warnings=0
-
-      - name: Run TypeScript type checking
-        run: npm run typecheck --workspace=@soundbot/web
-
-      - name: Run tests
-        run: npm run test --workspace=@soundbot/web -- --run
-
-      - name: Build production application
-        run: npm run build --workspace=@soundbot/web
-
+    name: Frontend
+    uses: ./.github/workflows/ci-frontend.yml
+  python:
+    name: Python
+    uses: ./.github/workflows/ci-python.yml
+  cpp:
+    name: C++
+    uses: ./.github/workflows/ci-cpp.yml
+  e2e:
+    name: Playwright
+    uses: ./.github/workflows/ci-e2e.yml
+  containers:
+    name: Containers
+    uses: ./.github/workflows/ci-containers.yml
+  toolchains:
+    name: Toolchains
+    uses: ./.github/workflows/ci-toolchains.yml
   quality-gate:
     name: Quality Gate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-
     needs:
       - backend
       - frontend
-
+      - python
+      - cpp
+      - e2e
+      - containers
+      - toolchains
     if: ${{ always() }}
-
     steps:
-      - name: Verify quality checks
+      - name: Verify all quality checks
         env:
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
-
+          PYTHON_RESULT: ${{ needs.python.result }}
+          CPP_RESULT: ${{ needs.cpp.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          CONTAINERS_RESULT: ${{ needs.containers.result }}
+          TOOLCHAINS_RESULT: ${{ needs.toolchains.result }}
         run: |
           set -euo pipefail
 
-          echo "Backend: $BACKEND_RESULT"
-          echo "Frontend: $FRONTEND_RESULT"
+          failed=0
 
+          echo "backend: $BACKEND_RESULT"
           if [[ "$BACKEND_RESULT" != "success" ]]; then
-            echo "::error::Backend quality checks failed."
-            exit 1
+            echo "::error::backend quality checks failed."
+            failed=1
           fi
 
+          echo "frontend: $FRONTEND_RESULT"
           if [[ "$FRONTEND_RESULT" != "success" ]]; then
-            echo "::error::Frontend quality checks failed."
-            exit 1
+            echo "::error::frontend quality checks failed."
+            failed=1
           fi
 
-          echo "All quality checks passed successfully."
+          echo "python: $PYTHON_RESULT"
+          if [[ "$PYTHON_RESULT" != "success" ]]; then
+            echo "::error::python quality checks failed."
+            failed=1
+          fi
+
+          echo "cpp: $CPP_RESULT"
+          if [[ "$CPP_RESULT" != "success" ]]; then
+            echo "::error::cpp quality checks failed."
+            failed=1
+          fi
+
+          echo "e2e: $E2E_RESULT"
+          if [[ "$E2E_RESULT" != "success" ]]; then
+            echo "::error::e2e quality checks failed."
+            failed=1
+          fi
+
+          echo "containers: $CONTAINERS_RESULT"
+          if [[ "$CONTAINERS_RESULT" != "success" ]]; then
+            echo "::error::containers quality checks failed."
+            failed=1
+          fi
+
+          echo "toolchains: $TOOLCHAINS_RESULT"
+          if [[ "$TOOLCHAINS_RESULT" != "success" ]]; then
+            echo "::error::toolchains quality checks failed."
+            failed=1
+          fi
+
+          exit "$failed"
+  artifacts:
+    name: Quality artifacts
+    needs:
+      - quality-gate
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-artifacts.yml
+  deploy-production:
+    name: Deploy approved main revision
+    needs:
+      - quality-gate
+      - artifacts
+    if:
+      ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      }}
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit

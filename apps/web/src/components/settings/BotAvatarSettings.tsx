@@ -3,7 +3,7 @@ import { RotateCcw, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { api } from "../../lib/api";
-import { Alert, Button, Panel, SectionHeading } from "../ui";
+import { Alert, Button, FileInput, Panel, SectionHeading } from "../ui";
 
 const MAX_AVATAR_BYTES = 200_000;
 const ACCEPTED_TYPES = "image/png,image/jpeg,image/webp,image/gif";
@@ -108,12 +108,11 @@ export function BotAvatarSettings() {
           />
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <input
+          <FileInput
             ref={fileInputRef}
-            type="file"
+            variant="hidden"
             accept={ACCEPTED_TYPES}
             onChange={handleFileChange}
-            className="hidden"
             aria-label="Selecionar nova imagem de avatar do bot"
           />
           <Button type="button" disabled={busy} onClick={() => fileInputRef.current?.click()}>

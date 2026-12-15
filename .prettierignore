@@ -3,6 +3,8 @@
 **/build/**
 **/out/**
 **/coverage/**
+**/playwright-report/**
+**/test-results/**
 **/.cache/**
 **/.vite/**
 **/.turbo/**

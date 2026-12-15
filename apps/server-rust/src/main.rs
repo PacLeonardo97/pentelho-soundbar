@@ -56,6 +56,9 @@ async fn run_server() -> anyhow::Result<()> {
 
     soundbot_server::infrastructure::observability::log_startup_diagnostics(&state);
 
+    // Start low-overhead 5s global observability & diagnostics sampler.
+    soundbot_server::infrastructure::diagnostics::DiagnosticsService::spawn_sampler(state.clone());
+
     // Start live TeamSpeak event dispatcher (directory updates, disconnects, chat commands).
     spawn_teamspeak_event_dispatcher(state.clone());
 
@@ -69,12 +72,6 @@ async fn run_server() -> anyhow::Result<()> {
 
     // Start Auto-Channel Manager loop (polls ServerQuery and moves bot to the channel with most users).
     AutoChannelManager::spawn_loop(state.clone());
-
-    // Auto-bootstrap local Python .venv (vosk + piper-tts) in development mode without blocking startup.
-    soundbot_server::domain::voice::bootstrap::spawn_dev_voice_bootstrap(
-        &state.env.node_env,
-        &base_dir,
-    );
 
     // Pre-warm the BitTorrent/DHT session in the background so trackerless magnets resolve fast.
     let torrent_warmup = state.torrent.clone();

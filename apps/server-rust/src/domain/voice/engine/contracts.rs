@@ -162,40 +162,7 @@ pub enum VoiceErrorKind {
     Fatal,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VoiceError {
-    pub provider: String,
-    pub kind: VoiceErrorKind,
-    pub message: String,
-}
-
-impl VoiceError {
-    #[must_use]
-    pub fn recoverable(provider: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            provider: provider.into(),
-            kind: VoiceErrorKind::Recoverable,
-            message: message.into(),
-        }
-    }
-
-    #[must_use]
-    pub fn fatal(provider: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            provider: provider.into(),
-            kind: VoiceErrorKind::Fatal,
-            message: message.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for VoiceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{}:{:?}] {}", self.provider, self.kind, self.message)
-    }
-}
-
-impl std::error::Error for VoiceError {}
+pub use super::errors::VoiceError;
 
 /// Wake-word activation policy (`Isolated` is the default safe policy).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -313,6 +280,17 @@ pub trait VadProvider: Send {
 
 /// Keyword Spotting (Wake Word) contract strictly separated from STT.
 pub trait WakeWordDetector: Send + Sync {
+    /// Acoustic enrollment can bind a model to a word; grammar-based engines need not.
+    fn model_wake_word(&self, _model_id: &str) -> Option<String> {
+        None
+    }
+
+    fn activate_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        Err(
+            VoiceError::recoverable(self.id(), "Provider KWS não suporta ativação de modelos")
+                .context("kws", Some(model_id), None),
+        )
+    }
     fn id(&self) -> &'static str;
     fn capabilities(&self) -> ProviderCapabilities;
     fn health(&self) -> ProviderHealth;
@@ -324,6 +302,10 @@ pub trait WakeWordDetector: Send + Sync {
         policy: ActivationPolicy,
     ) -> Result<KwsDetection, VoiceError>;
     fn reset(&self);
+    /// Reloads custom wake-word acoustic templates from disk when supported.
+    fn reload_templates(&self) -> usize {
+        0
+    }
 }
 
 /// Speech-to-Text contract strictly separated from KWS and session orchestration.
@@ -332,10 +314,43 @@ pub trait SttProvider: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities;
     fn health(&self) -> ProviderHealth;
     fn transcribe(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, VoiceError>;
+    /// Optional restricted-grammar transcription; defaults to free `transcribe`.
+    fn transcribe_restricted(
+        &self,
+        req: &TranscriptionRequest,
+        _grammar: &[String],
+    ) -> Result<TranscriptionResult, VoiceError> {
+        self.transcribe(req)
+    }
+    /// Preloads `model_id` into live runtime memory when supported by the provider.
+    fn preload_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        Err(
+            VoiceError::recoverable(self.id(), "Provider não suporta carregamento de modelos")
+                .context("stt", Some(model_id), None),
+        )
+    }
+    /// Releases any resident model from live runtime memory to reclaim RAM.
+    fn unload_model(&self) {}
+    /// Returns `true` if `model_id` is currently resident in live runtime memory.
+    fn is_model_loaded(&self, _model_id: &str) -> bool {
+        false
+    }
 }
 
 /// Text-to-Speech contract decoupled from playback sinks.
 pub trait TtsProvider: Send + Sync {
+    fn fallback_request(&self, primary: &SynthesisRequest) -> SynthesisRequest {
+        let mut request = primary.clone();
+        self.id().clone_into(&mut request.provider_id);
+        request
+    }
+    fn validate_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        Err(
+            VoiceError::recoverable(self.id(), "Provider não suporta validação de modelos")
+                .context("tts", Some(model_id), None),
+        )
+    }
+    fn invalidate_model(&self, _model_id: &str) {}
     fn id(&self) -> &'static str;
     fn capabilities(&self) -> ProviderCapabilities;
     fn health(&self) -> ProviderHealth;

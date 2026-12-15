@@ -142,7 +142,7 @@ export function useMusicSearchForm() {
         return { ...input, playlistId: String(detail.playlist.id) };
       }
 
-      await client.fetchQuery({
+      await client.query({
         queryKey: queryKeys.musicSearch(input.query, input.provider),
         queryFn: ({ signal }) =>
           api<MusicTrack[]>(

@@ -1,18 +1,65 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { voiceTriggerApi } from "../../features/voice-triggers/api";
+import { groupKwsModels, kwsWord } from "../../features/voice-triggers/kws-models";
 import { voiceSettingsSchema } from "../../features/voice-triggers/schema";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
-import type { VoiceModelInfo, VoiceSettings as Settings } from "../../types/voiceTriggers";
-import { SelectField } from "../SelectField";
+import type {
+  VoiceEngineProviderHealth,
+  VoiceModelInfo,
+  VoiceSettings as Settings,
+} from "../../types/voiceTriggers";
 import { Alert, Button, Panel, SectionHeading } from "../ui";
+
+const ELEVENLABS_MODELS = [
+  { id: "eleven_flash_v2_5", name: "Eleven Flash v2.5 (Baixa latência · pt-BR)" },
+  { id: "eleven_multilingual_v2", name: "Eleven Multilingual v2 (Alta qualidade)" },
+  { id: "eleven_turbo_v2_5", name: "Eleven Turbo v2.5" },
+  { id: "eleven_v3", name: "Eleven v3" },
+] as const;
+
+const REMOTE_TTS_DEFAULTS: Record<string, { model: string; voice: string; voiceHint: string }> = {
+  elevenlabs: {
+    model: "eleven_flash_v2_5",
+    voice: "21m00Tcm4TlvDq8ikWAM",
+    voiceHint: "Voice ID configurado no ElevenLabs (reutilizado de Providers & Integrações).",
+  },
+  azure_speech: {
+    model: "neural",
+    voice: "pt-BR-FranciscaNeural",
+    voiceHint: "Nome da voz neural Azure Speech (ex.: pt-BR-AntonioNeural).",
+  },
+  amazon_polly: {
+    model: "neural",
+    voice: "Camila",
+    voiceHint: "Voice ID Amazon Polly em pt-BR (ex.: Camila, Vitória ou Thiago).",
+  },
+  custom_remote_tts: {
+    model: "default",
+    voice: "default",
+    voiceHint: "Identificador de voz enviado ao endpoint HTTP remoto.",
+  },
+};
+
+function isTtsProviderSelectable(provider: VoiceEngineProviderHealth) {
+  if (provider.capabilities.offline) return true;
+
+  return (
+    provider.state === "configured" ||
+    provider.state === "operational" ||
+    provider.state === "initialized"
+  );
+}
 
 export function VoiceSettings() {
   const { data, error } = useApi<Settings>("/voice-triggers/settings");
   const { data: models } = useApi<VoiceModelInfo[]>("/voice-triggers/models");
+  const { data: engineProviders } = useApi<VoiceEngineProviderHealth[]>(
+    "/voice-triggers/engine/providers",
+  );
 
   if (error && !data)
     return <Alert>Não foi possível carregar as configurações de voz: {error.message}</Alert>;
@@ -23,10 +70,40 @@ export function VoiceSettings() {
       </Panel>
     );
 
-  return <VoiceSettingsForm initial={data} models={models ?? []} />;
+  return (
+    <VoiceSettingsForm
+      initial={data}
+      models={models ?? []}
+      ttsProviders={(engineProviders ?? []).filter((p) => p.category === "tts")}
+    />
+  );
 }
 
-function VoiceSettingsForm({ initial, models }: { initial: Settings; models: VoiceModelInfo[] }) {
+function useVoiceSettingsForm(defaults: Settings, onSave: (value: Settings) => Promise<Settings>) {
+  return useAppForm({
+    defaultValues: defaults,
+    validators: { onSubmit: voiceSettingsSchema },
+    onSubmit: async ({ value }) => {
+      try {
+        await onSave(value);
+      } catch {
+        /* O erro da mutação é exibido abaixo. */
+      }
+    },
+  });
+}
+
+type VoiceSettingsFormApi = ReturnType<typeof useVoiceSettingsForm>;
+
+function VoiceSettingsForm({
+  initial,
+  models,
+  ttsProviders,
+}: {
+  initial: Settings;
+  models: VoiceModelInfo[];
+  ttsProviders: VoiceEngineProviderHealth[];
+}) {
   const client = useQueryClient();
   const defaults = useRef<Settings>({
     ...initial,
@@ -52,19 +129,17 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
       void client.invalidateQueries({ queryKey: ["/voice-triggers/models"], exact: true });
     },
   });
-  const form = useAppForm({
-    defaultValues: defaults,
-    validators: { onSubmit: voiceSettingsSchema },
-    onSubmit: async ({ value }) => {
-      try {
-        await save.mutateAsync(value);
-      } catch {
-        /* O erro da mutação é exibido abaixo. */
-      }
-    },
-  });
+  const form = useVoiceSettingsForm(defaults, (value) => save.mutateAsync(value));
 
-  const installedWakeWordModels = models.filter((m) => m.installed && m.provider === "vosk");
+  const installedWakeWordModels = [
+    ...models.filter((m) => m.installed && m.provider === "vosk"),
+    ...groupKwsModels(models.filter((model) => !model.validationError)).map(
+      ({ word, samples }) => ({
+        ...(samples.find((sample) => sample.id === initial.wakeWordModel) ?? samples[0]!),
+        name: `${word} (${samples.length} amostras)`,
+      }),
+    ),
+  ];
 
   return (
     <Panel
@@ -107,9 +182,26 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
           >
             Wake Word
           </h3>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-2">
             <div className="min-w-0">
-              <form.AppField name="wakeWordProvider">
+              <form.AppField
+                name="wakeWordProvider"
+                listeners={{
+                  onChange: ({ value }) => {
+                    const provider = value === "vosk" || value === "vosk_kws" ? "vosk" : value;
+                    const native = installedWakeWordModels.find(
+                      (model) => model.provider === provider,
+                    );
+                    if (provider === "native_kws" && native)
+                      form.setFieldValue("wakeWord", kwsWord(native.id));
+                    form.setFieldValue(
+                      "wakeWordModel",
+                      installedWakeWordModels.find((model) => model.provider === provider)?.id ??
+                        "",
+                    );
+                  },
+                }}
+              >
                 {(input) => (
                   <input.SelectInput
                     label="Provider de Wake Word"
@@ -117,45 +209,76 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                     id="voice-wake-provider"
                   >
                     <option value="vosk">Vosk Offline (Contínuo)</option>
+                    <option value="native_kws">KWS nativo (MFCC/DTW, templates WAV)</option>
                   </input.SelectInput>
                 )}
               </form.AppField>
             </div>
             <div className="min-w-0">
-              <form.AppField name="wakeWordModel">
-                {(input) => {
-                  const current = input.state.value;
-                  const hasCurrent = installedWakeWordModels.some((m) => m.id === current);
+              <form.Subscribe selector={(state) => state.values.wakeWordProvider}>
+                {(provider) => (
+                  <form.AppField
+                    name="wakeWordModel"
+                    listeners={{
+                      onChange: ({ value }) => {
+                        if (form.getFieldValue("wakeWordProvider") === "native_kws")
+                          form.setFieldValue("wakeWord", kwsWord(value));
+                      },
+                    }}
+                  >
+                    {(input) => {
+                      const current = input.state.value;
+                      const available = installedWakeWordModels.filter(
+                        (model) =>
+                          model.provider ===
+                          (provider === "vosk" || provider === "vosk_kws" ? "vosk" : provider),
+                      );
+                      const hasCurrent = available.some((m) => m.id === current);
 
-                  return (
-                    <input.SelectInput
-                      label="Modelo de Wake Word"
-                      tooltip="Modelo Vosk compacto usado para detectar a palavra de ativação."
-                      id="voice-wake-model"
-                    >
-                      {!hasCurrent && current && (
-                        <option value={current}>{current} (não instalado)</option>
-                      )}
-                      {installedWakeWordModels.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.name}
-                        </option>
-                      ))}
-                    </input.SelectInput>
-                  );
-                }}
-              </form.AppField>
+                      return (
+                        <input.SelectInput
+                          label="Modelo de Wake Word"
+                          tooltip="Modelo de reconhecimento ou template WAV da palavra de ativação. O KWS nativo requer amostras cadastradas na aba Modelos."
+                          id="voice-wake-model"
+                        >
+                          {!hasCurrent && current && (
+                            <option value={current}>{current} (não instalado)</option>
+                          )}
+                          {!current && available.length > 0 && (
+                            <option value="">Selecione um modelo</option>
+                          )}
+                          {!available.length && (
+                            <option value="">Instale um modelo ou importe uma amostra WAV</option>
+                          )}
+                          {available.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.name}
+                            </option>
+                          ))}
+                        </input.SelectInput>
+                      );
+                    }}
+                  </form.AppField>
+                )}
+              </form.Subscribe>
             </div>
-            <form.AppField name="wakeWord">
-              {(input) => (
-                <input.TextInput
-                  id="voice-wake-word"
-                  label="Palavra de ativação"
-                  tooltip="Palavra ou expressão curta falada antes do comando para acordar o bot (ex.: Pentelho). Usada nos triggers que exigem wake word."
-                  required
-                />
+            <form.Subscribe selector={(state) => state.values.wakeWordProvider}>
+              {(provider) => (
+                <>
+                  <form.AppField name="wakeWord">
+                    {(input) => (
+                      <input.TextInput
+                        id="voice-wake-word"
+                        label="Palavra de ativação"
+                        tooltip="Palavra ou expressão curta falada antes do comando para acordar o bot (ex.: Pentelho). Usada nos triggers que exigem wake word."
+                        required
+                        readOnly={provider === "native_kws"}
+                      />
+                    )}
+                  </form.AppField>
+                </>
               )}
-            </form.AppField>
+            </form.Subscribe>
             <form.AppField name="wakeWordSensitivity">
               {(input) => (
                 <input.NumberInput
@@ -190,7 +313,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                   <div className="min-w-0">
                     <form.AppField name="sttProvider">
                       {(input) => (
-                        <SelectField
+                        <input.SelectInput
                           label="Provider STT (Offline)"
                           tooltip="Vosk: ultra leve em português. Whisper: acionado sob demanda após a wake word para reconhecer comandos multilíngues (ex.: músicas e artistas em inglês)."
                           id="voice-stt-provider"
@@ -223,7 +346,7 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
                         >
                           <option value="vosk">Vosk Offline</option>
                           <option value="whisper">Whisper Offline (Multilíngue)</option>
-                        </SelectField>
+                        </input.SelectInput>
                       )}
                     </form.AppField>
                   </div>
@@ -398,144 +521,22 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
               {(input) => (
                 <input.SwitchInput
                   id="voice-tts-fallback"
-                  label="Permitir fallback para eSpeak NG"
-                  description="Quando desativado, falhas no Piper não caem automaticamente para eSpeak NG."
-                  tooltip="Controla se o bot pode usar eSpeak NG como fallback observável quando o Piper TTS estiver indisponível."
+                  label="Permitir fallback para TTS local (Piper / eSpeak NG)"
+                  description="Quando ativado, falhas em providers remotos ou no Piper caem automaticamente para TTS offline."
+                  tooltip="Controla se o bot pode usar TTS local offline (Piper ou eSpeak NG) como fallback observável caso o provider principal falhe."
                 />
               )}
             </form.AppField>
           </div>
           <form.Subscribe selector={(state) => state.values.ttsProvider}>
-            {(ttsProvider) => {
-              const installedTtsModels = models.filter(
-                (m) => m.installed && m.kind === "tts" && m.provider === ttsProvider,
-              );
-
-              return (
-                <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <div className="min-w-0">
-                    <form.AppField name="ttsProvider">
-                      {(input) => (
-                        <SelectField
-                          label="Provider TTS (Local)"
-                          tooltip="Sintetizador de voz local e offline: Piper TTS (voz neural natural, recomendada para ARM64/Raspberry Pi 5) ou eSpeak NG (ultra leve)."
-                          id="voice-tts-provider"
-
-                          value={input.state.value}
-                          onBlur={input.handleBlur}
-                          onChange={(event) => {
-                            const nextProvider = event.target.value;
-                            input.handleChange(nextProvider);
-
-                            const nextInstalled = models.filter(
-                              (m) => m.installed && m.kind === "tts" && m.provider === nextProvider,
-                            );
-                            const first = nextInstalled[0];
-
-                            if (first) {
-                              form.setFieldValue("ttsModel", first.id);
-                              form.setFieldValue("ttsVoice", first.id);
-                            }
-                          }}
-                        >
-                          <option value="piper">Piper TTS (Local Offline)</option>
-                          <option value="espeak-ng">eSpeak NG (Local Offline)</option>
-                        </SelectField>
-                      )}
-                    </form.AppField>
-                  </div>
-                  <div className="min-w-0">
-                    <form.AppField name="ttsModel">
-                      {(input) => {
-                        const current = input.state.value;
-                        const hasCurrent = installedTtsModels.some((m) => m.id === current);
-
-                        return (
-                          <SelectField
-                            label="Modelo TTS"
-                            tooltip="Modelos instalados no servidor para o provider selecionado. Instale novos modelos na página Modelos."
-                            id="voice-tts-model"
-
-                            value={current}
-                            onBlur={input.handleBlur}
-                            onChange={(event) => {
-                              const nextModel = event.target.value;
-                              input.handleChange(nextModel);
-                              if (ttsProvider === "piper") {
-                                form.setFieldValue("ttsVoice", nextModel);
-                              }
-                            }}
-                          >
-                            {!hasCurrent && current && (
-                              <option value={current}>{current} (não instalado)</option>
-                            )}
-                            {installedTtsModels.length === 0 && !current && (
-                              <option value="">Nenhum modelo instalado</option>
-                            )}
-                            {installedTtsModels.map((model) => (
-                              <option key={model.id} value={model.id}>
-                                {model.name}
-                              </option>
-                            ))}
-                          </SelectField>
-                        );
-                      }}
-                    </form.AppField>
-                  </div>
-                  <div className="min-w-0">
-                    <form.AppField name="ttsVoice">
-                      {(input) => {
-                        const current = input.state.value;
-                        const hasCurrent = installedTtsModels.some((m) => m.id === current);
-
-                        return (
-                          <input.SelectInput
-                            label="Voz"
-                            tooltip="Voz instalada usada na síntese local (para Piper corresponde ao modelo .onnx instalado; para eSpeak NG seleciona o idioma/voz)."
-                            id="voice-tts-voice"
-                          >
-                            {!hasCurrent && current && (
-                              <option value={current}>{current} (não instalado)</option>
-                            )}
-                            {installedTtsModels.length === 0 && !current && (
-                              <option value="">Nenhuma voz instalada</option>
-                            )}
-                            {installedTtsModels.map((model) => (
-                              <option key={model.id} value={model.id}>
-                                {model.name}
-                              </option>
-                            ))}
-                          </input.SelectInput>
-                        );
-                      }}
-                    </form.AppField>
-                  </div>
-                  <form.AppField name="ttsSpeed">
-                    {(input) => (
-                      <input.NumberInput
-                        id="voice-tts-speed"
-                        label="Velocidade"
-                        tooltip="Multiplicador de velocidade da fala entre 0.25 e 4.0. O valor 1.0 corresponde à velocidade normal."
-                        min={0.25}
-                        max={4}
-                        step={0.05}
-                      />
-                    )}
-                  </form.AppField>
-                  <form.AppField name="ttsVolume">
-                    {(input) => (
-                      <input.NumberInput
-                        id="voice-tts-volume"
-                        label="Volume (%)"
-                        tooltip="Volume das respostas faladas de TTS no TeamSpeak, de 0% (mudo) a 100%."
-                        min={0}
-                        max={100}
-                      />
-                    )}
-                  </form.AppField>
-                </div>
-              );
-            }}
+            {(ttsProvider) => (
+              <TtsProviderConfigFields
+                form={form}
+                ttsProvider={ttsProvider}
+                models={models}
+                ttsProviders={ttsProviders}
+              />
+            )}
           </form.Subscribe>
         </section>
       </div>
@@ -547,5 +548,339 @@ function VoiceSettingsForm({ initial, models }: { initial: Settings; models: Voi
         {save.isError && <Alert>{save.error.message}</Alert>}
       </div>
     </Panel>
+  );
+}
+
+function TtsProviderConfigFields({
+  form,
+  ttsProvider,
+  models,
+  ttsProviders,
+}: {
+  form: VoiceSettingsFormApi;
+  ttsProvider: string;
+  models: VoiceModelInfo[];
+  ttsProviders: VoiceEngineProviderHealth[];
+}) {
+  const client = useQueryClient();
+  const activeMeta = ttsProviders.find((p) => p.providerId === ttsProvider);
+  const isRemote = Boolean(
+    activeMeta
+      ? activeMeta.capabilities.commercialOptIn || !activeMeta.capabilities.offline
+      : ttsProvider in REMOTE_TTS_DEFAULTS,
+  );
+  const installedTtsModels = models.filter(
+    (m) => m.installed && m.kind === "tts" && m.provider === ttsProvider,
+  );
+
+  const remoteConfigQuery = useQuery({
+    queryKey: ["voice-provider-config", "tts", ttsProvider],
+    queryFn: ({ signal }) => voiceTriggerApi.getProviderConfig("tts", ttsProvider, signal),
+    enabled: isRemote,
+  });
+
+  const providerOptions: VoiceEngineProviderHealth[] =
+    ttsProviders.length > 0
+      ? ttsProviders
+      : [
+          {
+            providerId: "piper",
+            displayName: "Piper Neural TTS (Offline)",
+            category: "tts",
+            state: "operational",
+            latencyMs: null,
+            detail: null,
+            lastError: null,
+            capabilities: {
+              offline: true,
+              streaming: false,
+              supportsCustomModels: true,
+              commercialOptIn: false,
+              languages: ["pt-BR"],
+              sampleRatesHz: [22050],
+            },
+          },
+          {
+            providerId: "espeak-ng",
+            displayName: "eSpeak NG (Offline Fallback)",
+            category: "tts",
+            state: "operational",
+            latencyMs: null,
+            detail: null,
+            lastError: null,
+            capabilities: {
+              offline: true,
+              streaming: false,
+              supportsCustomModels: false,
+              commercialOptIn: false,
+              languages: ["pt-BR"],
+              sampleRatesHz: [22050],
+            },
+          },
+        ];
+
+  const handleProviderChange = async (nextProvider: string) => {
+    const remoteDefaults = REMOTE_TTS_DEFAULTS[nextProvider];
+    if (!remoteDefaults) {
+      const nextInstalled = models.filter(
+        (m) => m.installed && m.kind === "tts" && m.provider === nextProvider,
+      );
+      const first = nextInstalled[0];
+      if (first) {
+        form.setFieldValue("ttsModel", first.id);
+        form.setFieldValue("ttsVoice", first.id);
+      }
+
+      return;
+    }
+
+    form.setFieldValue("ttsModel", remoteDefaults.model);
+    try {
+      const cfg = await client.query({
+        queryKey: ["voice-provider-config", "tts", nextProvider],
+        queryFn: ({ signal }) => voiceTriggerApi.getProviderConfig("tts", nextProvider, signal),
+      });
+      form.setFieldValue("ttsVoice", cfg.voiceId?.trim() || remoteDefaults.voice);
+    } catch {
+      form.setFieldValue("ttsVoice", remoteDefaults.voice);
+    }
+  };
+
+  return (
+    <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <label className="grid content-start gap-2" htmlFor="voice-tts-provider">
+        <form.AppField name="ttsProvider">
+          {(input) => (
+            <input.SelectInput
+              label="Provider TTS"
+              id="voice-tts-provider"
+              tooltip="Selecione um sintetizador offline (Piper / eSpeak NG) ou um provider remoto habilitado em Providers & Integrações (ex.: ElevenLabs)."
+              value={input.state.value}
+              onBlur={input.handleBlur}
+              onChange={(event) => {
+                const nextProvider = event.target.value;
+                input.handleChange(nextProvider);
+                void handleProviderChange(nextProvider);
+              }}
+            >
+              {providerOptions.map((provider) => {
+                const selectable =
+                  isTtsProviderSelectable(provider) || provider.providerId === input.state.value;
+
+                return (
+                  <option
+                    key={provider.providerId}
+                    value={provider.providerId}
+                    disabled={!selectable}
+                  >
+                    {provider.displayName}
+                    {!selectable ? " (desativado — configure em Providers)" : ""}
+                  </option>
+                );
+              })}
+            </input.SelectInput>
+          )}
+        </form.AppField>
+      </label>
+
+      {isRemote ? (
+        <RemoteTtsModelAndVoiceFields
+          form={form}
+          ttsProvider={ttsProvider}
+          configuredVoiceId={remoteConfigQuery.data?.voiceId}
+        />
+      ) : (
+        <LocalTtsModelAndVoiceFields
+          form={form}
+          ttsProvider={ttsProvider}
+          installedTtsModels={installedTtsModels}
+        />
+      )}
+
+      <form.AppField name="ttsSpeed">
+        {(input) => (
+          <input.NumberInput
+            id="voice-tts-speed"
+            label="Velocidade"
+            tooltip="Multiplicador de velocidade da fala entre 0.25 e 4.0. O valor 1.0 corresponde à velocidade normal."
+            min={0.25}
+            max={4}
+            step={0.05}
+          />
+        )}
+      </form.AppField>
+      <form.AppField name="ttsVolume">
+        {(input) => (
+          <input.NumberInput
+            id="voice-tts-volume"
+            label="Volume (%)"
+            tooltip="Volume das respostas faladas de TTS no TeamSpeak, de 0% (mudo) a 100%."
+            min={0}
+            max={100}
+          />
+        )}
+      </form.AppField>
+    </div>
+  );
+}
+
+function LocalTtsModelAndVoiceFields({
+  form,
+  ttsProvider,
+  installedTtsModels,
+}: {
+  form: VoiceSettingsFormApi;
+  ttsProvider: string;
+  installedTtsModels: VoiceModelInfo[];
+}) {
+  return (
+    <>
+      <label className="grid content-start gap-2" htmlFor="voice-tts-model">
+        <form.AppField name="ttsModel">
+          {(input) => {
+            const current = input.state.value;
+            const hasCurrent = installedTtsModels.some((m) => m.id === current);
+
+            return (
+              <input.SelectInput
+                label="Modelo TTS"
+                tooltip="Modelos instalados no servidor para o provider local selecionado."
+                id="voice-tts-model"
+                value={current}
+                onBlur={input.handleBlur}
+                onChange={(event) => {
+                  const nextModel = event.target.value;
+                  input.handleChange(nextModel);
+                  if (ttsProvider === "piper") {
+                    form.setFieldValue("ttsVoice", nextModel);
+                  }
+                }}
+              >
+                {!hasCurrent && current && (
+                  <option value={current}>{current} (não instalado)</option>
+                )}
+                {installedTtsModels.length === 0 && !current && (
+                  <option value="">Nenhum modelo instalado</option>
+                )}
+                {installedTtsModels.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.name}
+                  </option>
+                ))}
+              </input.SelectInput>
+            );
+          }}
+        </form.AppField>
+      </label>
+      <label className="grid content-start gap-2" htmlFor="voice-tts-voice">
+        <form.AppField name="ttsVoice">
+          {(input) => {
+            const current = input.state.value;
+            const hasCurrent = installedTtsModels.some((m) => m.id === current);
+
+            return (
+              <input.SelectInput
+                id="voice-tts-voice"
+                label="Voz"
+                tooltip="Voz instalada usada na síntese local (para Piper corresponde ao modelo .onnx; para eSpeak NG seleciona o idioma/voz)."
+              >
+                {!hasCurrent && current && (
+                  <option value={current}>{current} (não instalado)</option>
+                )}
+                {installedTtsModels.length === 0 && !current && (
+                  <option value="">Nenhuma voz instalada</option>
+                )}
+                {installedTtsModels.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.name}
+                  </option>
+                ))}
+              </input.SelectInput>
+            );
+          }}
+        </form.AppField>
+      </label>
+    </>
+  );
+}
+
+function RemoteTtsModelAndVoiceFields({
+  form,
+  ttsProvider,
+  configuredVoiceId,
+}: {
+  form: VoiceSettingsFormApi;
+  ttsProvider: string;
+  configuredVoiceId?: string | null;
+}) {
+  const defaults = REMOTE_TTS_DEFAULTS[ttsProvider] ?? {
+    model: "default",
+    voice: "default",
+    voiceHint: "Voice ID utilizado pelo provider remoto.",
+  };
+
+  return (
+    <>
+      {ttsProvider === "elevenlabs" ? (
+        <label className="grid content-start gap-2" htmlFor="voice-tts-model">
+          <form.AppField name="ttsModel">
+            {(input) => {
+              const current = input.state.value;
+              const hasCurrent = ELEVENLABS_MODELS.some((m) => m.id === current);
+
+              return (
+                <input.SelectInput
+                  id="voice-tts-model"
+                  label="Modelo ElevenLabs"
+                  tooltip="Modelo remoto do ElevenLabs (eleven_flash_v2_5 oferece menor latência para respostas em tempo real)."
+                >
+                  {!hasCurrent && current && <option value={current}>{current}</option>}
+                  {ELEVENLABS_MODELS.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name}
+                    </option>
+                  ))}
+                </input.SelectInput>
+              );
+            }}
+          </form.AppField>
+        </label>
+      ) : (
+        <form.AppField name="ttsModel">
+          {(input) => (
+            <input.TextInput
+              id="voice-tts-model"
+              label="Modelo remoto"
+              tooltip="Identificador do modelo enviado ao provider TTS remoto."
+              placeholder={defaults.model}
+              required
+            />
+          )}
+        </form.AppField>
+      )}
+
+      <div className="grid content-start gap-1.5">
+        <form.AppField name="ttsVoice">
+          {(input) => (
+            <input.TextInput
+              id="voice-tts-voice"
+              label="Voice ID"
+              tooltip={defaults.voiceHint}
+              placeholder={configuredVoiceId || defaults.voice}
+              required
+            />
+          )}
+        </form.AppField>
+        {configuredVoiceId && (
+          <button
+            type="button"
+            className="justify-self-start text-xs text-indigo-300 hover:underline"
+            onClick={() => form.setFieldValue("ttsVoice", configuredVoiceId)}
+          >
+            Usar Voice ID salvo ({configuredVoiceId})
+          </button>
+        )}
+      </div>
+    </>
   );
 }

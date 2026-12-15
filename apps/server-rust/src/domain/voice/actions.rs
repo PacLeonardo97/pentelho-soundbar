@@ -3,6 +3,9 @@ use serde_json::json;
 
 use crate::app::AppState;
 use crate::config::settings::ApplicationSettings;
+use crate::domain::voice::configuration::{
+    VoiceActionParameters, VoiceSettings, VoiceTriggerInput,
+};
 use crate::domain::voice::templates::{
     ResolvedActionContext, commercial_provider_name, render_safe_template,
 };
@@ -12,9 +15,6 @@ use crate::infrastructure::music_provider::{
 use crate::infrastructure::repositories::music::MusicRepository;
 use crate::infrastructure::repositories::soundboard::SoundboardRepository;
 use crate::infrastructure::repositories::video::VideoRepository;
-use crate::infrastructure::repositories::voice_triggers::{
-    VoiceActionParameters, VoiceSettings, VoiceTriggerInput,
-};
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::pagination::Pagination;
 

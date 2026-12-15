@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { usePlaybackTimeline } from "../state/playback-timeline";
 import { applyPrefetchStatus } from "../state/prefetch-status";
+import { applyVoiceDiagnostic } from "../state/voice-diagnostics";
 import { applyVoiceModelProgress, useVoiceModelDownloads } from "../state/voice-model-downloads";
 import { applyVideoEvent } from "./video-events";
 
@@ -94,6 +95,13 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
     return;
   }
 
+  if (type === "diagnostics.tick") {
+    refresh("/diagnostics");
+    refresh("/diagnostics/history");
+
+    return;
+  }
+
   if (applyVideoEvent(queryClient, type, payload)) return;
   if (applyQueueOrPlaybackEvent(queryClient, type, payload, refresh)) return;
   if (type === "auto_channel.status") {
@@ -127,6 +135,12 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
 }
 
 function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: string) => void) {
+  if (type === "voice_triggers.diagnostic") {
+    applyVoiceDiagnostic(payload);
+
+    return true;
+  }
+
   if (type === "voice_triggers.settings.updated") {
     refresh("/voice-triggers/settings");
     refresh("/voice-triggers/status");
@@ -159,6 +173,7 @@ function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: s
       useVoiceModelDownloads.getState().clear(info.provider, info.id);
     refresh("/voice-triggers/models");
     refresh("/voice-triggers/providers");
+    refresh("/voice-triggers/engine/providers");
     refresh("/voice-triggers/status");
 
     return true;

@@ -217,6 +217,47 @@ O `docker-compose.yml` constrói e sobe dois containers:
    docker compose logs -f teamspeak-soundbot-server
    ```
 
+### Publicação multiarch e retenção no GHCR
+
+O workflow `Deploy Raspberry Pi` constrói backend e frontend em runners nativos
+AMD64 e ARM64. Ambos recebem o mesmo SHA completo; `latest` só é promovida depois
+da validação dos dois índices multiarch. O marcador `production` só avança após
+`docker compose --wait` confirmar o deploy saudável no Raspberry Pi.
+
+Depois desse sucesso, a retenção mantém `latest` e os dois SHAs completos anteriores
+comuns aos serviços. Tags de releases e outras tags explícitas são preservadas,
+assim como os manifests de arquitetura e atestações alcançáveis pelas versões
+mantidas. Manifests sem tags só são candidatos após 24 horas, sem referências de
+manifests preservados. Divergências entre os serviços, inventário incompleto,
+retagging concorrente ou erros de API bloqueiam a limpeza.
+
+Para revisar sem publicar nem fazer deploy, execute o workflow manualmente com
+`retention_only=true` e `retention_dry_run=true`. O artefato JSON mostra os candidatos;
+o padrão do script também é dry-run. Para aplicação manual, o commit selecionado
+no disparo precisa coincidir com `latest` e `production`; desmarque dry-run somente
+após revisar o plano. Publicação, deploy e limpeza compartilham a mesma exclusão de
+concorrência. O token do workflow precisa de acesso administrativo aos dois pacotes
+GHCR; a associação ao repositório é indicada pelo label OCI `source`.
+Veja as [permissões para exclusão de pacotes](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package).
+
+Cada build publica artefatos com testes de runtime offline e medidas por arquitetura.
+Para medir uma imagem local com o mesmo procedimento:
+
+```bash
+docker image save --platform linux/arm64 --output /tmp/soundbot-image.tar IMAGE:TAG
+python3 -B scripts/image-size-report.py /tmp/soundbot-image.tar \
+  --architecture arm64 --output /tmp/soundbot-image-size.json
+```
+
+O relatório verifica os digests e separa bytes comprimidos das camadas e bytes dos
+TARs descomprimidos. Para arquivos `docker save` legados, informe também
+`--reference IMAGE@DIGEST`: os tamanhos comprimidos são lidos do manifest real do
+registry e os arquivos locais são conferidos contra seus digests, sem estimativas.
+A soma exibida pelo Docker Desktop também pode incluir o cache
+local de conteúdo e snapshots; ela não equivale ao download de uma arquitetura.
+A publicação usa gzip nível 9, compatível com clientes Docker existentes. Os codecs, filtros e aceleração do FFmpeg são mantidos. Toolchains e SDKs ficam nos
+stages de build; Python permanece no backend para yt-dlp.
+
 ### Atualização e Backup
 
 Todos os dados persistentes (SQLite, sons, vídeos, thumbnails, avatar e identidade do bot) ficam em `apps/server-rust/data/`:

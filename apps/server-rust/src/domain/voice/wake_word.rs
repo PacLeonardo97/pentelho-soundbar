@@ -19,11 +19,15 @@ pub struct WakeWordDetection {
     pub latency_ms: i64,
 }
 
-/// Evaluates whether `raw_text` satisfies the wake-word match policy:
-/// - `ActivationPolicy::Isolated` (default): utterance must be strictly equal to `wake_word`
-///   (never matches wake word embedded in a casual sentence).
-/// - `ActivationPolicy::SinglePhrase`: utterance must equal `wake_word` or start with
-///   `"{wake_word} "` (never matches in the middle or end of a casual sentence).
+/// Evaluates whether `raw_text` (including restricted-grammar `[unk]` noise tokens from Vosk)
+/// satisfies the wake-word match policy:
+/// - `ActivationPolicy::Isolated` (default): utterance must equal `wake_word`, allowing at most
+///   one leading/trailing `[unk]` token (e.g. `TeamSpeak` mic click / breath during VAD pre-roll),
+///   while rejecting multi-word casual sentences.
+/// - `ActivationPolicy::SinglePhrase`: utterance must start with `wake_word` (allowing at most
+///   one leading `[unk]` mic-click token), followed by optional command words or `[unk]` tokens
+///   representing out-of-grammar command speech, while rejecting wake word embedded in the middle
+///   or end of casual sentences.
 #[must_use]
 pub fn evaluate_wake_word_text(
     raw_text: &str,
@@ -34,28 +38,68 @@ pub fn evaluate_wake_word_text(
     if norm_wake.is_empty() {
         return (false, None);
     }
-    let norm_text = normalize_text(raw_text);
-    if norm_text.is_empty() {
+
+    // Tokenize preserving `[unk]` markers separately from real words before normalization.
+    let raw_tokens: Vec<String> = raw_text
+        .split_whitespace()
+        .filter_map(|tok| {
+            if tok.eq_ignore_ascii_case("[unk]") {
+                Some("[unk]".to_owned())
+            } else {
+                let n = normalize_text(tok);
+                (!n.is_empty()).then_some(n)
+            }
+        })
+        .collect();
+    if raw_tokens.is_empty() {
         return (false, None);
     }
-    if norm_text == norm_wake {
+
+    let wake_tokens: Vec<&str> = norm_wake.split_whitespace().collect();
+    let wake_len = wake_tokens.len();
+
+    // Count leading `[unk]` noise tokens (allow at most 1 for TeamSpeak mic click / breath).
+    let leading_unk = raw_tokens.iter().take_while(|t| *t == "[unk]").count();
+    if leading_unk > 1 || raw_tokens.len() < leading_unk + wake_len {
+        return (false, None);
+    }
+
+    // Wake word must appear immediately after at most 1 leading `[unk]`.
+    let candidate = &raw_tokens[leading_unk..leading_unk + wake_len];
+    if !candidate
+        .iter()
+        .zip(wake_tokens.iter())
+        .all(|(a, b)| a == b)
+    {
+        return (false, None);
+    }
+
+    let trailing_tokens = &raw_tokens[leading_unk + wake_len..];
+    if trailing_tokens.is_empty() {
         return (true, None);
     }
+
     match policy {
-        ActivationPolicy::Isolated => (false, None),
-        ActivationPolicy::SinglePhrase => {
-            let prefix = format!("{norm_wake} ");
-            if let Some(rest) = norm_text.strip_prefix(&prefix) {
-                let cmd = rest.trim();
-                let trailing = if cmd.is_empty() {
-                    None
-                } else {
-                    Some(cmd.to_owned())
-                };
-                (true, trailing)
+        ActivationPolicy::Isolated => {
+            // Allow at most 1 trailing `[unk]` breath/noise token; reject real words or long utterances.
+            if trailing_tokens.len() == 1 && trailing_tokens[0] == "[unk]" {
+                (true, None)
             } else {
                 (false, None)
             }
+        }
+        ActivationPolicy::SinglePhrase => {
+            let real_trailing: Vec<&str> = trailing_tokens
+                .iter()
+                .filter(|t| *t != "[unk]")
+                .map(String::as_str)
+                .collect();
+            let trailing = if real_trailing.is_empty() {
+                None
+            } else {
+                Some(real_trailing.join(" "))
+            };
+            (true, trailing)
         }
     }
 }
@@ -80,6 +124,12 @@ impl VoskWakeWordDetector {
 }
 
 impl WakeWordDetector for VoskWakeWordDetector {
+    fn activate_model(&self, model_id: &str) -> Result<(), VoiceError> {
+        self.recognizer
+            .preload_model(model_id)
+            .map_err(|err| err.into_voice_error("vosk_kws", "kws", Some(model_id), None))
+    }
+
     fn id(&self) -> &'static str {
         "vosk_kws"
     }
@@ -102,7 +152,7 @@ impl WakeWordDetector for VoskWakeWordDetector {
             display_name: "Vosk Restricted-Grammar KWS (Transitional)".to_owned(),
             category: ProviderCategory::Kws,
             state: if probe.available {
-                ProviderLifecycleState::Operational
+                self.recognizer.lifecycle_state()
             } else {
                 ProviderLifecycleState::Unavailable
             },
@@ -137,7 +187,9 @@ impl WakeWordDetector for VoskWakeWordDetector {
         let hyp = self
             .recognizer
             .recognize_restricted(pcm_16k_mono, &grammar)
-            .map_err(|err| VoiceError::recoverable("vosk_kws", err.to_string()))?;
+            .map_err(|err| {
+                VoiceError::recoverable("vosk_kws", err.to_string()).context("kws", None, None)
+            })?;
 
         // Unknown / missing score (`<= 0.0`) is represented as `None` and NEVER accepted.
         let score = if hyp.confidence > 0.0 && hyp.confidence.is_finite() {

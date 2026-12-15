@@ -8,10 +8,15 @@ use utoipa::ToSchema;
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ErrorBody {
     pub error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<Box<crate::domain::voice::engine::VoiceError>>,
 }
 
 #[derive(Debug, Error)]
 pub enum AppError {
+    #[error("{0}")]
+    Voice(Box<crate::domain::voice::engine::VoiceError>),
+
     #[error("{message}")]
     Http { status: StatusCode, message: String },
 
@@ -26,6 +31,22 @@ pub enum AppError {
 }
 
 impl AppError {
+    pub fn into_voice_error(
+        self,
+        provider: &str,
+        category: &str,
+        model: Option<&str>,
+        voice: Option<&str>,
+    ) -> crate::domain::voice::engine::VoiceError {
+        let error = match self {
+            Self::Voice(error) => *error,
+            other => {
+                crate::domain::voice::engine::VoiceError::recoverable(provider, other.to_string())
+            }
+        };
+        error.context(category, model, voice)
+    }
+
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self::Http {
             status,
@@ -72,6 +93,7 @@ impl AppError {
     pub fn status_code(&self) -> StatusCode {
         match self {
             Self::Http { status, .. } => *status,
+            Self::Voice(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Json(_) => StatusCode::BAD_REQUEST,
             Self::Database(_) | Self::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -83,6 +105,7 @@ impl IntoResponse for AppError {
         let status = self.status_code();
         let message = match &self {
             Self::Http { message, .. } => message.clone(),
+            Self::Voice(err) => err.message.clone(),
             Self::Json(err) => format!("JSON inválido: {err}"),
             Self::Database(err) => {
                 tracing::error!(error = %err, "sqlite error");
@@ -94,8 +117,27 @@ impl IntoResponse for AppError {
             }
         };
 
-        (status, Json(ErrorBody { error: message })).into_response()
+        let diagnostic = if let Self::Voice(err) = self {
+            tracing::warn!(target: "soundbot::voice::diagnostic", correlation_id = %err.correlation_id, provider = %err.provider, code = %err.code, http_status = ?err.http_status, details = %err.technical_details, "voice operation failed");
+            Some(err)
+        } else {
+            None
+        };
+        (
+            status,
+            Json(ErrorBody {
+                error: message,
+                diagnostic,
+            }),
+        )
+            .into_response()
     }
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+impl From<crate::domain::voice::engine::VoiceError> for AppError {
+    fn from(error: crate::domain::voice::engine::VoiceError) -> Self {
+        Self::Voice(Box::new(error))
+    }
+}

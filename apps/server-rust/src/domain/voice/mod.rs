@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod bootstrap;
+pub mod configuration;
 pub mod engine;
 pub mod kws_native;
 pub mod models;

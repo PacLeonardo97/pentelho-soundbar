@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use streamforge_rs::core::CancellationToken;
 use streamforge_rs::ffmpeg::opus_decode::{OpusDecodeConfig, OpusPacketDecoder};
@@ -66,6 +66,7 @@ const MAX_ACTIVE_SPEAKERS: usize = 16;
 pub struct StreamforgeVoiceAudioDecoder {
     ffmpeg: Option<Ffmpeg>,
     decoders: Mutex<HashMap<u16, OpusPacketDecoder>>,
+    reset_at: Mutex<Option<Instant>>,
 }
 
 impl Default for StreamforgeVoiceAudioDecoder {
@@ -81,6 +82,7 @@ impl StreamforgeVoiceAudioDecoder {
         Self {
             ffmpeg,
             decoders: Mutex::new(HashMap::new()),
+            reset_at: Mutex::new(None),
         }
     }
 
@@ -97,17 +99,20 @@ impl StreamforgeVoiceAudioDecoder {
             ));
         };
 
-        let input_channels = match packet.codec {
-            TS_CODEC_OPUS_VOICE => 1,
-            TS_CODEC_OPUS_MUSIC => 2,
-            _ => return Ok(None),
+        let Some(input_channels) = teamspeak_input_channels(packet.codec) else {
+            return Ok(None);
         };
 
+        let epoch;
         let should_flush = {
             let mut map = self
                 .decoders
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            epoch = self.reset_cutoff();
+            if epoch.is_some_and(|cutoff| packet.received_at < cutoff) {
+                return Ok(None);
+            }
 
             if !map.contains_key(&packet.client_id) && map.len() >= MAX_ACTIVE_SPEAKERS {
                 // Evict an idle speaker slot to preserve strict memory bounds.
@@ -164,6 +169,9 @@ impl StreamforgeVoiceAudioDecoder {
                 .decoders
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.reset_cutoff() != epoch {
+                return Ok(None);
+            }
             map.remove(&packet.client_id)
         };
         let Some(ref mut decoder) = taken else {
@@ -172,12 +180,18 @@ impl StreamforgeVoiceAudioDecoder {
 
         let cancel = CancellationToken::new();
         let pcm_result = decoder.flush_to_pcm(ffmpeg, &cancel).await;
+        if self.reset_cutoff() != epoch {
+            return Ok(None);
+        }
 
         if let Some(dec) = taken {
             let mut map = self
                 .decoders
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.reset_cutoff() != epoch {
+                return Ok(None);
+            }
             if map.len() < MAX_ACTIVE_SPEAKERS {
                 map.insert(packet.client_id, dec);
             }
@@ -194,6 +208,30 @@ impl StreamforgeVoiceAudioDecoder {
 }
 
 impl VoiceAudioDecoder for StreamforgeVoiceAudioDecoder {
+    fn reset(&self) {
+        let mut decoders = self
+            .decoders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *self
+            .reset_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+        decoders.clear();
+    }
+    fn reset_cutoff(&self) -> Option<Instant> {
+        *self
+            .reset_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn ingest_packet<'a>(
+        &'a self,
+        packet: &'a RawTeamspeakVoicePacket,
+    ) -> crate::domain::voice::ports::DecodePacketFuture<'a> {
+        Box::pin(Self::ingest_packet(self, packet))
+    }
     fn decode_to_16k_mono(&self, _packet: &RawTeamspeakVoicePacket) -> AppResult<Option<Vec<i16>>> {
         Err(AppError::internal(
             "Use StreamforgeVoiceAudioDecoder::ingest_packet em contexto assíncrono",
@@ -349,6 +387,14 @@ pub async fn play_tts_wav_to_teamspeak(
     }
     drop(pause_guard);
     result
+}
+
+fn teamspeak_input_channels(codec: u8) -> Option<u8> {
+    match codec {
+        TS_CODEC_OPUS_VOICE => Some(1),
+        TS_CODEC_OPUS_MUSIC => Some(2),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
