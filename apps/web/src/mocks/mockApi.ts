@@ -8,6 +8,7 @@ import { paginateVideos } from "../lib/video-validation";
 import type { AutoChannelSettings, AutoChannelStatus } from "../types/autoChannel";
 import type { MusicTrack, PlaybackStatus, Playlist, QueueItem } from "../types/music";
 import type { VideoQueueItem } from "../types/video";
+import { nowPlayingMock } from "./nowPlayingMock";
 import { videoMock } from "./videoMock";
 import { voiceTriggerMock } from "./voiceTriggerMock";
 
@@ -745,6 +746,10 @@ function handle(path: string, method: string, body: MockBody): unknown {
 
 export async function mockApi<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   await delay();
+  if (path.split("?")[0]?.startsWith("/now-playing")) {
+    return (await nowPlayingMock.handle(path, method.toUpperCase())) as T;
+  }
+
   if (path.split("?")[0]?.startsWith("/voice-triggers")) {
     return clone(voiceTriggerMock.handle(path, method.toUpperCase(), body)) as T;
   }

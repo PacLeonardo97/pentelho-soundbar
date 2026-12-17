@@ -9,6 +9,7 @@ import {
   Mic2,
   Play,
   Plug,
+  Radio,
   Settings,
   Users,
   Video,
@@ -24,6 +25,7 @@ import { Dashboard } from "../pages/dashboard";
 import { Diagnostics } from "../pages/diagnostics";
 import { History as HistoryList } from "../pages/history";
 import { Music } from "../pages/music";
+import { NowPlaying } from "../pages/now-playing";
 import { Settings as SettingsView } from "../pages/settings";
 import { Sounds } from "../pages/sounds";
 import { TeamSpeak } from "../pages/teamspeak";
@@ -35,6 +37,7 @@ const SIDEBAR_STORAGE_KEY = "soundbot:sidebar:open";
 
 const navItems = [
   ["/", "Dashboard", Activity],
+  ["/now-playing", "Agora tocando", Radio],
   ["/sounds", "Soundboard", AudioLines],
   ["/music", "Music Player", Play],
   ["/videos", "Vídeos", Video],
@@ -293,6 +296,7 @@ export function AppLayout() {
 
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/now-playing" element={<NowPlaying />} />
             <Route path="/sounds" element={<Sounds />} />
             <Route path="/music" element={<Music />} />
             <Route path="/videos" element={<Videos />} />

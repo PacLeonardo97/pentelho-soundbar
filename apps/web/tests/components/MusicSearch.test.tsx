@@ -32,7 +32,7 @@ describe("MusicSearch query execution", () => {
     );
 
     await user.type(screen.getByRole("textbox", { name: "Nome da música ou URL" }), "lofi mix");
-    await user.click(screen.getByRole("button", { name: "Pesquisar", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Pesquisar" }));
 
     await waitFor(() => {
       expect(useFeatureUI.getState().musicSearch).toEqual({
@@ -63,7 +63,7 @@ describe("MusicSearch query execution", () => {
       "cached search",
     );
 
-    const submit = screen.getByRole("button", { name: "Pesquisar", exact: true });
+    const submit = screen.getByRole("button", { name: "Pesquisar" });
     await user.click(submit);
     await waitFor(() => expect(useFeatureUI.getState().musicSearch?.query).toBe("cached search"));
     useFeatureUI.getState().setMusicSearch(null);

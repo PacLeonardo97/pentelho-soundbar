@@ -1,6 +1,14 @@
 # Roadmap — TeamSpeak Soundbot
 
-## Ajuste atual — Voice Triggers
+## Ajuste atual — Agora tocando
+
+- [ ] Criar a página e integrar o snapshot HTTP com polling controlado.
+- [ ] Implementar escuta local Ogg/Opus e WebRTC, volume/mute persistentes e cleanup.
+- [ ] Adicionar mocks isolados para todos os cenários de DEBUG sem chamadas reais.
+- [ ] Testar estados, troca de sessão, reconexão, autoplay, responsividade e qualidade.
+- [ ] Confirmar com o backend o método HTTP de desconexão de viewers WebRTC; não inventado no frontend.
+
+## Ajuste anterior — Voice Triggers
 
 - [ ] Criar a página Voice Triggers e integrar configurações, status e provedores por HTTP.
 - [ ] Implementar CRUD, duplicação, ativação, parâmetros dinâmicos e simulador textual.
