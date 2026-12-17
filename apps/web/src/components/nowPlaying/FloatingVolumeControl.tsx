@@ -138,7 +138,7 @@ export function FloatingVolumeControl({
             >
               {muted ? "Mudo" : `${volume}%`}
             </output>
-            <div className="relative flex h-24 items-center justify-center">
+            <div className="relative flex h-32 w-6 items-center justify-center">
               <label id={labelId} htmlFor={inputId} className="sr-only">
                 Volume local
               </label>
@@ -153,7 +153,10 @@ export function FloatingVolumeControl({
                 disabled={!listening}
                 onKeyDown={handleKeyDown}
                 onChange={(event) => onVolumeChange(event.currentTarget.valueAsNumber)}
-                className={cx("w-24 shrink-0 -rotate-90")}
+                className={cx(
+                  "absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-90 shrink-0",
+                )}
+                style={{ width: "128px", minWidth: "128px" }}
               />
             </div>
           </div>
