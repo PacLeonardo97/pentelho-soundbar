@@ -4,6 +4,9 @@ import { usePlaybackTimeline } from "../state/playback-timeline";
 import { applyPrefetchStatus } from "../state/prefetch-status";
 import { applyVoiceDiagnostic } from "../state/voice-diagnostics";
 import { applyVoiceModelProgress, useVoiceModelDownloads } from "../state/voice-model-downloads";
+import { type NowPlayingSnapshot, parseNowPlayingSnapshot } from "../types/nowPlaying";
+import { DEBUG } from "./api";
+import { queryKeys } from "./query-keys";
 import { applyVideoEvent } from "./video-events";
 
 type EventMessage = { type: string; payload: unknown };
@@ -16,6 +19,7 @@ function applyQueueOrPlaybackEvent(
 ) {
   if (type === "playback.progress") {
     applyMusicProgress(payload);
+    applyNowPlayingProgress(queryClient, payload);
 
     return true;
   }
@@ -102,6 +106,7 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
     return;
   }
 
+  if (applyNowPlayingEvent(queryClient, type, payload)) return;
   if (applyVideoEvent(queryClient, type, payload)) return;
   if (applyQueueOrPlaybackEvent(queryClient, type, payload, refresh)) return;
   if (type === "auto_channel.status") {
@@ -203,6 +208,100 @@ function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: s
   }
 
   return false;
+}
+
+const NOW_PLAYING_EVENTS = new Set([
+  "now_playing.started",
+  "now_playing.updated",
+  "now_playing.ended",
+  "now_playing.error",
+]);
+
+function extractNowPlayingSnapshot(type: string, payload: unknown): NowPlayingSnapshot | null {
+  const isErrorEnvelope =
+    type === "now_playing.error" && payload && typeof payload === "object" && "snapshot" in payload;
+  const rawSnapshot = isErrorEnvelope ? (payload as { snapshot: unknown }).snapshot : payload;
+
+  try {
+    const parsed = parseNowPlayingSnapshot(rawSnapshot);
+    if (
+      type === "now_playing.error" &&
+      !parsed.error &&
+      payload &&
+      typeof payload === "object" &&
+      "error" in payload &&
+      typeof (payload as { error: unknown }).error === "string"
+    ) {
+      return { ...parsed, error: (payload as { error: string }).error };
+    }
+
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isObsoleteNowPlayingSnapshot(
+  type: string,
+  prev: NowPlayingSnapshot | undefined,
+  next: NowPlayingSnapshot,
+): boolean {
+  if (!prev) return false;
+
+  const prevAt = Date.parse(prev.updatedAt);
+  const nextAt = Date.parse(next.updatedAt);
+  const hasTimestamps = Number.isFinite(prevAt) && Number.isFinite(nextAt);
+
+  if (hasTimestamps && nextAt < prevAt) return true;
+
+  const isSessionScopedUpdate = type === "now_playing.updated" || type === "now_playing.ended";
+  const mismatchedSession = Boolean(
+    prev.active && prev.sessionId && next.sessionId && next.sessionId !== prev.sessionId,
+  );
+
+  return isSessionScopedUpdate && mismatchedSession && (!hasTimestamps || nextAt <= prevAt);
+}
+
+function applyNowPlayingEvent(queryClient: QueryClient, type: string, payload: unknown): boolean {
+  if (!NOW_PLAYING_EVENTS.has(type)) return false;
+  if (DEBUG) return true;
+
+  const next = extractNowPlayingSnapshot(type, payload);
+  if (!next) return true;
+
+  const prev = queryClient.getQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying);
+  if (isObsoleteNowPlayingSnapshot(type, prev, next)) return true;
+
+  queryClient.setQueryData(queryKeys.nowPlaying, next);
+
+  return true;
+}
+
+function applyNowPlayingProgress(queryClient: QueryClient, payload: unknown) {
+  if (DEBUG || !payload || typeof payload !== "object") return;
+
+  const record = payload as { progressMs?: unknown; durationMs?: unknown };
+  if (typeof record.progressMs !== "number" || !Number.isFinite(record.progressMs)) return;
+
+  const progressMs = Math.max(0, Math.round(record.progressMs));
+  const durationMs =
+    typeof record.durationMs === "number" &&
+    Number.isFinite(record.durationMs) &&
+    record.durationMs > 0
+      ? Math.round(record.durationMs)
+      : undefined;
+
+  queryClient.setQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying, (prev) => {
+    if (!prev || !prev.active || (prev.mediaType !== "music" && prev.mediaType !== "sound")) {
+      return prev;
+    }
+
+    return {
+      ...prev,
+      positionMs: progressMs,
+      durationMs: durationMs ?? prev.durationMs,
+    };
+  });
 }
 
 function applyMusicProgress(payload: unknown) {

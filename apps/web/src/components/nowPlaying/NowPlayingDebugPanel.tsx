@@ -3,7 +3,7 @@ import { FlaskConical } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { queryKeys } from "../../lib/query-keys";
-import { nowPlayingMockScenarios, type NowPlayingMockScenario } from "../../mocks/nowPlayingMock";
+import { type NowPlayingMockScenario, nowPlayingMockScenarios } from "../../mocks/nowPlayingMock";
 import { SelectField } from "../SelectField";
 import { Panel, SectionHeading } from "../ui";
 
@@ -37,6 +37,7 @@ export function NowPlayingDebugPanel() {
   async function selectScenario(next: NowPlayingMockScenario) {
     setBusy(true);
     setScenario(next);
+
     const mock = await import("../../mocks/nowPlayingMock");
     mock.setNowPlayingMockScenario(next);
     await client.resetQueries({ queryKey: queryKeys.nowPlaying });

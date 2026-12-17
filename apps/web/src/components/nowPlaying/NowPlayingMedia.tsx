@@ -1,5 +1,5 @@
-import type { RefObject } from "react";
 import { AudioLines, Music2, VideoOff } from "lucide-react";
+import type { RefObject } from "react";
 
 import type { NowPlayingSnapshot } from "../../types/nowPlaying";
 
@@ -22,7 +22,9 @@ export function NowPlayingMedia({ snapshot, audioRef, videoRef, listening }: Now
           playsInline
           preload="none"
           aria-label={`Transmissão de ${snapshot.title ?? "vídeo atual"}`}
-        />
+        >
+          <track kind="captions" />
+        </video>
         {!listening && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[#0b111d]/85 text-slate-400">
             <span className="flex items-center gap-2 text-sm">
@@ -40,7 +42,9 @@ export function NowPlayingMedia({ snapshot, audioRef, videoRef, listening }: Now
         ref={audioRef}
         preload="none"
         aria-label={`Áudio de ${snapshot.title ?? "mídia atual"}`}
-      />
+      >
+        <track kind="captions" />
+      </audio>
       <div className="grid place-items-center gap-3 text-blue-300">
         <span className="grid size-20 place-items-center rounded-full border border-blue-400/30 bg-blue-500/10">
           {snapshot.mediaType === "sound" ? (

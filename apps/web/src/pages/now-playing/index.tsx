@@ -45,6 +45,12 @@ export function NowPlaying() {
         </Alert>
       )}
 
+      {snapshot?.state === "error" && snapshot.error && (
+        <Alert>
+          <span>{snapshot.error}</span>
+        </Alert>
+      )}
+
       {query.isPending && !snapshot ? (
         <Panel>
           <div className="grid min-h-56 place-items-center text-center" role="status">
