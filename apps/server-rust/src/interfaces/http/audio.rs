@@ -179,6 +179,9 @@ pub async fn skip_playback(State(state): State<AppState>) -> Json<OkResponse> {
 pub async fn pause_playback(State(state): State<AppState>) -> Json<PausedResponse> {
     let paused = state.playback.pause();
     state.broadcast("playback.paused", json!({ "paused": paused }));
+    if let Some(snap) = state.now_playing.set_audio_paused(paused) {
+        state.broadcast("now_playing.updated", json!(snap));
+    }
     Json(PausedResponse { paused })
 }
 
@@ -186,6 +189,9 @@ pub async fn pause_playback(State(state): State<AppState>) -> Json<PausedRespons
 pub async fn resume_playback(State(state): State<AppState>) -> Json<PausedResponse> {
     let paused = state.playback.resume();
     state.broadcast("playback.resumed", json!({ "paused": paused }));
+    if let Some(snap) = state.now_playing.set_audio_paused(paused) {
+        state.broadcast("now_playing.updated", json!(snap));
+    }
     Json(PausedResponse { paused })
 }
 

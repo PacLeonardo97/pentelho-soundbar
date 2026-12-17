@@ -305,6 +305,17 @@ impl VideoPlayerService {
 
         let video_id = video.id.clone();
         let status = self.start(video.clone());
+        let np_snap =
+            state
+                .now_playing
+                .start_video_session(crate::domain::now_playing::VideoSessionMeta {
+                    title: video.title.clone(),
+                    source: video.provider.clone(),
+                    requested_by: None,
+                    duration_ms: secs_to_ms_opt(video.duration),
+                    state: crate::domain::now_playing::NowPlayingState::Playing,
+                });
+        state.broadcast("now_playing.started", json!(np_snap));
         state.broadcast(
             "video:published",
             json!({ "videoId": video_id, "streamId": stream_id }),
@@ -510,6 +521,8 @@ impl VideoPlayerService {
             finish_video_history(state, &session.history_id, "stopped", None);
         }
         let status = self.stop();
+        let np_end = state.now_playing.end_video_session(None);
+        state.broadcast("now_playing.ended", json!(np_end));
         broadcast_video_state(state, &status);
         state.broadcast("video:stopped", json!({}));
         status
@@ -562,6 +575,14 @@ impl VideoPlayerService {
         }
         let status = self.status();
         broadcast_video_state(state, &status);
+        if let Some(np_snap) = state.now_playing.update_video_state(
+            map_video_state(status.state),
+            secs_to_ms_opt(status.position),
+            status.duration.and_then(secs_to_ms_opt),
+            Some(status.viewers),
+        ) {
+            state.broadcast("now_playing.updated", json!(np_snap));
+        }
         match command {
             super::pipeline::Control::Pause=>state.broadcast("video:paused",json!(status)),
             super::pipeline::Control::Resume=>state.broadcast("video:resumed",json!(status)),
@@ -649,6 +670,7 @@ impl VideoPlayerService {
         );
         let video = self.status().current_video;
         let mut status = self.stop();
+        let np_end = state.now_playing.end_video_session(error.clone());
         if let Some(error) = error {
             tracing::warn!(%error, "Video pipeline failed");
             self.inner
@@ -657,10 +679,16 @@ impl VideoPlayerService {
                 .state = VideoPlayerState::Error;
             status.state = VideoPlayerState::Error;
             state.broadcast("video:error", json!({"error":error}));
+            state.broadcast(
+                "now_playing.error",
+                json!({ "error": error, "snapshot": np_end }),
+            );
+            state.broadcast("now_playing.ended", json!(np_end));
             broadcast_video_state(state, &status);
             state.prefetch.sync(state);
         } else {
             state.broadcast("video:ended", json!(video));
+            state.broadcast("now_playing.ended", json!(np_end));
             broadcast_video_state(state, &status);
             // Automatically advance to the next queued video (consuming any prefetched stream).
             if let Ok(Some(next_record)) =
@@ -696,6 +724,104 @@ impl VideoPlayerService {
         guard.seekable = false;
         guard.torrent = None;
         guard.clone()
+    }
+
+    /// Creates a browser WebRTC SDP offer reusing the active `StreamForge` video publisher.
+    /// Browser viewer IDs live in an isolated high-bit namespace (`1 << 62`) so they never
+    /// collide with `TeamSpeak` client IDs or interfere with `TeamSpeak` signaling.
+    pub async fn create_browser_offer(&self, state: &AppState) -> AppResult<(String, u64, String)> {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return Err(AppError::conflict(
+                "Nenhuma transmissão de vídeo ativa para o navegador",
+            ));
+        };
+        let viewer_id = state.now_playing.next_browser_viewer_id();
+        let offer_sdp = publisher.create_offer_for_viewer(viewer_id).await?;
+        let viewers = publisher.viewer_count().await;
+        {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.viewers = viewers;
+        }
+        let status = self.status();
+        let _ = state.now_playing.update_video_state(
+            map_video_state(status.state),
+            secs_to_ms_opt(status.position),
+            status.duration.and_then(secs_to_ms_opt),
+            Some(viewers),
+        );
+        let session_id = state.now_playing.snapshot().session_id.unwrap_or_default();
+        Ok((session_id, viewer_id, offer_sdp))
+    }
+
+    /// Applies the browser's SDP answer for an existing browser WebRTC viewer.
+    pub async fn apply_browser_answer(&self, viewer_id: u64, answer_sdp: String) -> AppResult<()> {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return Err(AppError::conflict(
+                "Nenhuma transmissão de vídeo ativa para aplicar resposta SDP",
+            ));
+        };
+        publisher.set_remote_answer(viewer_id, answer_sdp).await
+    }
+
+    /// Adds a browser trickle ICE candidate to the active `StreamForge` publisher.
+    pub async fn add_browser_ice_candidate(
+        &self,
+        viewer_id: u64,
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_mline_index: Option<u16>,
+    ) -> AppResult<()> {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return Err(AppError::conflict(
+                "Nenhuma transmissão de vídeo ativa para candidato ICE",
+            ));
+        };
+        publisher
+            .add_ice_candidate(viewer_id, candidate, sdp_mid, sdp_mline_index)
+            .await
+    }
+
+    /// Disconnects a browser WebRTC viewer and releases its peer connection resources.
+    pub async fn remove_browser_viewer(&self, state: &AppState, viewer_id: u64) -> usize {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return 0;
+        };
+        publisher.remove_viewer(viewer_id).await;
+        let viewers = publisher.viewer_count().await;
+        {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.viewers = viewers;
+        }
+        let status = self.status();
+        let _ = state.now_playing.update_video_state(
+            map_video_state(status.state),
+            secs_to_ms_opt(status.position),
+            status.duration.and_then(secs_to_ms_opt),
+            Some(viewers),
+        );
+        viewers
     }
 
     pub fn set_repeat(&self, repeat: Option<RepeatMode>) -> VideoPlaybackStatus {
@@ -859,6 +985,23 @@ fn broadcast_video_state(state: &AppState, status: &VideoPlaybackStatus) {
             obj.insert("state".to_owned(), json!(s.to_ascii_lowercase()));
         }
         state.broadcast("video:state", val);
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn secs_to_ms_opt(secs: f64) -> Option<u64> {
+    (secs.is_finite() && secs > 0.0).then(|| (secs * 1000.0).round() as u64)
+}
+
+const fn map_video_state(state: VideoPlayerState) -> crate::domain::now_playing::NowPlayingState {
+    use crate::domain::now_playing::NowPlayingState;
+    match state {
+        VideoPlayerState::Idle | VideoPlayerState::Stopped => NowPlayingState::Idle,
+        VideoPlayerState::Connecting => NowPlayingState::Connecting,
+        VideoPlayerState::Buffering => NowPlayingState::Buffering,
+        VideoPlayerState::Playing => NowPlayingState::Playing,
+        VideoPlayerState::Paused => NowPlayingState::Paused,
+        VideoPlayerState::Error => NowPlayingState::Error,
     }
 }
 

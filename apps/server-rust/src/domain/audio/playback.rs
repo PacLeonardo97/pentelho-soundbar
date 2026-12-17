@@ -439,6 +439,9 @@ async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
             "durationMs": resolved.duration_ms,
         }),
     );
+    let now_playing_meta = build_audio_now_playing_meta(state, &resolved);
+    let now_playing_started = state.now_playing.start_audio_session(now_playing_meta);
+    state.broadcast("now_playing.started", json!(now_playing_started));
     state.broadcast("queue.updated", json!({}));
     state.prefetch.sync(state);
 
@@ -473,6 +476,18 @@ async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
     if let Some(ref err_text) = err_msg {
         state.broadcast("playback.error", json!({ "error": err_text }));
     }
+
+    let now_playing_ended = state.now_playing.end_audio_session(err_msg.clone());
+    if let Some(ref err_text) = err_msg {
+        state.broadcast(
+            "now_playing.error",
+            json!({
+                "error": err_text,
+                "snapshot": now_playing_ended,
+            }),
+        );
+    }
+    state.broadcast("now_playing.ended", json!(now_playing_ended));
 
     if !was_stopped && err_msg.is_none() {
         match repeat_mode {
@@ -676,6 +691,56 @@ fn record_audio_history(
         };
         if let Err(err) = history_repo.record(&entry) {
             tracing::warn!(error = %err, "failed to record sound playback history");
+        }
+    }
+}
+
+fn build_audio_now_playing_meta(
+    state: &AppState,
+    audio: &ResolvedAudio,
+) -> crate::domain::now_playing::AudioSessionMeta {
+    use crate::domain::now_playing::{AudioSessionMeta, NowPlayingMediaType};
+
+    let requested_by = audio.item.requested_name.clone().or_else(|| {
+        (!audio.item.requested_by.trim().is_empty()).then(|| audio.item.requested_by.clone())
+    });
+    let duration_ms = (audio.duration_ms > 0).then_some(audio.duration_ms);
+
+    if audio.is_music {
+        let track = audio
+            .item
+            .music_id
+            .and_then(|id| MusicRepository::new(state.db.clone()).get_track(id).ok())
+            .flatten();
+        let title = track
+            .as_ref()
+            .map(|t| t.title.clone())
+            .or_else(|| audio.item.title.clone())
+            .unwrap_or_else(|| "Música".to_owned());
+        let source = track
+            .as_ref()
+            .map(|t| t.provider.clone())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| "music".to_owned());
+        AudioSessionMeta {
+            media_type: NowPlayingMediaType::Music,
+            title,
+            artist: track.as_ref().and_then(|t| t.artist.clone()),
+            album: track.as_ref().and_then(|t| t.album.clone()),
+            source,
+            requested_by,
+            duration_ms,
+        }
+    } else {
+        let title = audio.item.title.clone().unwrap_or_else(|| "Som".to_owned());
+        AudioSessionMeta {
+            media_type: NowPlayingMediaType::Sound,
+            title,
+            artist: None,
+            album: None,
+            source: "soundboard".to_owned(),
+            requested_by,
+            duration_ms,
         }
     }
 }

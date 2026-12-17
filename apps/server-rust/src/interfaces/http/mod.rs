@@ -6,6 +6,7 @@ pub mod health;
 pub mod history;
 pub mod middleware;
 pub mod music;
+pub mod now_playing;
 pub mod queue;
 pub mod settings;
 pub mod soundboard;

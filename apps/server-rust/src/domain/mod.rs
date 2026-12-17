@@ -5,6 +5,7 @@ pub mod auto_channel;
 pub mod chat_handler;
 pub mod commands;
 pub mod history;
+pub mod now_playing;
 pub mod prefetch;
 pub mod queue;
 pub mod torrent;

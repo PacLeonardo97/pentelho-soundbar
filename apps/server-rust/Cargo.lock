@@ -4766,6 +4766,7 @@ dependencies = [
  "chrono",
  "curve25519-dalek",
  "earshot",
+ "futures-core",
  "hex",
  "http-body-util",
  "librqbit",

@@ -48,12 +48,15 @@ struct IdentityFile {
     identity: String,
 }
 
+pub type OutboundOpusTap = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 struct InnerTs {
     status: BotStatus,
     handle: Option<TsConnectionHandle>,
     client_id: u16,
     events_tx: Option<mpsc::UnboundedSender<TsLiveEvent>>,
     voice_tx: Option<mpsc::Sender<RawTeamspeakVoicePacket>>,
+    outbound_opus_tap: Option<OutboundOpusTap>,
 }
 
 #[derive(Clone)]
@@ -81,6 +84,7 @@ impl TeamSpeakManager {
                 client_id: 0,
                 events_tx: None,
                 voice_tx: None,
+                outbound_opus_tap: None,
             })),
             started_at: Instant::now(),
         }
@@ -100,6 +104,15 @@ impl TeamSpeakManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.voice_tx = Some(tx);
+    }
+
+    /// Registers a non-blocking observer invoked for every outbound Opus frame sent to `TeamSpeak`.
+    pub fn set_outbound_opus_tap(&self, tap: OutboundOpusTap) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.outbound_opus_tap = Some(tap);
     }
 
     pub fn own_uid(&self) -> Option<String> {
@@ -364,16 +377,20 @@ impl TeamSpeakManager {
     }
 
     pub async fn send_voice_opus(&self, frame: Vec<u8>) -> AppResult<()> {
-        let handle = {
+        let (handle, tap) = {
             let guard = self
                 .inner
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard
+            let handle = guard
                 .handle
                 .clone()
-                .ok_or_else(|| AppError::conflict("Bot desconectado"))?
+                .ok_or_else(|| AppError::conflict("Bot desconectado"))?;
+            (handle, guard.outbound_opus_tap.clone())
         };
+        if let Some(tap) = tap {
+            tap(&frame);
+        }
         handle.send_voice(frame, 5).await
     }
 
