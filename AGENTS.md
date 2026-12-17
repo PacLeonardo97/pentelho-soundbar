@@ -237,3 +237,16 @@ authorization for the corresponding action.
 
 Never rewrite published Git history or bypass branch protection.
 Do not commit credentials, local data or temporary artifacts.
+
+## Mandatory Git Worktree Policy
+
+- Never create Git worktrees under `/tmp`, `/private/tmp`, `/var/folders`, `$TMPDIR`, or any other temporary directory.
+- All agent-created worktrees must reside under `$HOME/Desktop/worktrees/<repository-name>/<branch-name>`.
+- Replace `/` in branch names with `-` when generating directory names.
+- Always inspect `git worktree list` before creating a new worktree.
+- Reuse existing worktrees when appropriate.
+- Never create duplicate worktrees for the same branch.
+- Report the absolute worktree path before starting implementation.
+- Never remove worktrees containing uncommitted changes or active agent sessions.
+- After an approved merge, remove the corresponding worktree safely and prune obsolete Git metadata.
+- Never modify the primary repository working directory when assigned to an isolated worktree.
