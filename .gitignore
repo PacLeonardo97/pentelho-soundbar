@@ -63,3 +63,4 @@ lcov.info
 # Python generated artifacts
 __pycache__/
 *.py[cod]
+/apps/web/.env
