@@ -267,7 +267,7 @@ export function FloatingMiniBody({
         icon
         className="size-8 shrink-0"
         disabled={!canListen}
-        aria-label={listening ? "Parar escuta local" : "Assistir"}
+        aria-label={listening ? "Parar" : "Assistir"}
         aria-pressed={listening}
         onClick={onToggleListening}
       >
@@ -359,7 +359,7 @@ function FloatingControlsBar({
         onClick={onToggleListening}
       >
         {listening ? <Pause size={14} /> : <Play size={14} />}
-        {listening ? "Parar escuta" : "Assistir"}
+        {listening ? "Parar" : "Assistir"}
       </Button>
 
       <div className="flex shrink-0 items-center gap-1.5">
