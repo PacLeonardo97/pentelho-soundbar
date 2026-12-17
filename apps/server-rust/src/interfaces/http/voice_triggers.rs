@@ -1412,7 +1412,10 @@ fn validate_voice_settings(state: &AppState, settings: &mut VoiceSettings) -> Ap
             "Sensibilidade da wake word deve estar entre 0 e 1",
         ));
     }
-    if !(1..=60).contains(&settings.wake_word_timeout_seconds) {
+    if !(crate::domain::voice::configuration::MIN_WAKE_WORD_TIMEOUT_SECONDS
+        ..=crate::domain::voice::configuration::MAX_WAKE_WORD_TIMEOUT_SECONDS)
+        .contains(&settings.wake_word_timeout_seconds)
+    {
         return Err(AppError::bad_request(
             "Timeout da wake word deve estar entre 1 e 60 segundos",
         ));

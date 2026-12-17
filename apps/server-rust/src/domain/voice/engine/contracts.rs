@@ -4,6 +4,22 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// Monotonic clock port decoupling Voice Engine session deadlines from wall-clock
+/// or real-time sleeps, enabling deterministic controlled-clock testing.
+pub trait VoiceClock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+/// Default production monotonic clock backed by [`std::time::Instant::now`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemVoiceClock;
+
+impl VoiceClock for SystemVoiceClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
 /// Canonical audio format descriptor for Voice Engine ports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

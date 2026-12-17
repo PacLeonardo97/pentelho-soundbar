@@ -6,21 +6,48 @@ native_root="${1:-$repo_root/apps/server-rust/target/voice-native}"
 native_prefix="$native_root/install"
 mkdir -p "$native_root/downloads" "$native_prefix/bin" "$native_prefix/lib"
 
+sha256_file() {
+    local target="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$target" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$target" | cut -d ' ' -f 1
+    fi
+}
+
 download() {
     local url="$1" target="$2" expected="$3"
+    local actual=""
+    if [ -f "$target" ]; then
+        actual="$(sha256_file "$target")"
+        if [ "$actual" != "$expected" ]; then
+            echo "Cached download checksum mismatch; re-downloading: $target" >&2
+            rm -f "$target"
+            actual=""
+        fi
+    fi
     if [ ! -f "$target" ]; then
         curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error "$url" --output "$target.part"
         mv "$target.part" "$target"
-    fi
-    local actual
-    if command -v sha256sum >/dev/null 2>&1; then
-        actual="$(sha256sum "$target" | cut -d ' ' -f 1)"
-    else
-        actual="$(shasum -a 256 "$target" | cut -d ' ' -f 1)"
+        actual="$(sha256_file "$target")"
     fi
     if [ "$actual" != "$expected" ]; then
+        rm -f "$target"
         echo "Checksum mismatch: $target" >&2
         exit 1
+    fi
+}
+
+invalidate_stale_cmake_build() {
+    local build_dir="$1" expected_source="$2"
+    if [ ! -f "$build_dir/CMakeCache.txt" ]; then
+        return 0
+    fi
+    local cached_source
+    cached_source="$(awk -F= '/^CMAKE_HOME_DIRECTORY:INTERNAL=/{print $2; exit}' "$build_dir/CMakeCache.txt" || true)"
+    if [ -n "$cached_source" ] && [ "$cached_source" != "$expected_source" ]; then
+        echo "Stale CMake build directory detected ($cached_source != $expected_source); resetting: $build_dir" >&2
+        rm -rf "$build_dir"
     fi
 }
 
@@ -44,6 +71,16 @@ fi
 
 piper_revision=f75591b90419460f8ae6414389ebe313b6cfbe73
 piper_source="$native_root/piper-source"
+if [ -e "$piper_source" ]; then
+    current_piper_revision=""
+    if [ -d "$piper_source/.git" ]; then
+        current_piper_revision="$(git -C "$piper_source" rev-parse HEAD 2>/dev/null || true)"
+    fi
+    if [ "$current_piper_revision" != "$piper_revision" ]; then
+        echo "Incompatible cached Piper source (${current_piper_revision:-missing}); reprovisioning $piper_revision" >&2
+        rm -rf "$piper_source" "$native_root/piper-build"
+    fi
+fi
 if [ ! -d "$piper_source/.git" ]; then
     git init -q "$piper_source"
     git -C "$piper_source" remote add origin https://github.com/OHF-Voice/piper1-gpl.git
@@ -66,6 +103,7 @@ for source_file in libpiper/CMakeLists.txt libpiper/src/piper.cpp libpiper/src/m
 done
 patch -d "$piper_source" -p1 < "$repo_root/apps/server-rust/native/voice/piper-offline.patch"
 if [ "$native_os" = Darwin ]; then native_rpath='@loader_path/../lib'; else native_rpath=\$ORIGIN/../lib; fi
+invalidate_stale_cmake_build "$native_root/piper-build" "$piper_source/libpiper"
 onnx_flags=()
 if [ ! -f "$native_root/piper-build/CMakeCache.txt" ]; then
     onnx_flags=(-DONNXRUNTIME_SHA256=a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db)
@@ -93,8 +131,11 @@ esac
 header_platform="$vosk_platform"
 if [ "$vosk_platform" = macos ]; then header_platform=linux-aarch64; vosk_hash=45e95d37755deb07568e79497d7feba8c03aee5a9e071df29961aa023fd94541; fi
 download "https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-$header_platform-0.3.45.zip" "$native_root/downloads/vosk.zip" "$vosk_hash"
-unzip -oq "$native_root/downloads/vosk.zip" -d "$native_root/vosk-source"
 vosk_include="$native_root/vosk-source/vosk-$header_platform-0.3.45"
+if [ ! -d "$vosk_include" ]; then
+    rm -rf "$native_root/vosk-source" "$native_root/vosk-build"
+fi
+unzip -oq "$native_root/downloads/vosk.zip" -d "$native_root/vosk-source"
 if [ "$vosk_platform" = macos ]; then
     # Extract only the official native dylib; no Python modules or interpreter are installed.
     download https://files.pythonhosted.org/packages/44/19/5e8299237bc2005c3d155d3b48adba6fd6484465ad5c970302fc1d37947d/vosk-0.3.44-py3-none-macosx_10_6_universal2.whl "$native_root/downloads/vosk-macos.whl" 029d0b3d6a5cff874c575b8a5814a4cccfb37608cff52e846c02a8c67a882801
@@ -104,6 +145,7 @@ if [ "$vosk_platform" = macos ]; then
 else
     vosk_library="$vosk_include/libvosk.so"
 fi
+invalidate_stale_cmake_build "$native_root/vosk-build" "$repo_root/apps/server-rust/native/voice"
 "$cmake_bin" -S "$repo_root/apps/server-rust/native/voice" -B "$native_root/vosk-build" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$native_prefix" \
     -DVOSK_INCLUDE_DIR="$vosk_include" -DVOSK_LIBRARY="$vosk_library" \

@@ -16,10 +16,10 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::{
-    ActionDispatcher, AppState, Instant, LiveVoiceOutcome, NewVoiceHistoryEntry,
-    RawTeamspeakVoicePacket, TriggerRejection, VoiceHistoryStatus, VoiceTriggerService,
-    WAKE_WORD_PROMPT_TEXT, command_dispatch_lock, is_bot_speaking, run_confirmed_action,
-    speak_tts_and_clear_vad, spoken_error_for_action,
+    ActionDispatcher, AppState, AudioSource, Instant, LiveVoiceOutcome, NewVoiceHistoryEntry,
+    RawTeamspeakVoicePacket, SessionCloseReason, TriggerRejection, VoiceHistoryStatus,
+    VoiceTriggerService, WAKE_WORD_PROMPT_TEXT, command_dispatch_lock, is_bot_speaking,
+    run_confirmed_action, speak_tts_and_clear_vad, spoken_error_for_action,
 };
 use crate::infrastructure::observability::spawn_supervised_task;
 
@@ -219,7 +219,84 @@ impl VoiceTriggerService {
         });
 
         spawn_supervised_task("voice_recognition_worker", async move {
-            while let Some(utterance) = utterance_rx.recv().await {
+            loop {
+                let next_deadline = state.voice.next_session_deadline();
+                let utterance = match next_deadline {
+                    Some(deadline) => {
+                        tokio::select! {
+                            maybe = utterance_rx.recv() => match maybe {
+                                Some(u) => u,
+                                None => break,
+                            },
+                            () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                                if !state.teamspeak.status().connected {
+                                    let closed = state.voice.on_teamspeak_disconnected();
+                                    if !closed.is_empty() {
+                                        tracing::info!(
+                                            target: "soundbot::voice::worker",
+                                            cleared = closed.len(),
+                                            "cleared TeamSpeak voice sessions after transport disconnect"
+                                        );
+                                    }
+                                    continue;
+                                }
+                                let expired = match state.voice.expire_due_sessions() {
+                                    Ok(list) => list,
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            target: "soundbot::voice::worker",
+                                            error = %err,
+                                            "failed to expire due voice sessions"
+                                        );
+                                        continue;
+                                    }
+                                };
+                                let settings = state.voice.repo().get_settings().ok();
+                                for item in expired {
+                                    tracing::info!(
+                                        target: "soundbot::voice::worker",
+                                        session_id = %item.session.session_id,
+                                        correlation_id = %item.session.correlation_id,
+                                        "voice command window timed out; emitting single fallback"
+                                    );
+                                    if let (Some(text), Some(settings)) =
+                                        (item.fallback_text.as_deref(), settings.as_ref())
+                                        && let Err(err) =
+                                            speak_tts_and_clear_vad(&state, settings, text).await
+                                    {
+                                        tracing::warn!(
+                                            target: "soundbot::voice::worker",
+                                            session_id = %item.session.session_id,
+                                            error = %err,
+                                            "timeout fallback TTS prompt failed"
+                                        );
+                                    }
+                                    while utterance_rx.try_recv().is_ok() {}
+                                    state.voice.clear_vad_buffers();
+                                    let client_id = match item.session.source {
+                                        AudioSource::TeamSpeak { client_id, .. } => Some(client_id),
+                                        _ => None,
+                                    };
+                                    state.broadcast(
+                                        "voice_engine.session.updated",
+                                        serde_json::json!({
+                                            "clientId": client_id,
+                                            "sessionId": item.session.session_id,
+                                            "state": "idle",
+                                            "reason": "timeout",
+                                        }),
+                                    );
+                                    state.broadcast("history.updated", serde_json::json!({}));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    None => match utterance_rx.recv().await {
+                        Some(u) => u,
+                        None => break,
+                    },
+                };
                 let correlation_id = utterance.correlation_id;
                 let queue_wait_ms =
                     u64::try_from(utterance.enqueued_at.elapsed().as_millis()).unwrap_or(0);
@@ -312,49 +389,81 @@ impl VoiceTriggerService {
                 for outcome in outcomes {
                     match outcome {
                         LiveVoiceOutcome::Buffering => {}
-                        LiveVoiceOutcome::WakeWordDetected { confidence } => {
+                        LiveVoiceOutcome::WakeWordDetected {
+                            confidence,
+                            session_id,
+                        } => {
                             if !has_matched_in_batch {
+                                let source = AudioSource::TeamSpeak {
+                                    client_id,
+                                    user_uid: speaker_uid.clone(),
+                                    channel_id: None,
+                                };
                                 tracing::info!(
                                     target: "soundbot::voice::worker",
                                     %correlation_id,
+                                    %session_id,
                                     client_id,
                                     confidence,
                                     queue_wait_ms,
                                     stt_elapsed_ms,
                                     "voice wake word detected; speaking prompt in TeamSpeak"
                                 );
-                                if let Err(err) = speak_tts_and_clear_vad(
+                                match speak_tts_and_clear_vad(
                                     &state,
                                     &settings,
                                     WAKE_WORD_PROMPT_TEXT,
                                 )
                                 .await
                                 {
-                                    tracing::warn!(
-                                        target: "soundbot::voice::worker",
-                                        %correlation_id,
-                                        client_id,
-                                        error = %err,
-                                        "wake word TTS prompt failed"
-                                    );
+                                    Ok(()) => {
+                                        // Drain any stale utterances queued while the bot was
+                                        // speaking "Como posso ajudar?", clear VAD buffers, and
+                                        // open ListeningCommand strictly AFTER playback completes.
+                                        while utterance_rx.try_recv().is_ok() {}
+                                        state.voice.clear_vad_buffers();
+                                        if state.voice.on_acknowledgement_finished_for_source(
+                                            &source,
+                                            Some(session_id),
+                                            settings.wake_word_timeout_seconds,
+                                        ) {
+                                            state.broadcast(
+                                                "voice_engine.session.updated",
+                                                serde_json::json!({
+                                                    "clientId": client_id,
+                                                    "sessionId": session_id,
+                                                    "state": "listening_command",
+                                                }),
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            target: "soundbot::voice::worker",
+                                            %correlation_id,
+                                            %session_id,
+                                            client_id,
+                                            error = %err,
+                                            "wake word TTS prompt failed; cancelling acknowledging session without orphan timer"
+                                        );
+                                        state.voice.cancel_acknowledgement(
+                                            &source,
+                                            Some(session_id),
+                                            SessionCloseReason::Error(err.to_string()),
+                                        );
+                                        while utterance_rx.try_recv().is_ok() {}
+                                        state.voice.clear_vad_buffers();
+                                        state.broadcast(
+                                            "voice_engine.session.updated",
+                                            serde_json::json!({
+                                                "clientId": client_id,
+                                                "sessionId": session_id,
+                                                "state": "idle",
+                                                "reason": "error",
+                                            }),
+                                        );
+                                    }
                                 }
-                                // Drain any stale utterances queued while the bot was speaking
-                                // "Como posso ajudar?", clear VAD buffers, and transition the
-                                // VoiceSessionOrchestrator from Acknowledging -> ListeningCommand.
-                                while utterance_rx.try_recv().is_ok() {}
-                                state.voice.clear_vad_buffers();
-                                state.voice.on_acknowledgement_finished(
-                                    client_id,
-                                    speaker_uid.as_deref(),
-                                    settings.wake_word_timeout_seconds,
-                                );
-                                state.broadcast(
-                                    "voice_engine.session.updated",
-                                    serde_json::json!({
-                                        "clientId": client_id,
-                                        "state": "listening_command",
-                                    }),
-                                );
                             }
                         }
                         LiveVoiceOutcome::SpeakFallback { text } => {
