@@ -151,6 +151,7 @@ pub struct VideoSessionMeta {
     pub requested_by: Option<String>,
     pub duration_ms: Option<u64>,
     pub state: NowPlayingState,
+    pub transport_ready: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -448,14 +449,7 @@ impl NowPlayingService {
     pub fn start_video_session(&self, meta: VideoSessionMeta) -> NowPlayingSnapshot {
         let session_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
-        let transport = NowPlayingTransport::WebRtc {
-            audio_codec: "opus".to_owned(),
-            video_codec: "vp8".to_owned(),
-            offer_url: "/api/now-playing/video/offer".to_owned(),
-            answer_url: "/api/now-playing/video/answer".to_owned(),
-            ice_url: "/api/now-playing/video/ice".to_owned(),
-            disconnect_url_template: "/api/now-playing/video/viewers/{viewerId}".to_owned(),
-        };
+        let transport = meta.transport_ready.then(video_webrtc_transport);
 
         let previous_audio = {
             let mut guard = self
@@ -478,7 +472,7 @@ impl NowPlayingService {
                 duration_ms: meta.duration_ms.filter(|&d| d > 0),
                 has_video: true,
                 listeners: 0,
-                transport: Some(transport),
+                transport,
                 error: None,
                 started_at: Some(now.clone()),
                 updated_at: now,
@@ -493,6 +487,57 @@ impl NowPlayingService {
         }
 
         self.snapshot()
+    }
+
+    /// Marks the active video session as `Playing` with its live `WebRtc` transport attached.
+    /// If no video session was pre-started in `Connecting` state, creates one now.
+    pub fn activate_video_transport(&self, meta: VideoSessionMeta) -> NowPlayingSnapshot {
+        let updated_existing = {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.snapshot.active
+                && guard.snapshot.media_type == Some(NowPlayingMediaType::Video)
+            {
+                guard.snapshot.state = NowPlayingState::Playing;
+                guard.snapshot.title = Some(meta.title.clone());
+                guard.snapshot.source = Some(meta.source.clone());
+                if let Some(dur) = meta.duration_ms.filter(|&d| d > 0) {
+                    guard.snapshot.duration_ms = Some(dur);
+                }
+                guard.snapshot.transport = Some(video_webrtc_transport());
+                guard.snapshot.updated_at = Utc::now().to_rfc3339();
+                true
+            } else {
+                false
+            }
+        };
+
+        if updated_existing {
+            self.snapshot()
+        } else {
+            self.start_video_session(VideoSessionMeta {
+                state: NowPlayingState::Playing,
+                transport_ready: true,
+                ..meta
+            })
+        }
+    }
+
+    /// Updates live progress of the active video session without blocking.
+    pub fn update_video_progress(&self, position_ms: u64, duration_ms: Option<u64>) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.snapshot.active && guard.snapshot.media_type == Some(NowPlayingMediaType::Video) {
+            guard.snapshot.position_ms = Some(position_ms);
+            if let Some(dur) = duration_ms.filter(|&d| d > 0) {
+                guard.snapshot.duration_ms = Some(dur);
+            }
+            guard.snapshot.updated_at = Utc::now().to_rfc3339();
+        }
     }
 
     /// Updates state/progress/viewers of an active video session.
@@ -556,6 +601,17 @@ pub enum AudioSubscribeError {
     NoActiveAudio,
     SessionMismatch,
     TooManyListeners { max: usize },
+}
+
+fn video_webrtc_transport() -> NowPlayingTransport {
+    NowPlayingTransport::WebRtc {
+        audio_codec: "opus".to_owned(),
+        video_codec: "vp8".to_owned(),
+        offer_url: "/api/now-playing/video/offer".to_owned(),
+        answer_url: "/api/now-playing/video/answer".to_owned(),
+        ice_url: "/api/now-playing/video/ice".to_owned(),
+        disconnect_url_template: "/api/now-playing/video/viewers/{viewerId}".to_owned(),
+    }
 }
 
 /// Lightweight, pure-Rust RFC 7845 / RFC 3533 Ogg/Opus live page muxer.

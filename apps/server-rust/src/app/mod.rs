@@ -127,6 +127,21 @@ impl AppState {
                 .filter(|&d| d > 0);
             self.now_playing
                 .update_audio_progress(progress_ms, duration_ms);
+        } else if event_name == "video:progress"
+            && let Some(pos_secs) = payload.get("position").and_then(serde_json::Value::as_f64)
+            && pos_secs.is_finite()
+            && pos_secs >= 0.0
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let position_ms = (pos_secs * 1000.0).round() as u64;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let duration_ms = payload
+                .get("duration")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .map(|d| (d * 1000.0).round() as u64);
+            self.now_playing
+                .update_video_progress(position_ms, duration_ms);
         }
         let _ = self.ws_tx.send(WsEnvelope::new(event_name, payload));
     }

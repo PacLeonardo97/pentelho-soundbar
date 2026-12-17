@@ -107,6 +107,7 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   }
 
   if (applyNowPlayingEvent(queryClient, type, payload)) return;
+  if (type === "video:progress") applyNowPlayingVideoProgress(queryClient, payload);
   if (applyVideoEvent(queryClient, type, payload)) return;
   if (applyQueueOrPlaybackEvent(queryClient, type, payload, refresh)) return;
   if (type === "auto_channel.status") {
@@ -299,6 +300,29 @@ function applyNowPlayingProgress(queryClient: QueryClient, payload: unknown) {
     return {
       ...prev,
       positionMs: progressMs,
+      durationMs: durationMs ?? prev.durationMs,
+    };
+  });
+}
+
+function applyNowPlayingVideoProgress(queryClient: QueryClient, payload: unknown) {
+  if (DEBUG || !payload || typeof payload !== "object") return;
+
+  const record = payload as { position?: unknown; duration?: unknown };
+  if (typeof record.position !== "number" || !Number.isFinite(record.position)) return;
+
+  const positionMs = Math.max(0, Math.round(record.position * 1000));
+  const durationMs =
+    typeof record.duration === "number" && Number.isFinite(record.duration) && record.duration > 0
+      ? Math.round(record.duration * 1000)
+      : undefined;
+
+  queryClient.setQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying, (prev) => {
+    if (!prev || !prev.active || prev.mediaType !== "video") return prev;
+
+    return {
+      ...prev,
+      positionMs,
       durationMs: durationMs ?? prev.durationMs,
     };
   });

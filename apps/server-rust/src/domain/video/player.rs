@@ -140,9 +140,13 @@ impl VideoPlayerService {
         // Stop any existing broadcast cleanly before starting a new one.
         let _ = self.stop_broadcast(state).await;
 
+        let ts_connected = state.teamspeak.status().connected;
+        let browser_only_video =
+            !ts_connected && state.env.node_env != crate::config::env::NodeEnv::Test;
+
         // Immediately enter Connecting state for torrents so the UI displays live swarm status
         // while metadata/peers are being resolved.
-        if video.provider == "torrent" && state.teamspeak.status().connected {
+        if video.provider == "torrent" && (ts_connected || browser_only_video) {
             let initial_metrics = TorrentPlaybackMetrics {
                 swarm: "resolving_metadata".to_owned(),
                 ..Default::default()
@@ -166,9 +170,32 @@ impl VideoPlayerService {
             }
             broadcast_video_state(state, &self.status());
             broadcast_torrent_metrics(state, &video.id, &initial_metrics);
+            let np_connecting = state.now_playing.start_video_session(
+                crate::domain::now_playing::VideoSessionMeta {
+                    title: video.title.clone(),
+                    source: video.provider.clone(),
+                    requested_by: None,
+                    duration_ms: secs_to_ms_opt(video.duration),
+                    state: crate::domain::now_playing::NowPlayingState::Connecting,
+                    transport_ready: false,
+                },
+            );
+            state.broadcast("now_playing.started", json!(np_connecting));
         }
 
-        let media_source = resolve_broadcast_media(state, &video).await?;
+        let media_source = match resolve_broadcast_media(state, &video).await {
+            Ok(source) => source,
+            Err(error) => {
+                let err_msg = error.to_string();
+                let np_end = state.now_playing.end_video_session(Some(err_msg.clone()));
+                state.broadcast(
+                    "now_playing.error",
+                    json!({ "error": err_msg, "snapshot": np_end }),
+                );
+                state.broadcast("now_playing.ended", json!(np_end));
+                return Err(error);
+            }
+        };
         let live_torrent_metrics = match &media_source {
             BroadcastMediaSource::TorrentStream(stream) => Some(stream.metrics()),
             _ => None,
@@ -180,7 +207,7 @@ impl VideoPlayerService {
         // Torrent metadata initially has no duration. Probe only the application's
         // own Range endpoint, never a URL supplied directly by the caller.
         if video.duration <= 0.0
-            && state.teamspeak.status().connected
+            && (ts_connected || browser_only_video)
             && let BroadcastMediaSource::TorrentStream(stream) = &media_source
         {
             match stream.probe().await {
@@ -194,8 +221,8 @@ impl VideoPlayerService {
         }
         let history_id = record_video_history_start(state, &video);
 
-        // If bot is not connected to TeamSpeak, update state cleanly without crashing HTTP tests.
-        if !state.teamspeak.status().connected {
+        // In automated HTTP tests without TeamSpeak, update state cleanly without spawning FFmpeg.
+        if !ts_connected && !browser_only_video {
             let status = self.start(video.clone());
             broadcast_video_state(state, &status);
             state.broadcast("video:started", json!(video));
@@ -220,52 +247,84 @@ impl VideoPlayerService {
             guard.torrent = live_torrent_metrics;
         }
         broadcast_video_state(state, &self.status());
-
-        let (tx, rx) = oneshot::channel::<String>();
-        *self.started_tx.lock().await = Some(tx);
-
-        let bitrate_bps = VIDEO_DEFAULT_BITRATE_KBPS.saturating_mul(1000);
-        let setup_cmd = build_setup_stream_cmd(&video.title, bitrate_bps, true)?;
-        state.teamspeak.exec_raw_command(setup_cmd).await?;
-
-        let Ok(Ok(stream_id)) = tokio::time::timeout(Duration::from_secs(8), rx).await else {
-            *self.started_tx.lock().await = None;
-            finish_video_history(
-                state,
-                &history_id,
-                "error",
-                Some("Timeout aguardando notifystreamstarted do TeamSpeak 6"),
+        if video.provider != "torrent" {
+            let np_connecting = state.now_playing.start_video_session(
+                crate::domain::now_playing::VideoSessionMeta {
+                    title: video.title.clone(),
+                    source: video.provider.clone(),
+                    requested_by: None,
+                    duration_ms: secs_to_ms_opt(video.duration),
+                    state: crate::domain::now_playing::NowPlayingState::Connecting,
+                    transport_ready: false,
+                },
             );
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.state = VideoPlayerState::Error;
-            drop(guard);
-            broadcast_video_state(state, &self.status());
-            return Err(AppError::service_unavailable(
-                "Servidor TeamSpeak 6 não confirmou setupstream (verifique se o servidor suporta STREAM_P2P)",
-            ));
+            state.broadcast("now_playing.started", json!(np_connecting));
+        }
+
+        let stream_id = if ts_connected {
+            let (tx, rx) = oneshot::channel::<String>();
+            *self.started_tx.lock().await = Some(tx);
+
+            let bitrate_bps = VIDEO_DEFAULT_BITRATE_KBPS.saturating_mul(1000);
+            let setup_cmd = build_setup_stream_cmd(&video.title, bitrate_bps, true)?;
+            state.teamspeak.exec_raw_command(setup_cmd).await?;
+
+            let Ok(Ok(stream_id)) = tokio::time::timeout(Duration::from_secs(8), rx).await else {
+                *self.started_tx.lock().await = None;
+                finish_video_history(
+                    state,
+                    &history_id,
+                    "error",
+                    Some("Timeout aguardando notifystreamstarted do TeamSpeak 6"),
+                );
+                let mut guard = self
+                    .inner
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.state = VideoPlayerState::Error;
+                drop(guard);
+                broadcast_video_state(state, &self.status());
+                let err_msg = "Servidor TeamSpeak 6 não confirmou setupstream (verifique se o servidor suporta STREAM_P2P)";
+                let np_end = state
+                    .now_playing
+                    .end_video_session(Some(err_msg.to_owned()));
+                state.broadcast(
+                    "now_playing.error",
+                    json!({ "error": err_msg, "snapshot": np_end }),
+                );
+                state.broadcast("now_playing.ended", json!(np_end));
+                return Err(AppError::service_unavailable(err_msg));
+            };
+            Some(stream_id)
+        } else {
+            None
         };
 
         let publisher = Arc::new(WebRtcPublisher::new(IceConfig::from_env(&state.env)));
         let (ice_tx, mut ice_rx) = mpsc::unbounded_channel::<IceCandidateEvent>();
         let stop_flag = Arc::new(AtomicBool::new(false));
 
-        // Forward gathered ICE candidates over TeamSpeak 6 `streamsignaling`.
-        let ice_state = state.clone();
-        let ice_stream_id = stream_id.clone();
-        tokio::spawn(async move {
-            while let Some((viewer_id, candidate, sdp_mid, sdp_mline_index)) = ice_rx.recv().await {
-                let payload =
-                    encode_ice_candidate_signal(&candidate, sdp_mid.as_deref(), sdp_mline_index);
-                if let Ok(cmd) = build_stream_signaling_cmd(&ice_stream_id, viewer_id, &payload)
-                    && let Err(err) = ice_state.teamspeak.exec_raw_command(cmd).await
+        // Forward gathered ICE candidates over TeamSpeak 6 `streamsignaling` when connected.
+        if let Some(ref ts_stream_id) = stream_id {
+            let ice_state = state.clone();
+            let ice_stream_id = ts_stream_id.clone();
+            tokio::spawn(async move {
+                while let Some((viewer_id, candidate, sdp_mid, sdp_mline_index)) =
+                    ice_rx.recv().await
                 {
-                    tracing::warn!(error = %err, viewer_id, "failed to send ICE candidate via TS6");
+                    let payload = encode_ice_candidate_signal(
+                        &candidate,
+                        sdp_mid.as_deref(),
+                        sdp_mline_index,
+                    );
+                    if let Ok(cmd) = build_stream_signaling_cmd(&ice_stream_id, viewer_id, &payload)
+                        && let Err(err) = ice_state.teamspeak.exec_raw_command(cmd).await
+                    {
+                        tracing::warn!(error = %err, viewer_id, "failed to send ICE candidate via TS6");
+                    }
                 }
-            }
-        });
+            });
+        }
 
         let controls = super::pipeline::spawn_pipeline(
             state.clone(),
@@ -279,7 +338,9 @@ impl VideoPlayerService {
             Ok(controls) => controls,
             Err(error) => {
                 stop_flag.store(true, Ordering::SeqCst);
-                if let Ok(cmd) = build_stop_stream_cmd(&stream_id) {
+                if let Some(ref ts_stream_id) = stream_id
+                    && let Ok(cmd) = build_stop_stream_cmd(ts_stream_id)
+                {
                     let _ = state.teamspeak.exec_raw_command(cmd).await;
                 }
                 finish_video_history(state, &history_id, "error", Some(&error.to_string()));
@@ -291,11 +352,17 @@ impl VideoPlayerService {
                 status.state = VideoPlayerState::Error;
                 broadcast_video_state(state, &status);
                 state.broadcast("video:error", json!({"error":error.to_string()}));
+                let np_end = state.now_playing.end_video_session(Some(error.to_string()));
+                state.broadcast(
+                    "now_playing.error",
+                    json!({ "error": error.to_string(), "snapshot": np_end }),
+                );
+                state.broadcast("now_playing.ended", json!(np_end));
                 return Err(error);
             }
         };
         *self.session.lock().await = Some(ActiveBroadcast {
-            stream_id: Some(stream_id.clone()),
+            stream_id: stream_id.clone(),
             publisher,
             ice_tx,
             stop_flag,
@@ -305,17 +372,17 @@ impl VideoPlayerService {
 
         let video_id = video.id.clone();
         let status = self.start(video.clone());
-        let np_snap =
-            state
-                .now_playing
-                .start_video_session(crate::domain::now_playing::VideoSessionMeta {
-                    title: video.title.clone(),
-                    source: video.provider.clone(),
-                    requested_by: None,
-                    duration_ms: secs_to_ms_opt(video.duration),
-                    state: crate::domain::now_playing::NowPlayingState::Playing,
-                });
-        state.broadcast("now_playing.started", json!(np_snap));
+        let np_snap = state.now_playing.activate_video_transport(
+            crate::domain::now_playing::VideoSessionMeta {
+                title: video.title.clone(),
+                source: video.provider.clone(),
+                requested_by: None,
+                duration_ms: secs_to_ms_opt(video.duration),
+                state: crate::domain::now_playing::NowPlayingState::Playing,
+                transport_ready: true,
+            },
+        );
+        state.broadcast("now_playing.updated", json!(np_snap));
         state.broadcast(
             "video:published",
             json!({ "videoId": video_id, "streamId": stream_id }),

@@ -18,12 +18,20 @@ interface WebRtcViewerOptions {
   onState: (state: WebRtcConnectionState, message?: string) => void;
   request?: WebRtcRequest;
   createPeerConnection?: () => RTCPeerConnection;
+  iceGatherTimeoutMs?: number;
 }
 
 interface OfferResponse {
   sessionId: string;
   viewerId: string;
   sdp: string;
+}
+
+interface IceCandidatePayload {
+  viewerId: string;
+  candidate: string;
+  sdpMid: string | null;
+  sdpMlineIndex: number | null;
 }
 
 /**
@@ -54,6 +62,41 @@ function parseOffer(value: unknown): OfferResponse {
   return { sessionId, viewerId, sdp };
 }
 
+function waitForIceGathering(peer: RTCPeerConnection, timeoutMs: number): Promise<void> {
+  if (peer.iceGatheringState === "complete" || timeoutMs <= 0) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      peer.removeEventListener?.("icegatheringstatechange", onChange);
+      resolve();
+    };
+
+    const onChange = () => {
+      if (peer.iceGatheringState === "complete") finish();
+    };
+
+    const timer = setTimeout(finish, timeoutMs);
+    peer.addEventListener?.("icegatheringstatechange", onChange);
+  });
+}
+
+function attachTrack(
+  video: HTMLVideoElement,
+  remoteStream: MediaStream | null,
+  event: RTCTrackEvent,
+) {
+  if (remoteStream) {
+    if (!remoteStream.getTracks().includes(event.track)) remoteStream.addTrack(event.track);
+    if (video.srcObject !== remoteStream) video.srcObject = remoteStream;
+
+    return;
+  }
+
+  const fallback = event.streams[0];
+  if (fallback && video.srcObject !== fallback) video.srcObject = fallback;
+}
+
 export function createWebRtcViewer({
   sessionId,
   transport,
@@ -61,10 +104,14 @@ export function createWebRtcViewer({
   onState,
   request = api,
   createPeerConnection = () => new RTCPeerConnection(),
+  iceGatherTimeoutMs = 400,
 }: WebRtcViewerOptions) {
   const abort = new AbortController();
+  const remoteStream = typeof MediaStream === "function" ? new MediaStream() : null;
   let peer: RTCPeerConnection | undefined;
   let activeViewerId: string | null = null;
+  let answerSubmitted = false;
+  const pendingIce: IceCandidatePayload[] = [];
   let disconnectSent = false;
   let closed = false;
 
@@ -78,14 +125,25 @@ export function createWebRtcViewer({
     });
   };
 
+  const sendIceCandidate = (payload: IceCandidatePayload) => {
+    if (closed || abort.signal.aborted) return;
+    void request(normalizeApiPath(transport.iceUrl), "POST", payload, {
+      signal: abort.signal,
+    }).catch(() => {
+      // Non-fatal: browsers emit mDNS/IPv6 candidates alongside working host candidates.
+    });
+  };
+
   const close = () => {
     if (closed) return;
     closed = true;
     abort.abort();
+    pendingIce.length = 0;
     if (peer) {
       peer.onicecandidate = null;
       peer.ontrack = null;
       peer.onconnectionstatechange = null;
+      peer.oniceconnectionstatechange = null;
       peer.close();
       peer = undefined;
     }
@@ -139,33 +197,38 @@ export function createWebRtcViewer({
       peer = createPeerConnection();
       peer.ontrack = (event) => {
         if (closed) return;
-        video.srcObject = event.streams[0] ?? new MediaStream([event.track]);
-        void video.play().catch(fail);
+        attachTrack(video, remoteStream, event);
+        if (video.paused || video.readyState === 0) void video.play().catch(fail);
       };
 
       peer.onicecandidate = (event) => {
         const candidate = event.candidate;
         if (!candidate || !candidate.candidate || closed) return;
 
-        void request(
-          normalizeApiPath(transport.iceUrl),
-          "POST",
-          {
-            viewerId: offer.viewerId,
-            candidate: candidate.candidate,
-            sdpMid: candidate.sdpMid,
-            sdpMlineIndex: candidate.sdpMLineIndex,
-          },
-          { signal: abort.signal },
-        ).catch(fail);
+        const payload: IceCandidatePayload = {
+          viewerId: offer.viewerId,
+          candidate: candidate.candidate,
+          sdpMid: candidate.sdpMid,
+          sdpMlineIndex: candidate.sdpMLineIndex,
+        };
+        if (answerSubmitted) sendIceCandidate(payload);
+        else pendingIce.push(payload);
       };
 
-      peer.onconnectionstatechange = () => {
+      const handleState = () => {
         if (closed || !peer) return;
-        if (peer.connectionState === "connected") onState("connected");
-        if (peer.connectionState === "disconnected") onState("reconnecting");
-        if (peer.connectionState === "failed") onState("error", "A conexão WebRTC falhou.");
+
+        const conn = peer.connectionState;
+        const ice = peer.iceConnectionState;
+        if (conn === "connected" || ice === "connected" || ice === "completed")
+          onState("connected");
+        else if (conn === "disconnected" || ice === "disconnected") onState("reconnecting");
+        else if (conn === "failed" || ice === "failed")
+          onState("error", "A conexão WebRTC falhou.");
       };
+
+      peer.onconnectionstatechange = handleState;
+      peer.oniceconnectionstatechange = handleState;
 
       await peer.setRemoteDescription({ type: "offer", sdp: offer.sdp });
       if (closed) return;
@@ -174,14 +237,23 @@ export function createWebRtcViewer({
       await peer.setLocalDescription(answer);
       if (closed) return;
 
+      await waitForIceGathering(peer, iceGatherTimeoutMs);
+      if (closed) return;
+
       const sdp = peer.localDescription?.sdp ?? answer.sdp;
       if (!sdp) throw new Error("O navegador não gerou uma resposta WebRTC válida.");
+
       await request(
         normalizeApiPath(transport.answerUrl),
         "POST",
         { viewerId: offer.viewerId, sdp },
         { signal: abort.signal },
       );
+      if (closed) return;
+
+      answerSubmitted = true;
+
+      for (const queued of pendingIce.splice(0)) sendIceCandidate(queued);
     } catch (error) {
       fail(error);
     }

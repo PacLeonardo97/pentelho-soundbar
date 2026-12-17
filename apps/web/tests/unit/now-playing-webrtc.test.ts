@@ -22,10 +22,13 @@ const transport: WebRtcTransport = {
 
 interface FakePeer {
   connectionState: RTCPeerConnectionState;
+  iceConnectionState: RTCIceConnectionState;
+  iceGatheringState: RTCIceGatheringState;
   localDescription: RTCSessionDescriptionInit | null;
   onicecandidate: ((event: { candidate: RTCIceCandidate | null }) => void) | null;
   ontrack: ((event: { streams: MediaStream[]; track: MediaStreamTrack }) => void) | null;
   onconnectionstatechange: (() => void) | null;
+  oniceconnectionstatechange: (() => void) | null;
   setRemoteDescription: ReturnType<typeof vi.fn>;
   createAnswer: ReturnType<typeof vi.fn>;
   setLocalDescription: ReturnType<typeof vi.fn>;
@@ -35,10 +38,13 @@ interface FakePeer {
 function makeFakePeer(): FakePeer {
   const peer: FakePeer = {
     connectionState: "new",
+    iceConnectionState: "new",
+    iceGatheringState: "complete",
     localDescription: null,
     onicecandidate: null,
     ontrack: null,
     onconnectionstatechange: null,
+    oniceconnectionstatechange: null,
     setRemoteDescription: vi.fn().mockResolvedValue(undefined),
     createAnswer: vi.fn().mockResolvedValue({ type: "answer", sdp: "v=0\r\nanswer-sdp" }),
     setLocalDescription: vi.fn().mockImplementation(async (desc: RTCSessionDescriptionInit) => {
@@ -53,6 +59,8 @@ function makeFakePeer(): FakePeer {
 function makeFakeVideo(playImpl?: () => Promise<void>) {
   return {
     srcObject: null as MediaProvider | null,
+    paused: true,
+    readyState: 0,
     play: vi.fn().mockImplementation(playImpl ?? (() => Promise.resolve())),
   } as unknown as HTMLVideoElement;
 }
@@ -93,6 +101,7 @@ describe("WebRTC path normalization and remote viewer lifecycle", () => {
       request,
       createPeerConnection: () => peer as unknown as RTCPeerConnection,
       onState: (state) => states.push(state),
+      iceGatherTimeoutMs: 0,
     });
 
     await vi.waitFor(() => {
@@ -161,6 +170,7 @@ describe("WebRTC path normalization and remote viewer lifecycle", () => {
       request,
       createPeerConnection: () => peer as unknown as RTCPeerConnection,
       onState: (state) => states.push(state),
+      iceGatherTimeoutMs: 0,
     });
 
     await vi.waitFor(() => {
@@ -199,6 +209,7 @@ describe("WebRTC path normalization and remote viewer lifecycle", () => {
       request,
       createPeerConnection: () => peer as unknown as RTCPeerConnection,
       onState: (state) => states.push(state),
+      iceGatherTimeoutMs: 0,
     });
 
     await vi.waitFor(() => {
@@ -213,6 +224,77 @@ describe("WebRTC path normalization and remote viewer lifecycle", () => {
     await vi.waitFor(() => {
       expect(states).toContain("blocked");
     });
+
+    viewer.close();
+  });
+
+  it("buffers ICE candidates until answer succeeds and ignores non-fatal ICE rejections", async () => {
+    const order: string[] = [];
+    let resolveAnswer!: () => void;
+    const answerGate = new Promise<void>((resolve) => {
+      resolveAnswer = resolve;
+    });
+
+    const request: WebRtcRequest = vi.fn(async (path) => {
+      order.push(path);
+      if (path === "/now-playing/video/offer") {
+        return {
+          sessionId: "sess-ice-order",
+          viewerId: "4611686018427387910",
+          sdp: "v=0\r\noffer",
+        } as never;
+      }
+
+      if (path === "/now-playing/video/answer") {
+        await answerGate;
+
+        return { ok: true } as never;
+      }
+
+      if (path === "/now-playing/video/ice") {
+        throw new Error("mDNS candidate ignored");
+      }
+
+      return { ok: true } as never;
+    });
+
+    const peer = makeFakePeer();
+    const video = makeFakeVideo();
+    const states: WebRtcConnectionState[] = [];
+
+    const viewer = createWebRtcViewer({
+      sessionId: "sess-ice-order",
+      transport,
+      video,
+      request,
+      createPeerConnection: () => peer as unknown as RTCPeerConnection,
+      onState: (state) => states.push(state),
+      iceGatherTimeoutMs: 0,
+    });
+
+    await vi.waitFor(() => {
+      expect(order).toContain("/now-playing/video/answer");
+    });
+
+    // Candidate arrives before POST /answer finishes — must be buffered, not sent early.
+    peer.onicecandidate?.({
+      candidate: {
+        candidate: "candidate:1 1 UDP 2122260223 local.mdns 54321 typ host",
+        sdpMid: "0",
+        sdpMLineIndex: 0,
+      } as RTCIceCandidate,
+    });
+    expect(order).not.toContain("/now-playing/video/ice");
+
+    resolveAnswer();
+
+    await vi.waitFor(() => {
+      expect(order).toContain("/now-playing/video/ice");
+    });
+    expect(order.indexOf("/now-playing/video/answer")).toBeLessThan(
+      order.indexOf("/now-playing/video/ice"),
+    );
+    expect(states).not.toContain("error");
 
     viewer.close();
   });

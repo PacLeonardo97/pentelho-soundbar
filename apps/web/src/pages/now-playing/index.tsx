@@ -94,7 +94,7 @@ export function NowPlaying() {
       ) : null}
 
       <LocalListenControls
-        active={Boolean(snapshot?.active)}
+        active={Boolean(snapshot?.active && snapshot.transport)}
         supported={supported}
         listening={listening}
         onListeningChange={setListening}
