@@ -2,6 +2,7 @@ pub mod audio_probe;
 pub mod db;
 pub mod diagnostics;
 pub mod hardware;
+pub mod media;
 pub mod music_provider;
 pub mod observability;
 pub mod repositories;

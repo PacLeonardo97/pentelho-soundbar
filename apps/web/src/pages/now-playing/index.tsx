@@ -71,6 +71,8 @@ export function NowPlaying() {
               audioRef={playback.audioRef}
               videoRef={playback.videoRef}
               listening={listening}
+              playbackState={playback.status.state}
+              playbackMessage={playback.status.message}
             />
             <NowPlayingMetadata snapshot={snapshot} />
           </div>
@@ -94,7 +96,9 @@ export function NowPlaying() {
       ) : null}
 
       <LocalListenControls
-        active={Boolean(snapshot?.active && snapshot.transport)}
+        active={Boolean(snapshot?.active)}
+        hasTransport={Boolean(snapshot?.transport)}
+        mediaState={snapshot?.state ?? "idle"}
         supported={supported}
         listening={listening}
         onListeningChange={setListening}

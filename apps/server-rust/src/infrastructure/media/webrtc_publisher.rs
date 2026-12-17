@@ -1,15 +1,31 @@
-//! `TeamSpeak` signaling adapter over the generic `StreamForge` media publisher.
-use crate::config::env::Environment;
-use crate::shared::error::{AppError, AppResult};
+//! Platform-agnostic `StreamForge` WebRTC media publisher (VP8 + Opus).
+//!
+//! Serves N independent consumers (`TeamSpeak`, `Browser`, `External`) from a single
+//! RTP encoding pipeline with per-consumer ownership tracking and fault isolation:
+//! disconnecting or detaching one consumer kind never disrupts any other consumer.
+
 use std::collections::HashMap;
+use std::sync::RwLock;
+
 use streamforge_rs::{
     Error,
     webrtc::{Config, Publisher, Track},
 };
 use tokio::sync::Mutex;
 
+use crate::config::env::Environment;
+use crate::shared::error::{AppError, AppResult};
+
 pub const MAX_WEBRTC_VIEWERS: usize = 8;
 pub const STREAM_ID: &str = "soundbot-screen";
+
+/// Identifies which output adapter owns a given WebRTC viewer slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConsumerKind {
+    TeamSpeak,
+    Browser,
+    External,
+}
 
 #[derive(Debug, Clone)]
 pub struct IceConfig {
@@ -42,13 +58,16 @@ pub struct WebRtcPublisher {
     inner: Result<Publisher, Error>,
     signaling: Mutex<()>,
     pending_ice: Mutex<HashMap<u64, PendingIce>>,
+    owners: RwLock<HashMap<u64, ConsumerKind>>,
 }
+
 fn signaling_error(error: Error) -> AppError {
     match error {
         Error::Exhausted(_) => AppError::conflict("WebRTC resource limit exceeded"),
         other => crate::infrastructure::streamforge_media::media_error(other),
     }
 }
+
 impl WebRtcPublisher {
     pub fn new(ice: IceConfig) -> Self {
         crate::infrastructure::tls::initialize_crypto_provider();
@@ -82,25 +101,52 @@ impl WebRtcPublisher {
             }),
             signaling: Mutex::new(()),
             pending_ice: Mutex::new(HashMap::new()),
+            owners: RwLock::new(HashMap::new()),
         }
     }
+
     fn publisher(&self) -> AppResult<&Publisher> {
         self.inner
             .as_ref()
             .map_err(|_| AppError::service_unavailable("Invalid WebRTC configuration"))
     }
+
     pub async fn viewer_count(&self) -> usize {
         match &self.inner {
             Ok(publisher) => publisher.viewers().await,
             Err(_) => 0,
         }
     }
-    pub async fn create_offer_for_viewer(&self, viewer_id: u64) -> AppResult<String> {
-        self.create_offer_for_viewer_with_ice(viewer_id, None).await
+
+    /// Returns the active viewer count owned by a specific output adapter (`ConsumerKind`).
+    pub fn viewer_count_by(&self, kind: ConsumerKind) -> usize {
+        self.owners
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|&&owner| owner == kind)
+            .count()
     }
+
+    pub async fn create_offer_for_viewer(&self, viewer_id: u64) -> AppResult<String> {
+        self.create_offer_for_consumer(viewer_id, ConsumerKind::External, None)
+            .await
+    }
+
     pub async fn create_offer_for_viewer_with_ice(
         &self,
         viewer_id: u64,
+        ice_tx: Option<IceCandidateSender>,
+    ) -> AppResult<String> {
+        self.create_offer_for_consumer(viewer_id, ConsumerKind::TeamSpeak, ice_tx)
+            .await
+    }
+
+    /// Creates a gathered WebRTC SDP offer and associates the viewer slot with its `ConsumerKind`.
+    pub async fn create_offer_for_consumer(
+        &self,
+        viewer_id: u64,
+        kind: ConsumerKind,
         ice_tx: Option<IceCandidateSender>,
     ) -> AppResult<String> {
         let _signaling = self.signaling.lock().await;
@@ -111,8 +157,10 @@ impl WebRtcPublisher {
         let sdp = Box::pin(publisher.offer(viewer_id))
             .await
             .map_err(signaling_error)?;
-        // StreamForge returns a fully gathered offer. TeamSpeak owns serialization
-        // and routing of candidate notifications; no signaling transport enters the library.
+        self.owners
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(viewer_id, kind);
         if let Some(sender) = ice_tx {
             let mut index = None;
             let mut mid = None;
@@ -134,7 +182,8 @@ impl WebRtcPublisher {
         }
         Ok(sdp)
     }
-    /// Send candidate notifications only after the caller has delivered the offer.
+
+    /// Sends buffered ICE candidate notifications after the caller has delivered the offer.
     pub async fn publish_ice_candidates(&self, viewer_id: u64) -> AppResult<()> {
         let pending = self.pending_ice.lock().await.remove(&viewer_id);
         if let Some(pending) = pending {
@@ -144,18 +193,23 @@ impl WebRtcPublisher {
                     .send((viewer_id, candidate, mid, index))
                     .is_err()
                 {
+                    self.owners
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&viewer_id);
                     self.publisher()?
                         .remove(viewer_id)
                         .await
                         .map_err(signaling_error)?;
                     return Err(AppError::service_unavailable(
-                        "TeamSpeak ICE signaling receiver closed",
+                        "ICE signaling receiver closed",
                     ));
                 }
             }
         }
         Ok(())
     }
+
     pub async fn add_ice_candidate(
         &self,
         viewer_id: u64,
@@ -168,12 +222,14 @@ impl WebRtcPublisher {
             .await
             .map_err(signaling_error)
     }
+
     pub async fn set_remote_answer(&self, viewer_id: u64, answer_sdp: String) -> AppResult<()> {
         self.publisher()?
             .answer(viewer_id, answer_sdp)
             .await
             .map_err(signaling_error)
     }
+
     pub async fn write_video_rtp(&self, packet: &[u8]) -> AppResult<()> {
         self.publisher()?
             .send(Track::Video, packet)
@@ -181,6 +237,7 @@ impl WebRtcPublisher {
             .map_err(signaling_error)?;
         Ok(())
     }
+
     pub async fn write_audio_rtp(&self, packet: &[u8]) -> AppResult<()> {
         self.publisher()?
             .send(Track::Audio, packet)
@@ -188,17 +245,55 @@ impl WebRtcPublisher {
             .map_err(signaling_error)?;
         Ok(())
     }
+
     pub async fn remove_viewer(&self, viewer_id: u64) {
         self.pending_ice.lock().await.remove(&viewer_id);
+        self.owners
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&viewer_id);
         if let Ok(publisher) = &self.inner
             && let Err(error) = publisher.remove(viewer_id).await
         {
             tracing::error!(%error, "WebRTC viewer cleanup failed");
         }
     }
+
+    /// Removes only viewers belonging to `kind`, leaving all other consumer adapters untouched.
+    pub async fn remove_all_for(&self, kind: ConsumerKind) -> usize {
+        let ids: Vec<u64> = {
+            let mut guard = self
+                .owners
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let matching: Vec<u64> = guard
+                .iter()
+                .filter_map(|(&id, &owner)| (owner == kind).then_some(id))
+                .collect();
+            for id in &matching {
+                guard.remove(id);
+            }
+            matching
+        };
+        let removed = ids.len();
+        for viewer_id in ids {
+            self.pending_ice.lock().await.remove(&viewer_id);
+            if let Ok(publisher) = &self.inner
+                && let Err(error) = publisher.remove(viewer_id).await
+            {
+                tracing::warn!(%error, viewer_id, ?kind, "consumer viewer cleanup failed");
+            }
+        }
+        removed
+    }
+
     pub async fn close_all(&self) {
         let _signaling = self.signaling.lock().await;
         self.pending_ice.lock().await.clear();
+        self.owners
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         if let Ok(publisher) = &self.inner
             && let Err(error) = publisher.disconnect_all().await
         {
@@ -228,6 +323,40 @@ mod tests {
         assert!(sdp.contains("VP8/90000"));
         assert!(sdp.contains("m=audio"));
         assert!(sdp.contains("opus/48000"));
+        assert_eq!(publisher.viewer_count().await, 1);
+
+        publisher.close_all().await;
+        assert_eq!(publisher.viewer_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn removing_teamspeak_consumers_preserves_browser_consumers() {
+        let publisher = WebRtcPublisher::new(IceConfig {
+            stun_url: String::new(),
+            turn_url: String::new(),
+            turn_username: String::new(),
+            turn_password: String::new(),
+        });
+
+        let ts_id = 42u64;
+        let browser_id = (1u64 << 62) | 1;
+        let _ = publisher
+            .create_offer_for_consumer(ts_id, ConsumerKind::TeamSpeak, None)
+            .await
+            .expect("ts offer");
+        let _ = publisher
+            .create_offer_for_consumer(browser_id, ConsumerKind::Browser, None)
+            .await
+            .expect("browser offer");
+
+        assert_eq!(publisher.viewer_count().await, 2);
+        assert_eq!(publisher.viewer_count_by(ConsumerKind::TeamSpeak), 1);
+        assert_eq!(publisher.viewer_count_by(ConsumerKind::Browser), 1);
+
+        let removed = publisher.remove_all_for(ConsumerKind::TeamSpeak).await;
+        assert_eq!(removed, 1);
+        assert_eq!(publisher.viewer_count_by(ConsumerKind::TeamSpeak), 0);
+        assert_eq!(publisher.viewer_count_by(ConsumerKind::Browser), 1);
         assert_eq!(publisher.viewer_count().await, 1);
 
         publisher.close_all().await;

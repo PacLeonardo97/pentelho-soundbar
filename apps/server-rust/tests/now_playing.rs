@@ -13,7 +13,9 @@ use soundbot_server::domain::now_playing::{
     NowPlayingState, NowPlayingTransport,
 };
 use soundbot_server::infrastructure::db::Database;
-use soundbot_server::infrastructure::teamspeak::webrtc_publisher::{IceConfig, WebRtcPublisher};
+use soundbot_server::infrastructure::media::webrtc_publisher::{
+    ConsumerKind, IceConfig, WebRtcPublisher,
+};
 use tower::ServiceExt;
 
 fn test_app_with_state() -> (axum::Router, AppState, tempfile::TempDir) {
@@ -598,13 +600,257 @@ async fn now_playing_video_signaling_validation_and_isolated_viewer_namespace() 
         turn_password: String::new(),
     });
     let sdp = publisher
-        .create_offer_for_viewer(id1)
+        .create_offer_for_consumer(id1, ConsumerKind::Browser, None)
         .await
         .expect("browser webrtc offer");
     assert!(sdp.contains("v=0"));
     assert!(sdp.contains("m=audio"));
     assert!(sdp.contains("m=video"));
     assert_eq!(publisher.viewer_count().await, 1);
+    assert_eq!(publisher.viewer_count_by(ConsumerKind::Browser), 1);
     publisher.remove_viewer(id1).await;
     assert_eq!(publisher.viewer_count().await, 0);
+}
+
+#[tokio::test]
+async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_and_app() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use soundbot_server::domain::media::{
+        AudioDistributor, AudioOutputAdapter, BrowserAudioAdapter,
+    };
+    use soundbot_server::domain::now_playing::NowPlayingService;
+
+    struct MockAdapter {
+        name: &'static str,
+        available: AtomicBool,
+        fail: AtomicBool,
+        received: AtomicUsize,
+    }
+
+    impl AudioOutputAdapter for MockAdapter {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn is_available(&self) -> bool {
+            self.available.load(Ordering::SeqCst)
+        }
+        fn send_opus_frame<'a>(
+            &'a self,
+            _frame: Arc<[u8]>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Box::pin(std::future::ready(Err("adapter send failed".to_owned())));
+            }
+            self.received.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    let now_playing = NowPlayingService::new();
+    let sid = now_playing
+        .start_audio_session(sample_music_meta("Multi-Consumer"))
+        .session_id
+        .expect("sid");
+    let (_, mut browser_rx, _guard) = now_playing
+        .subscribe_audio(Some(&sid))
+        .expect("browser subscribe");
+
+    let ts = Arc::new(MockAdapter {
+        name: "teamspeak",
+        available: AtomicBool::new(false),
+        fail: AtomicBool::new(false),
+        received: AtomicUsize::new(0),
+    });
+    let app_adapter = Arc::new(MockAdapter {
+        name: "mobile_app",
+        available: AtomicBool::new(true),
+        fail: AtomicBool::new(false),
+        received: AtomicUsize::new(0),
+    });
+
+    let distributor = AudioDistributor::new();
+    distributor.register(Arc::clone(&ts) as Arc<dyn AudioOutputAdapter>);
+    distributor.register(Arc::new(BrowserAudioAdapter::new(now_playing.clone())));
+    distributor.register(Arc::clone(&app_adapter) as Arc<dyn AudioOutputAdapter>);
+
+    // 1. Browser + App while TeamSpeak is disconnected.
+    let delivered = distributor
+        .dispatch_opus_frame(Arc::from([0xf8u8, 0x01]))
+        .await;
+    assert_eq!(delivered, 2);
+    assert_eq!(ts.received.load(Ordering::SeqCst), 0);
+    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 1);
+    assert!(browser_rx.try_recv().is_ok());
+
+    // 2. Simultaneous: TeamSpeak connects and receives alongside Browser + App.
+    ts.available.store(true, Ordering::SeqCst);
+    let delivered = distributor
+        .dispatch_opus_frame(Arc::from([0xf8u8, 0x02]))
+        .await;
+    assert_eq!(delivered, 3);
+    assert_eq!(ts.received.load(Ordering::SeqCst), 1);
+    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 2);
+    assert!(browser_rx.try_recv().is_ok());
+
+    // 3. Fault isolation: TeamSpeak fails mid-stream -> Browser + App still receive uninterrupted.
+    ts.fail.store(true, Ordering::SeqCst);
+    let delivered = distributor
+        .dispatch_opus_frame(Arc::from([0xf8u8, 0x03]))
+        .await;
+    assert_eq!(delivered, 2);
+    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 3);
+    assert!(browser_rx.try_recv().is_ok());
+}
+
+async fn generate_test_mp4(path: &std::path::Path) {
+    let status = tokio::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=8:size=160x90:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-t",
+            "8",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-y",
+        ])
+        .arg(path)
+        .status()
+        .await
+        .expect("generate test mp4");
+    assert!(status.success(), "ffmpeg fixture failed");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn video_broadcast_runs_without_teamspeak_and_survives_teamspeak_stream_stopped() {
+    use soundbot_server::infrastructure::repositories::video::{NewVideo, VideoRepository};
+    use soundbot_server::infrastructure::teamspeak::stream_signaling::StreamNotification;
+
+    let (app, state, _dir) = test_app_with_state();
+    let cookie = login_cookie(&app).await;
+
+    let video_id = uuid::Uuid::new_v4().to_string();
+    let video_file = state.env.storage.videos_dir.join("browser_only.mp4");
+    generate_test_mp4(&video_file).await;
+
+    VideoRepository::new(state.db.clone())
+        .insert(&NewVideo {
+            id: video_id.clone(),
+            title: "Browser-Only Video".to_owned(),
+            description: "No TeamSpeak required".to_owned(),
+            stored_filename: "browser_only.mp4".to_owned(),
+            mime_type: "video/mp4".to_owned(),
+            duration: 8.0,
+            width: 160,
+            height: 90,
+            fps: 24.0,
+            size_bytes: 1024,
+        })
+        .expect("insert video");
+
+    // Start video while TeamSpeak is completely disconnected.
+    assert!(!state.teamspeak.status().connected);
+    let play_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/videos/player/play")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "provider": "local", "videoId": video_id }).to_string(),
+                ))
+                .expect("play"),
+        )
+        .await
+        .expect("play res");
+    assert_eq!(play_res.status(), StatusCode::OK);
+
+    // Browser creates a WebRTC offer and connects without any TeamSpeak viewers.
+    let offer_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/now-playing/video/offer")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("offer"),
+        )
+        .await
+        .expect("offer res");
+    assert_eq!(offer_res.status(), StatusCode::OK);
+    let offer_json: serde_json::Value = serde_json::from_slice(
+        &offer_res
+            .into_body()
+            .collect()
+            .await
+            .expect("offer body")
+            .to_bytes(),
+    )
+    .expect("offer json");
+    assert!(offer_json["sdp"].as_str().unwrap_or("").contains("m=video"));
+    let viewer_id = offer_json["viewerId"].as_str().expect("viewerId");
+
+    // TeamSpeak StreamStopped notification must NEVER kill the global video session.
+    state
+        .video_player
+        .handle_stream_notification(
+            &state,
+            StreamNotification::StreamStopped {
+                stream_id: "ts-stream-unrelated".to_owned(),
+                reason: 0,
+            },
+        )
+        .await;
+    let snap = state.now_playing.snapshot();
+    assert!(snap.active);
+    assert_eq!(snap.media_type, Some(NowPlayingMediaType::Video));
+    assert_eq!(snap.listeners, 1);
+
+    // Clean disconnect of browser viewer + stop broadcast.
+    let del_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/now-playing/video/viewers/{viewer_id}"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("del"),
+        )
+        .await
+        .expect("del res");
+    assert_eq!(del_res.status(), StatusCode::OK);
+
+    let stop_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/videos/player/stop")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("stop"),
+        )
+        .await
+        .expect("stop res");
+    assert_eq!(stop_res.status(), StatusCode::OK);
+    assert!(!state.now_playing.snapshot().active);
 }

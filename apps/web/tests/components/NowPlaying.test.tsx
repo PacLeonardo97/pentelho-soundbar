@@ -169,4 +169,71 @@ describe("NowPlaying page", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continuar" })).toBeInTheDocument();
   });
+
+  it("distinguishes connecting video transport from user-disabled local playback", async () => {
+    vi.mocked(api).mockResolvedValue({
+      active: true,
+      sessionId: "sess-torrent-connecting",
+      mediaType: "video",
+      state: "connecting",
+      title: "Torrent Demo",
+      source: "torrent",
+      requestedBy: null,
+      positionMs: 0,
+      durationMs: null,
+      hasVideo: true,
+      listeners: 0,
+      transport: null,
+      startedAt: "2026-12-17T03:00:00.000Z",
+      updatedAt: "2026-12-17T03:00:01.000Z",
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <NowPlaying />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Preparando transmissão de vídeo…")).toBeInTheDocument();
+    expect(screen.queryByText("Vídeo local desativado")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Ouvir localmente/i })).toBeDisabled();
+
+    // Once WebRTC transport is ready, clearly distinguish user-disabled local playback.
+    vi.mocked(api).mockResolvedValue({
+      active: true,
+      sessionId: "sess-torrent-connecting",
+      mediaType: "video",
+      state: "playing",
+      title: "Torrent Demo",
+      source: "torrent",
+      requestedBy: null,
+      positionMs: 1_000,
+      durationMs: 120_000,
+      hasVideo: true,
+      listeners: 0,
+      transport: {
+        kind: "web_rtc",
+        audioCodec: "opus",
+        videoCodec: "vp8",
+        offerUrl: "/api/now-playing/video/offer",
+        answerUrl: "/api/now-playing/video/answer",
+        iceUrl: "/api/now-playing/video/ice",
+        disconnectUrlTemplate: "/api/now-playing/video/viewers/{viewerId}",
+      },
+      startedAt: "2026-12-17T03:00:00.000Z",
+      updatedAt: "2026-12-17T03:00:05.000Z",
+    });
+
+    await client.invalidateQueries();
+    rerender(
+      <QueryClientProvider client={client}>
+        <NowPlaying />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      (await screen.findAllByText("Reprodução local desativada por você")).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: /Ouvir localmente/i })).toBeEnabled();
+  });
 });

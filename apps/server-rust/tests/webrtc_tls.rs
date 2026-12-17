@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use soundbot_server::infrastructure::teamspeak::webrtc_publisher::{IceConfig, WebRtcPublisher};
+use soundbot_server::infrastructure::media::webrtc_publisher::{IceConfig, WebRtcPublisher};
 use soundbot_server::infrastructure::tls::initialize_crypto_provider;
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection as RTCPeerConnection, PeerConnectionBuilder,

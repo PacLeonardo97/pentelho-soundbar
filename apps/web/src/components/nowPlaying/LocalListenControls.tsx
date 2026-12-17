@@ -9,6 +9,8 @@ import { Alert, Button, Panel, SectionHeading } from "../ui";
 
 interface LocalListenControlsProps {
   active: boolean;
+  hasTransport: boolean;
+  mediaState: string;
   supported: boolean;
   listening: boolean;
   onListeningChange: (listening: boolean) => void;
@@ -22,7 +24,7 @@ interface LocalListenControlsProps {
 }
 
 const playbackLabels: Record<LocalPlaybackState, string> = {
-  idle: "Escuta local desativada",
+  idle: "Reprodução local desativada por você",
   connecting: "Conectando à transmissão local",
   playing: "Escuta local ativa",
   buffering: "Carregando transmissão local",
@@ -30,8 +32,31 @@ const playbackLabels: Record<LocalPlaybackState, string> = {
   error: "Falha na escuta local",
 };
 
+function resolveControlStatus(
+  active: boolean,
+  hasTransport: boolean,
+  mediaState: string,
+  supported: boolean,
+  listening: boolean,
+  playbackState: LocalPlaybackState,
+): string {
+  if (!active) return "Aguardando uma mídia ativa";
+  if (!hasTransport) {
+    return mediaState === "connecting" || mediaState === "buffering"
+      ? "Preparando transmissão…"
+      : "Transporte indisponível";
+  }
+
+  if (!supported) return "Transporte não suportado";
+  if (!listening) return playbackLabels.idle;
+
+  return playbackLabels[playbackState];
+}
+
 export function LocalListenControls({
   active,
+  hasTransport,
+  mediaState,
   supported,
   listening,
   onListeningChange,
@@ -44,7 +69,15 @@ export function LocalListenControls({
   onRetry,
 }: LocalListenControlsProps) {
   const volumeLabelId = useId();
-  const disabled = !active || !supported;
+  const disabled = !active || !hasTransport || !supported;
+  const statusLabel = resolveControlStatus(
+    active,
+    hasTransport,
+    mediaState,
+    supported,
+    listening,
+    playbackState,
+  );
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 50 ? Volume1 : Volume2;
 
   return (
@@ -92,7 +125,7 @@ export function LocalListenControls({
           role="status"
         >
           <Headphones size={16} aria-hidden="true" />
-          {disabled && !active ? "Aguardando uma mídia ativa" : playbackLabels[playbackState]}
+          {statusLabel}
         </span>
       </div>
 

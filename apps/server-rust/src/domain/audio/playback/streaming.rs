@@ -9,12 +9,6 @@ pub(super) async fn stream_opus_to_teamspeak(
     state: &AppState,
     audio: &ResolvedAudio,
 ) -> AppResult<()> {
-    if !state.teamspeak.status().connected {
-        return Err(AppError::conflict(
-            "Bot desconectado do TeamSpeak para reproduzir áudio",
-        ));
-    }
-
     let vol_gain = audio.volume_gain;
     let use_ytdlp_pipe = audio.is_music
         && (audio.input_source.starts_with("http://")
@@ -378,19 +372,12 @@ pub(super) async fn stream_opus_to_teamspeak(
             break;
         }
 
-        if let Err(err) = state.teamspeak.send_voice_opus(frame).await {
-            if let Some(ref credits) = pcm_credits {
-                credits.close();
-            }
-            let _ = child.kill().await;
-            if let Some(ref mut dec) = decoder_child {
-                let _ = dec.kill().await;
-            }
-            if let Some(ref mut yt) = ytdlp_child {
-                let _ = yt.kill().await;
-            }
-            return Err(err);
-        }
+        // Platform-agnostic N-consumer fan-out (TeamSpeak, Browser, future adapters).
+        // Failures in any individual adapter are isolated and never abort playback.
+        let _ = state
+            .media_audio
+            .dispatch_opus_frame(Arc::from(frame))
+            .await;
 
         if let Some(ref credits) = pcm_credits {
             credits.add_permits(1);

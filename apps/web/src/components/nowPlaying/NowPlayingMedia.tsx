@@ -1,6 +1,7 @@
-import { AudioLines, Music2, VideoOff } from "lucide-react";
+import { AlertCircle, AudioLines, LoaderCircle, Music2, VideoOff } from "lucide-react";
 import type { RefObject } from "react";
 
+import type { LocalPlaybackState } from "../../features/now-playing/useNowPlayingPlayback";
 import type { NowPlayingSnapshot } from "../../types/nowPlaying";
 
 interface NowPlayingMediaProps {
@@ -8,12 +9,73 @@ interface NowPlayingMediaProps {
   audioRef: RefObject<HTMLAudioElement | null>;
   videoRef: RefObject<HTMLVideoElement | null>;
   listening: boolean;
+  playbackState: LocalPlaybackState;
+  playbackMessage: string | null;
 }
 
-export function NowPlayingMedia({ snapshot, audioRef, videoRef, listening }: NowPlayingMediaProps) {
+interface VideoOverlay {
+  kind: "loading" | "error" | "idle";
+  label: string;
+}
+
+function resolveVideoOverlay(
+  snapshot: NowPlayingSnapshot,
+  listening: boolean,
+  playbackState: LocalPlaybackState,
+  playbackMessage: string | null,
+): VideoOverlay | null {
+  const transport = snapshot.transport;
+
+  if (!transport) {
+    if (snapshot.state === "connecting" || snapshot.state === "buffering") {
+      return { kind: "loading", label: "Preparando transmissão de vídeo…" };
+    }
+
+    return { kind: "idle", label: "Transporte de vídeo indisponível" };
+  }
+
+  if (transport.kind === "unsupported") {
+    return { kind: "error", label: "Transporte de vídeo não suportado neste navegador" };
+  }
+
+  if (!listening) {
+    return {
+      kind: "idle",
+      label: "Reprodução local desativada por você",
+    };
+  }
+
+  if (playbackState === "connecting" || playbackState === "buffering") {
+    return { kind: "loading", label: playbackMessage ?? "Conectando à transmissão de vídeo…" };
+  }
+
+  if (playbackState === "blocked") {
+    return {
+      kind: "error",
+      label: playbackMessage ?? "Reprodução automática bloqueada. Clique em continuar.",
+    };
+  }
+
+  if (playbackState === "error") {
+    return { kind: "error", label: playbackMessage ?? "Erro na reprodução local do vídeo." };
+  }
+
+  return null;
+}
+
+export function NowPlayingMedia({
+  snapshot,
+  audioRef,
+  videoRef,
+  listening,
+  playbackState,
+  playbackMessage,
+}: NowPlayingMediaProps) {
   const video = snapshot.hasVideo || snapshot.transport?.kind === "web_rtc";
 
   if (video) {
+    const overlay = resolveVideoOverlay(snapshot, listening, playbackState, playbackMessage);
+
     return (
       <div className="relative overflow-hidden rounded-xl border border-[#344763] bg-[#0b111d]">
         <video
@@ -25,10 +87,20 @@ export function NowPlayingMedia({ snapshot, audioRef, videoRef, listening }: Now
         >
           <track kind="captions" />
         </video>
-        {!listening && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[#0b111d]/85 text-slate-400">
+        {overlay && (
+          <div
+            className="pointer-events-none absolute inset-0 grid place-items-center bg-[#0b111d]/85 px-4 text-center text-slate-300"
+            role="status"
+          >
             <span className="flex items-center gap-2 text-sm">
-              <VideoOff size={20} aria-hidden="true" /> Vídeo local desativado
+              {overlay.kind === "loading" ? (
+                <LoaderCircle size={20} className="motion-safe:animate-spin" aria-hidden="true" />
+              ) : overlay.kind === "error" ? (
+                <AlertCircle size={20} className="text-amber-400" aria-hidden="true" />
+              ) : (
+                <VideoOff size={20} aria-hidden="true" />
+              )}
+              {overlay.label}
             </span>
           </div>
         )}

@@ -4,7 +4,7 @@ use soundbot_server::{
     domain::video::rtp_continuity::{RtpTrackKind, VideoRtpContinuity},
     infrastructure::{
         audio_probe::inspect_audio,
-        teamspeak::webrtc_publisher::{IceConfig, WebRtcPublisher},
+        media::webrtc_publisher::{IceConfig, WebRtcPublisher},
         video_probe::{generate_thumbnail, probe_video},
     },
 };

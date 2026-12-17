@@ -10,6 +10,7 @@ use crate::config::env::Environment;
 use crate::domain::audio::playback::PlaybackManager;
 use crate::domain::auth::AuthService;
 use crate::domain::auto_channel::AutoChannelManager;
+use crate::domain::media::{AudioDistributor, BrowserAudioAdapter};
 use crate::domain::now_playing::NowPlayingService;
 use crate::domain::prefetch::MediaPrefetchService;
 use crate::domain::queue::QueueManager;
@@ -19,7 +20,9 @@ use crate::domain::voice::service::VoiceTriggerService;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::diagnostics::DiagnosticsService;
 use crate::infrastructure::repositories::settings::SettingsService;
+use crate::infrastructure::teamspeak::audio_adapter::TeamSpeakAudioAdapter;
 use crate::infrastructure::teamspeak::client::TeamSpeakManager;
+use crate::infrastructure::teamspeak::video_adapter::TeamSpeakVideoAdapter;
 use crate::interfaces::http::{
     audio, auth, diagnostics, events, health, history, middleware, music, now_playing, queue,
     settings, soundboard, teamspeak, video, voice_triggers,
@@ -41,8 +44,10 @@ pub struct AppState {
     pub auto_channel: AutoChannelManager,
     pub queue: QueueManager,
     pub playback: PlaybackManager,
+    pub media_audio: AudioDistributor,
     pub now_playing: NowPlayingService,
     pub video_player: VideoPlayerService,
+    pub teamspeak_video: TeamSpeakVideoAdapter,
     pub torrent: TorrentEngine,
     pub prefetch: MediaPrefetchService,
     pub voice: VoiceTriggerService,
@@ -74,11 +79,11 @@ impl AppState {
         let queue = QueueManager::new(db.clone());
         let playback = PlaybackManager::new(db.clone(), app_cfg.volume, app_cfg.music_volume);
         let now_playing = NowPlayingService::new();
-        let tap_now_playing = now_playing.clone();
-        teamspeak.set_outbound_opus_tap(Arc::new(move |frame: &[u8]| {
-            tap_now_playing.publish_opus_frame(frame);
-        }));
+        let media_audio = AudioDistributor::new();
+        media_audio.register(Arc::new(TeamSpeakAudioAdapter::new(teamspeak.clone())));
+        media_audio.register(Arc::new(BrowserAudioAdapter::new(now_playing.clone())));
         let video_player = VideoPlayerService::new(app_cfg.video_enabled, app_cfg.music_volume);
+        let teamspeak_video = TeamSpeakVideoAdapter::new();
         let torrent = TorrentEngine::new(db.clone());
         let _ = torrent.restore_dht_nodes();
         let prefetch = MediaPrefetchService::new();
@@ -104,8 +109,10 @@ impl AppState {
             auto_channel,
             queue,
             playback,
+            media_audio,
             now_playing,
             video_player,
+            teamspeak_video,
             torrent,
             prefetch,
             voice,
