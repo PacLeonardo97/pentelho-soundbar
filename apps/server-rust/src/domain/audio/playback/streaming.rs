@@ -219,6 +219,27 @@ pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -
     let mut frames_sent = 0u64;
     let mut last_broadcast = Instant::now();
 
+    let wait_for_stop = || {
+        let stop_flag = Arc::clone(&state.playback.stop_flag);
+        let stop_notify = Arc::clone(&state.playback.stop_notify);
+        async move {
+            loop {
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                let notified = stop_notify.notified();
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                tokio::select! {
+                    biased;
+                    () = notified => {}
+                    () = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+        }
+    };
+
     loop {
         if state.playback.stop_flag.load(Ordering::SeqCst) {
             cancel.cancel();
@@ -226,16 +247,38 @@ pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -
         }
 
         if state.playback.status().paused {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::select! {
+                biased;
+                () = wait_for_stop() => {
+                    cancel.cancel();
+                    break;
+                }
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
             clock.reset();
             continue;
         }
 
-        let Some(packet) = pkt_rx.recv().await else {
-            break;
+        let packet = tokio::select! {
+            biased;
+            () = wait_for_stop() => {
+                cancel.cancel();
+                break;
+            }
+            pkt = pkt_rx.recv() => match pkt {
+                Some(packet) => packet,
+                None => break,
+            },
         };
 
-        clock.wait().await;
+        tokio::select! {
+            biased;
+            () = wait_for_stop() => {
+                cancel.cancel();
+                break;
+            }
+            () = clock.wait() => {}
+        }
 
         if state.playback.stop_flag.load(Ordering::SeqCst) {
             cancel.cancel();
@@ -271,18 +314,51 @@ pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -
     }
 
     drop(pkt_rx);
-    cancel.cancel();
-    if let Some(ref mut yt) = ytdlp_child {
-        let _ = yt.kill().await;
-        let _ = yt.wait().await;
+    let stopped = state.playback.stop_flag.load(Ordering::SeqCst);
+    if stopped {
+        cancel.cancel();
+        if let Some(ref mut yt) = ytdlp_child {
+            let _ = yt.kill().await;
+            let _ = yt.wait().await;
+        }
     }
 
     let enc_outcome = encoder_task.await;
-    let stopped = state.playback.stop_flag.load(Ordering::SeqCst);
+
+    let mut ytdlp_failure: Option<String> = None;
+    if let Some(ref mut yt) = ytdlp_child {
+        if stopped {
+            let _ = yt.kill().await;
+            let _ = yt.wait().await;
+        } else {
+            match tokio::time::timeout(Duration::from_secs(5), yt.wait()).await {
+                Ok(Ok(status)) if !status.success() => {
+                    ytdlp_failure = Some(format!("yt-dlp encerrou com status {status}"));
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    ytdlp_failure = Some(format!("Falha ao aguardar yt-dlp: {err}"));
+                }
+                Err(_) => {
+                    let _ = yt.kill().await;
+                    let _ = yt.wait().await;
+                    ytdlp_failure = Some("Timeout aguardando encerramento do yt-dlp".to_owned());
+                }
+            }
+        }
+    }
+
+    let stopped = stopped || state.playback.stop_flag.load(Ordering::SeqCst);
 
     match enc_outcome {
         Ok(Ok(_stats)) => {
-            if frames_sent == 0 && !stopped {
+            if stopped {
+                return Ok(());
+            }
+            if let Some(reason) = ytdlp_failure {
+                return Err(AppError::service_unavailable(reason));
+            }
+            if frames_sent == 0 {
                 return Err(AppError::service_unavailable(
                     "Falha ao decodificar áudio com ffmpeg",
                 ));
@@ -315,5 +391,92 @@ pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -
                 )))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blocked_audio_stream_cancels_immediately_on_stop() {
+        use std::collections::HashMap;
+        use std::time::Duration;
+
+        use super::*;
+        use crate::config::env::Environment;
+        use crate::domain::audio::playback::PlaybackItem;
+        use crate::domain::prefetch::PrefetchedPipe;
+        use crate::infrastructure::db::Database;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut vars = HashMap::new();
+        vars.insert("NODE_ENV".to_owned(), "test".to_owned());
+        vars.insert("ADMIN_USERNAME".to_owned(), "admin".to_owned());
+        vars.insert("ADMIN_PASSWORD".to_owned(), "secret123".to_owned());
+        vars.insert("JWT_SECRET".to_owned(), "jwt-secret-test".to_owned());
+        vars.insert("TS_HOST".to_owned(), "127.0.0.1".to_owned());
+        vars.insert(
+            "DATA_DIR".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        );
+        let env = Environment::from_map(&vars, dir.path()).expect("valid env");
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = AppState::new(env, db).expect("app state");
+
+        // Simulate a stalled yt-dlp/network pipe: keep `_tx` alive without sending bytes
+        // and attach a sleeping child process so FFmpeg stays blocked waiting for input.
+        let (_tx, rx) = mpsc::channel::<Vec<u8>>(4);
+        let stalled_child = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sleep");
+        state.prefetch.insert_music_pipe_for_test(
+            "stalled-cancel-test",
+            PrefetchedPipe {
+                rx,
+                child: stalled_child,
+            },
+        );
+
+        let audio = ResolvedAudio {
+            item: PlaybackItem {
+                id: "stalled-cancel-test".to_owned(),
+                sound_id: 0,
+                music_id: Some(1),
+                command_id: None,
+                requested_by: "tester".to_owned(),
+                requested_name: Some("Tester".to_owned()),
+                source: "test".to_owned(),
+                title: Some("Stalled Stream".to_owned()),
+            },
+            input_source: "https://example.com/stalled-audio".to_owned(),
+            duration_ms: 60_000,
+            volume_gain: 1.0,
+            is_music: true,
+        };
+
+        let stop_state = state.clone();
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            stop_state.playback.stop();
+        });
+
+        let started = Instant::now();
+        let res = tokio::time::timeout(Duration::from_secs(3), stream_opus_audio(&state, &audio))
+            .await
+            .expect(
+                "blocked audio stream must cancel immediately rather than wait for 60s FFmpeg timeout",
+            );
+        let _ = stopper.await;
+
+        assert!(
+            res.is_ok(),
+            "cancelled stream should return Ok(()), got {res:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancellation took too long: {:?}",
+            started.elapsed()
+        );
     }
 }

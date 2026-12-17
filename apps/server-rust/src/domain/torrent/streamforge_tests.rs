@@ -13,6 +13,45 @@ use super::TorrentEngine;
 use crate::infrastructure::db::Database;
 use crate::shared::pagination::Pagination;
 
+async fn http_range_get(address: &str, path: &str, start: usize, end: usize) -> Vec<u8> {
+    let mut socket = TcpStream::connect(address).await.unwrap();
+    socket
+        .write_all(
+            format!(
+                "GET /{path} HTTP/1.1\r\nHost: {address}\r\nRange: bytes={start}-{end}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    socket.read_to_end(&mut response).await.unwrap();
+    response
+}
+
+async fn assert_bridge_closed(address: &str, capability_path: &str) {
+    if let Ok(mut after_socket) = TcpStream::connect(address).await {
+        let _ = after_socket
+            .write_all(
+                format!(
+                    "GET /{capability_path} HTTP/1.1\r\nHost: {address}\r\nRange: bytes=0-7\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await;
+        let mut after_response = Vec::new();
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            after_socket.read_to_end(&mut after_response),
+        )
+        .await;
+        assert!(
+            !after_response.starts_with(b"HTTP/1.1 206"),
+            "bridge capability path remained served after shutdown"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn soundbar_torrent_engine_serves_progressive_ranges_and_enforces_destination_policy() {
     let directory = tempfile::tempdir().unwrap();
@@ -79,47 +118,45 @@ async fn soundbar_torrent_engine_serves_progressive_ranges_and_enforces_destinat
         .split_once('/')
         .unwrap();
 
-    let mut socket = TcpStream::connect(address).await.unwrap();
-    socket
-        .write_all(
-            format!("GET /{path} HTTP/1.1\r\nHost: {address}\r\nRange: bytes=128-383\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
-        )
-        .await
-        .unwrap();
-    let mut response = Vec::new();
-    socket.read_to_end(&mut response).await.unwrap();
+    let response = http_range_get(address, path, 128, 383).await;
     assert!(response.starts_with(b"HTTP/1.1 206"));
     let offset = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
     assert_eq!(response[offset..], bytes[128..384]);
 
     let metrics = stream.metrics();
     assert!(metrics.received_bytes >= 256);
+    assert_eq!(stream.read_position(), 384);
+
+    // Global engine resource accounting: resolve + open_http_stream share ONE engine instance.
+    let res = engine
+        .engine_resources()
+        .expect("shared progressive engine must be initialized");
+    assert_eq!(res.session_limit, 4);
+    assert_eq!(res.logical_payload_limit_bytes, 64 * 1024 * 1024);
+    assert_eq!(res.admitted_sessions, 1);
+
+    // Reading through EOF advances read_position to file_size; contiguous playable_bytes
+    // from EOF must be 0 even while cache_bytes (retained_bytes) > 0 — never inflated!
+    let tail_resp = http_range_get(address, path, bytes.len() - 256, bytes.len() - 1).await;
+    assert!(tail_resp.starts_with(b"HTTP/1.1 206"));
+    assert_eq!(stream.read_position(), bytes.len() as u64);
+
+    let eof_metrics = stream.metrics();
+    assert!(eof_metrics.received_bytes >= 256);
+    assert_eq!(
+        eof_metrics.buffer_bytes, 0,
+        "buffer_bytes at EOF must be 0 and never inflated by received or retained bytes"
+    );
+    assert!(eof_metrics.buffer_bytes <= eof_metrics.cache_bytes);
+
+    let endpoint = stream.bridge_endpoint();
+    assert!(endpoint.is_active());
 
     let address = address.to_owned();
     let capability_path = path.to_owned();
     stream.shutdown().await;
-
-    if let Ok(mut after_socket) = TcpStream::connect(&address).await {
-        let _ = after_socket
-            .write_all(
-                format!(
-                    "GET /{capability_path} HTTP/1.1\r\nHost: {address}\r\nRange: bytes=0-7\r\n\r\n"
-                )
-                .as_bytes(),
-            )
-            .await;
-        let mut after_response = Vec::new();
-        let _ = tokio::time::timeout(
-            Duration::from_millis(200),
-            after_socket.read_to_end(&mut after_response),
-        )
-        .await;
-        assert!(
-            !after_response.starts_with(b"HTTP/1.1 206"),
-            "bridge capability path remained served after shutdown"
-        );
-    }
+    assert!(!endpoint.is_active());
+    assert_bridge_closed(&address, &capability_path).await;
 
     seed.stop().await;
 }

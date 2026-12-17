@@ -87,6 +87,7 @@ pub struct PlaybackManager {
     inner: Arc<RwLock<PlaybackInner>>,
     wake: Arc<Notify>,
     stop_flag: Arc<AtomicBool>,
+    stop_notify: Arc<Notify>,
 }
 
 impl PlaybackManager {
@@ -105,6 +106,7 @@ impl PlaybackManager {
             })),
             wake: Arc::new(Notify::new()),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -237,6 +239,7 @@ impl PlaybackManager {
 
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.stop_notify.notify_waiters();
         let mut guard = self
             .inner
             .write()

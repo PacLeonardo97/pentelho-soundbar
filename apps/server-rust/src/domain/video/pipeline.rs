@@ -304,7 +304,7 @@ impl Segment {
                 false,
             ),
             BroadcastMediaSource::TorrentStream(stream) => {
-                (MixedAvInput::LoopbackUrl(stream.url.clone()), None, false)
+                (MixedAvInput::Bridge(stream.bridge_endpoint()), None, false)
             }
             BroadcastMediaSource::YouTubeUrl(_) => (MixedAvInput::Pipe, None, true),
         };

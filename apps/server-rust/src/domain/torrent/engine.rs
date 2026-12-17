@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use streamforge_rs::CancellationToken;
-use streamforge_rs::torrent::http::{Bridge, Config as BridgeConfig, TorrentFile};
+use streamforge_rs::torrent::http::{Bridge, BridgeEndpoint, Config as BridgeConfig, TorrentFile};
 use streamforge_rs::torrent::policy::NetworkPolicy;
 use streamforge_rs::torrent::{
-    Config as StreamforgeTorrentConfig, Engine as StreamforgeEngine, ProgressiveConfig, SwarmState,
-    Torrent as StreamforgeTorrent,
+    Config as StreamforgeTorrentConfig, Engine as StreamforgeEngine, EngineResources,
+    ProgressiveConfig, SwarmState, Torrent as StreamforgeTorrent,
 };
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
@@ -127,6 +127,8 @@ pub struct TorrentHttpStream {
     pub info_hash: String,
     pub chosen_idx: usize,
     pub stop_flag: Arc<AtomicBool>,
+    endpoint: BridgeEndpoint,
+    last_read_pos: AtomicU64,
     torrent: Arc<StreamforgeTorrent>,
     bridge: Arc<Mutex<Option<Bridge>>>,
     cleanup: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -139,6 +141,25 @@ impl Drop for TorrentHttpStream {
 }
 
 impl TorrentHttpStream {
+    /// Typed, unforgeable Streamforge bridge endpoint for `MixedAvInput::Bridge`.
+    #[must_use]
+    pub fn bridge_endpoint(&self) -> BridgeEndpoint {
+        self.endpoint.clone()
+    }
+
+    /// Current playback byte position observed by the HTTP Range bridge.
+    #[must_use]
+    pub fn read_position(&self) -> u64 {
+        if let Ok(guard) = self.bridge.try_lock()
+            && let Some(bridge) = guard.as_ref()
+        {
+            let pos = bridge.read_position();
+            self.last_read_pos.store(pos, Ordering::Relaxed);
+            return pos;
+        }
+        self.last_read_pos.load(Ordering::Relaxed)
+    }
+
     /// Stop the bridge and join request cleanup before releasing playback ownership.
     pub async fn shutdown(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
@@ -162,22 +183,22 @@ impl TorrentHttpStream {
         crate::infrastructure::video_probe::video_info(metadata)
     }
 
-    /// Reads live swarm/buffer telemetry from Streamforge's progressive `Torrent`.
+    /// Reads live swarm/buffer telemetry from Streamforge's progressive `Torrent`,
+    /// separating received bytes, retained cache bytes, and contiguous playable bytes
+    /// starting at the active bridge read position.
     pub fn metrics(&self) -> TorrentPlaybackMetrics {
         let telemetry = self.torrent.telemetry(self.chosen_idx);
+        let position = self.read_position().min(self.file_size);
         let playable = self
             .torrent
-            .playable_bytes(self.chosen_idx, 0)
-            .unwrap_or(telemetry.retained_bytes);
-        let received_bytes = telemetry
-            .retained_bytes
-            .max(telemetry.fetched_bytes)
-            .max(self.torrent.downloaded_bytes());
+            .playable_bytes(self.chosen_idx, position)
+            .unwrap_or(0);
+        let received_bytes = telemetry.fetched_bytes.max(self.torrent.downloaded_bytes());
         let temporary_bytes = telemetry
             .fetched_bytes
             .saturating_sub(telemetry.checked_bytes);
         let cache_bytes = telemetry.retained_bytes;
-        let buffer_bytes = playable.max(telemetry.retained_bytes);
+        let buffer_bytes = playable;
         let swarm = match telemetry.state {
             Some(SwarmState::Initializing) => "resolving_metadata",
             Some(SwarmState::Error) => "temporarily_unavailable",
@@ -215,6 +236,7 @@ pub struct TorrentEngine {
     metrics: Arc<RwLock<DhtMetrics>>,
     policy: Arc<NetworkPolicy>,
     public_discovery: bool,
+    shared_engine: Arc<std::sync::Mutex<Option<Arc<StreamforgeEngine>>>>,
     managed: Arc<Mutex<HashMap<String, Arc<StreamforgeTorrent>>>>,
 }
 
@@ -227,6 +249,7 @@ impl TorrentEngine {
             metrics: Arc::new(RwLock::new(DhtMetrics::default())),
             policy: Arc::new(NetworkPolicy::public_internet()),
             public_discovery: true,
+            shared_engine: Arc::new(std::sync::Mutex::new(None)),
             managed: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -241,7 +264,35 @@ impl TorrentEngine {
     ) -> Self {
         self.policy = policy;
         self.public_discovery = public_discovery;
+        self.shared_engine = Arc::new(std::sync::Mutex::new(None));
         self
+    }
+
+    /// Snapshot of global logical resource usage from the shared progressive engine, if initialized.
+    #[must_use]
+    pub fn engine_resources(&self) -> Option<EngineResources> {
+        self.shared_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|engine| engine.resources())
+    }
+
+    /// Returns the single shared Streamforge progressive engine so memory, session, and
+    /// reader budgets are strictly enforced globally across all torrent operations.
+    fn shared_progressive_engine(&self) -> AppResult<Arc<StreamforgeEngine>> {
+        let mut guard = self
+            .shared_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(engine) = guard.as_ref() {
+            return Ok(Arc::clone(engine));
+        }
+
+        let engine = self.build_progressive_engine(Duration::from_secs(45))?;
+        let engine = Arc::new(engine);
+        *guard = Some(Arc::clone(&engine));
+        Ok(engine)
     }
 
     /// Builds a bounded Streamforge progressive engine honoring the active destination policy
@@ -451,7 +502,7 @@ impl TorrentEngine {
             ));
         }
 
-        let engine = match self.build_progressive_engine(timeout) {
+        let engine = match self.shared_progressive_engine() {
             Ok(e) => e,
             Err(err) => {
                 tracing::warn!(error = %err, "Streamforge torrent engine unavailable; falling back to declared metadata");
@@ -646,7 +697,7 @@ impl TorrentEngine {
         let torrent: Arc<StreamforgeTorrent> = if let Some(t) = existing {
             t
         } else {
-            let engine = self.build_progressive_engine(Duration::from_secs(45))?;
+            let engine = self.shared_progressive_engine()?;
             let cancel = CancellationToken::new();
             let canonical = parsed.canonical_uri();
             let opened = tokio::time::timeout(
@@ -689,6 +740,7 @@ impl TorrentEngine {
         .await
         .map_err(crate::infrastructure::streamforge_media::media_error)?;
         let url = bridge.url().to_owned();
+        let endpoint = bridge.endpoint();
         let bridge = Arc::new(Mutex::new(Some(bridge)));
         let cleanup_bridge = Arc::clone(&bridge);
         let stopped = Arc::clone(&stop_flag);
@@ -710,6 +762,8 @@ impl TorrentEngine {
             info_hash: parsed.info_hash,
             chosen_idx,
             stop_flag,
+            endpoint,
+            last_read_pos: AtomicU64::new(0),
             torrent,
             bridge,
             cleanup: Mutex::new(Some(cleanup)),
