@@ -40,7 +40,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/server-rust -> target
-          shared-key: backend-arm64
+          shared-key: backend-arm64-v2
           cache-on-failure: "true"
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -98,3 +98,8 @@ jobs:
           path: packages/code-quality/.cache/reports/rust.lcov
           if-no-files-found: error
           retention-days: 7
+      - name: Detach isolated native voice link from Cargo target
+        if: always()
+        working-directory: .
+        shell: bash
+        run: rm -rf apps/server-rust/target/voice-native
