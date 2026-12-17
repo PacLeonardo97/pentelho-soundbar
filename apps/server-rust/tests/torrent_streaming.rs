@@ -219,11 +219,9 @@ async fn live_godfather_trilogy_magnet_dht_resolve_and_stream() {
         .expect("timeout waiting for first 4KB of torrent video");
     read_res.expect("read HTTP range response");
 
-    // Sync discovered DHT nodes after active swarm session and verify SQLite persistence.
-    if let Ok(session) = engine.ensure_session().await {
-        let synced = engine.sync_session_dht_to_sqlite(&session);
-        eprintln!("DHT NODES SYNCED TO SQLITE: {synced}");
-    }
+    // Verify restored DHT contact telemetry after active swarm session.
+    let restored_dht = engine.restore_dht_nodes().unwrap_or_default();
+    eprintln!("DHT NODES PERSISTED IN SQLITE: {}", restored_dht.len());
 
     stream
         .stop_flag

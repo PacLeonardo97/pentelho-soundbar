@@ -8,7 +8,7 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
-streamforge-rs = { version = "=0.2.0", default-features = false, features = ["torrent", "ffmpeg", "rtp", "webrtc"] }
+streamforge-rs = { path = "/Users/pacheco/Desktop/worktrees/streamforge/feat-torrent-destination-policy", default-features = false, features = ["torrent", "ffmpeg", "rtp", "webrtc"] }
 aes = "0.9"
 anyhow = "1.0"
 axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
@@ -19,7 +19,6 @@ curve25519-dalek = "5.1"
 earshot = "2.0"
 futures-core = "0.3"
 hex = "0.4"
-librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
 md-5 = "0.11"
 num-bigint = "0.5"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
@@ -52,11 +51,6 @@ webrtc = "=0.21.2"
 http-body-util = "0.1"
 tempfile = "3.19"
 tower = { version = "0.5", features = ["util"] }
-
-# Streamforge's dependency patch is not inherited by consumers. Pin the same
-# reviewed uTP revision to avoid its vulnerable registry ringbuf dependency.
-[patch.crates-io]
-librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp.git", rev = "06e1c53c8df6edb2830d6aab64a6d4bed8479908" }
 
 [lints.rust]
 unsafe_code = "deny"

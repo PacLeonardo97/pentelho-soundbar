@@ -381,6 +381,27 @@ async fn assert_bridge_closed(address: &str, mut inflight: TcpStream) {
     );
 }
 
+fn pinned_torrent_engine(seed_addr: SocketAddr) -> Engine {
+    let policy = Arc::new(
+        streamforge_rs::torrent::policy::NetworkPolicy::pinned([
+            streamforge_rs::torrent::policy::Destination::new(
+                seed_addr,
+                streamforge_rs::torrent::policy::Traffic::PeerTcp,
+            ),
+        ])
+        .unwrap(),
+    );
+    Engine::new(TorrentConfig {
+        memory_bytes: 2 * 1024 * 1024,
+        sessions: 1,
+        public_discovery: false,
+        ..Default::default()
+    })
+    .unwrap()
+    .with_destination_policy(policy)
+    .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -389,18 +410,13 @@ async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
             .map(|index| u8::try_from(index % 251).unwrap())
             .collect();
         let (seed, magnet, path) = local_seed(dir.path(), &data).await;
-        let engine = Engine::new(TorrentConfig {
-            memory_bytes: 2 * 1024 * 1024,
-            sessions: 1,
-            public_discovery: false,
-            ..Default::default()
-        })
-        .unwrap();
+        let seed_addr = seed.address();
+        let engine = pinned_torrent_engine(seed_addr);
         let cancel = CancellationToken::new();
         let start = Instant::now();
         let torrent = Arc::new(
             engine
-                .open_magnet(&magnet, vec![seed.listen_addr().unwrap()], &cancel)
+                .open_magnet(&magnet, vec![seed_addr], &cancel)
                 .await
                 .unwrap(),
         );
@@ -411,7 +427,7 @@ async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
         assert!(engine.reserved_bytes() <= 2 * 1024 * 1024);
         assert!(
             engine
-                .open_magnet(&magnet, vec![seed.listen_addr().unwrap()], &cancel)
+                .open_magnet(&magnet, vec![seed_addr], &cancel)
                 .await
                 .is_err()
         );
@@ -486,53 +502,17 @@ async fn trackerless_metadata_progressive_ranges_seek_and_cleanup() {
 async fn local_seed(
     directory: &Path,
     data: &[u8],
-) -> (Arc<librqbit::Session>, String, std::path::PathBuf) {
-    use librqbit::{
-        AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerOptions, Session,
-        SessionOptions, create_torrent, spawn_utils::BlockingSpawner,
-    };
+) -> (
+    streamforge_rs::torrent::LocalSeed,
+    String,
+    std::path::PathBuf,
+) {
     let path = directory.join("generated.bin");
     tokio::fs::write(&path, data).await.unwrap();
-    let metadata = create_torrent(
-        &path,
-        CreateTorrentOptions {
-            piece_length: Some(16_384),
-            ..Default::default()
-        },
-        &BlockingSpawner::new(1),
-    )
-    .await
-    .unwrap();
-    let magnet = format!("magnet:?xt=urn:btih:{}", metadata.info_hash().as_string());
-    let seed = Session::new_with_opts(
-        directory.to_owned(),
-        SessionOptions {
-            dht: None,
-            disable_trackers: true,
-            disable_local_service_discovery: true,
-            listen: Some(ListenerOptions {
-                listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
-                ipv4_only: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    let handle = seed
-        .add_torrent(
-            AddTorrent::from_bytes(metadata.as_bytes().unwrap()),
-            Some(AddTorrentOptions {
-                overwrite: true,
-                ..Default::default()
-            }),
-        )
+    let seed = streamforge_rs::torrent::LocalSeed::start(&path, Some(16_384))
         .await
-        .unwrap()
-        .into_handle()
         .unwrap();
-    handle.wait_until_initialized().await.unwrap();
+    let magnet = seed.magnet().to_owned();
     (seed, magnet, path)
 }
 

@@ -1,73 +1,88 @@
-//! Exercise the actual application reader adapter through the library bridge.
-use super::ManagedRangeSource;
-use librqbit::{
-    AddTorrent, AddTorrentOptions, CreateTorrentOptions, Session, SessionOptions, create_torrent,
-    spawn_utils::BlockingSpawner,
-};
+//! Exercise Soundbar's `TorrentEngine` backed by Streamforge's progressive engine,
+//! destination policy, and HTTP Range bridge.
+use std::net::Ipv4Addr;
 use std::sync::Arc;
-use streamforge_rs::torrent::http::{Bridge, Config};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
+use std::time::Duration;
 
-#[tokio::test]
-async fn managed_torrent_reader_serves_exact_ranges_and_joins_cleanup() {
+use streamforge_rs::torrent::LocalSeed;
+use streamforge_rs::torrent::policy::{Destination, NetworkPolicy, Traffic};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::TorrentEngine;
+use crate::infrastructure::db::Database;
+use crate::shared::pagination::Pagination;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn soundbar_torrent_engine_serves_progressive_ranges_and_enforces_destination_policy() {
     let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("generated.bin");
-    let bytes: Vec<u8> = (0..16_384)
-        .map(|index| u8::try_from(index % 251).unwrap())
+    let input = directory.path().join("generated.mp4");
+    let bytes: Vec<u8> = (0..65_536)
+        .map(|index| u8::try_from((index * 31 + 7) % 251).unwrap())
         .collect();
     tokio::fs::write(&input, &bytes).await.unwrap();
-    let metadata = create_torrent(
-        &input,
-        CreateTorrentOptions::default(),
-        &BlockingSpawner::new(1),
-    )
-    .await
-    .unwrap();
-    let session = Session::new_with_opts(
-        directory.path().to_owned(),
-        SessionOptions {
-            dht: None,
-            disable_trackers: true,
-            disable_local_service_discovery: true,
-            ..SessionOptions::default()
-        },
-    )
-    .await
-    .unwrap();
-    let handle = session
-        .add_torrent(
-            AddTorrent::from_bytes(metadata.as_bytes().unwrap()),
-            Some(AddTorrentOptions {
-                overwrite: true,
-                ..AddTorrentOptions::default()
-            }),
+
+    let seed = LocalSeed::start(&input, Some(16_384)).await.unwrap();
+    let seed_addr = seed.address();
+
+    // 1. Default production TorrentEngine must deny unauthorized loopback peers BEFORE TCP I/O.
+    let victim_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let victim_addr = victim_listener.local_addr().unwrap();
+    let default_engine = TorrentEngine::new(Database::open_in_memory().unwrap());
+    let denied = default_engine
+        .open_http_stream_with_peers(seed.magnet(), Some(0), vec![victim_addr])
+        .await;
+    assert!(
+        denied.is_err(),
+        "default TorrentEngine must reject unauthorized loopback initial peer"
+    );
+    let victim_touched = tokio::time::timeout(Duration::from_millis(200), victim_listener.accept())
+        .await
+        .is_ok();
+    assert!(
+        !victim_touched,
+        "unauthorized loopback peer must not receive TCP I/O"
+    );
+
+    // 2. Explicitly pinned local fixture resolves metadata, streams HTTP Range 206/416, reports
+    //    telemetry, and shuts down cleanly.
+    let policy =
+        Arc::new(NetworkPolicy::pinned([Destination::new(seed_addr, Traffic::PeerTcp)]).unwrap());
+    let engine = TorrentEngine::new(Database::open_in_memory().unwrap())
+        .with_destination_policy(policy, false);
+
+    let resolved = engine
+        .resolve_magnet_live_with_peers(
+            seed.magnet(),
+            vec![seed_addr],
+            Pagination {
+                page: 1,
+                limit: 20,
+                offset: 0,
+            },
+            Duration::from_secs(10),
         )
         .await
-        .unwrap()
-        .into_handle()
         .unwrap();
-    handle.wait_until_initialized().await.unwrap();
-    let source = ManagedRangeSource {
-        handle,
-        index: 0,
-        length: u64::try_from(bytes.len()).unwrap(),
-    };
-    let bridge = Bridge::start(Arc::new(source), Config::default())
+    assert_eq!(resolved.metadata_status, "resolved");
+    assert_eq!(resolved.files.data.len(), 1);
+    assert_eq!(resolved.files.data[0].size_bytes, bytes.len() as u64);
+
+    let stream = engine
+        .open_http_stream_with_peers(seed.magnet(), Some(0), vec![seed_addr])
         .await
         .unwrap();
-    let (address, path) = bridge
-        .url()
+    let (address, path) = stream
+        .url
         .strip_prefix("http://")
         .unwrap()
         .split_once('/')
         .unwrap();
+
     let mut socket = TcpStream::connect(address).await.unwrap();
     socket
         .write_all(
-            format!("GET /{path} HTTP/1.1\r\nHost: {address}\r\nRange: bytes=128-191\r\n\r\n")
+            format!("GET /{path} HTTP/1.1\r\nHost: {address}\r\nRange: bytes=128-383\r\nConnection: close\r\n\r\n")
                 .as_bytes(),
         )
         .await
@@ -75,18 +90,17 @@ async fn managed_torrent_reader_serves_exact_ranges_and_joins_cleanup() {
     let mut response = Vec::new();
     socket.read_to_end(&mut response).await.unwrap();
     assert!(response.starts_with(b"HTTP/1.1 206"));
-    let offset = response
-        .windows(4)
-        .position(|bytes| bytes == b"\r\n\r\n")
-        .unwrap()
-        + 4;
-    assert_eq!(response[offset..], bytes[128..192]);
+    let offset = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert_eq!(response[offset..], bytes[128..384]);
+
+    let metrics = stream.metrics();
+    assert!(metrics.received_bytes >= 256);
+
     let address = address.to_owned();
     let capability_path = path.to_owned();
-    bridge.shutdown().await.unwrap();
+    stream.shutdown().await;
+
     if let Ok(mut after_socket) = TcpStream::connect(&address).await {
-        // Another concurrent test may legitimately reuse the freed ephemeral port;
-        // verify our shut-down bridge is no longer serving its capability path.
         let _ = after_socket
             .write_all(
                 format!(
@@ -97,7 +111,7 @@ async fn managed_torrent_reader_serves_exact_ranges_and_joins_cleanup() {
             .await;
         let mut after_response = Vec::new();
         let _ = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
+            Duration::from_millis(200),
             after_socket.read_to_end(&mut after_response),
         )
         .await;
@@ -106,5 +120,6 @@ async fn managed_torrent_reader_serves_exact_ranges_and_joins_cleanup() {
             "bridge capability path remained served after shutdown"
         );
     }
-    session.stop().await;
+
+    seed.stop().await;
 }

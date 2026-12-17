@@ -73,11 +73,11 @@ async fn run_server() -> anyhow::Result<()> {
     // Start Auto-Channel Manager loop (polls ServerQuery and moves bot to the channel with most users).
     AutoChannelManager::spawn_loop(state.clone());
 
-    // Pre-warm the BitTorrent/DHT session in the background so trackerless magnets resolve fast.
+    // Pre-load validated public DHT bootstrap contacts from SQLite at startup.
     let torrent_warmup = state.torrent.clone();
     tokio::spawn(async move {
-        if let Err(err) = torrent_warmup.ensure_session().await {
-            tracing::warn!(error = %err, "background BitTorrent DHT session warm-up failed");
+        if let Err(err) = torrent_warmup.restore_dht_nodes() {
+            tracing::warn!(error = %err, "background BitTorrent DHT contact restoration failed");
         }
     });
 

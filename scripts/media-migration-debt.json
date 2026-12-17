@@ -1,47 +1,12 @@
 {
   "status": "incomplete-migration",
-  "dependencies": {
-    "librqbit": {
-      "reason": "Temporary direct dependency for the actual session implementation pending library capabilities; not an approved permanent parallel engine.",
-      "remove_when": "The actual progressive torrent session, destination policy and routing export are library-owned."
-    }
-  },
+  "dependencies": {},
   "sources": {
-    "src/domain/torrent/engine.rs": {
-      "rules": ["backend-api"],
-      "sha256": "a0f178a84fc6b1ddb6e1552d9bcd48b0d54d89340be24f8a0e31580558c71147",
-      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks. Only torrent_sources.size_bytes column and UUID v7 ID changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
-      "remove_when": "Library generic progressive sessions replace this engine with enforced dynamic network policy and bounded large-file storage."
-    },
-    "src/domain/video/pipeline.rs": {
-      "rules": ["media-process", "media-socket"],
-      "sha256": "4efcccc3059ca71d957a1498ed3ad535163169125ebdcf8feaaedc746213fedb",
-      "reason": "Published FFmpeg APIs lack continuous mixed PCM/RTP output, pipe input, runtime gain and validated hardware segments. Reviewed 2026-12-17: updated WebRtcPublisher import from infrastructure::teamspeak to platform-agnostic infrastructure::media; FFmpeg/UDP debt unchanged.",
-      "remove_when": "Library owns supervised mixed-output sessions and media pacing; application retains control orchestration only."
-    },
-    "src/domain/video/rtp_continuity.rs": {
-      "rules": ["rtp-rewrite"],
-      "sha256": "186240fe661900544fec793345c18a8804eb19864c3b775d027d73063d936670",
-      "reason": "The adapter adds the historical initial timestamp offset to library continuity output.",
-      "remove_when": "Library supports a typed initial offset, or an explicit application compatibility policy retains this constrained adapter."
-    },
     "src/infrastructure/hardware/capabilities.rs": {
       "rules": ["media-process"],
       "sha256": "f010b39301273356448f24c57bfb56fe90c7a5a2ec08e8941c50c67e82824853",
       "reason": "Application capability snapshots still execute bounded FFmpeg runtime validation through a dynamic runner. Responsibility-only extraction on 2026-12-10; original function bodies preserved. Reviewed 2026-12-13: removal of repeated SQLite cache-hit INFO logging only; bounded FFmpeg validation debt unchanged.",
       "remove_when": "Library exposes runtime validation and bounded executable capability operations; host facts remain application-owned."
-    },
-    "src/domain/audio/playback/streaming.rs": {
-      "rules": ["media-process"],
-      "sha256": "5efa5ec23d35a89cda68242389b321b8449ea510df28f696b2f1c7027f679711",
-      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved. Reviewed 2026-12-17: removed TeamSpeak connection requirement and delegated Opus frame fan-out to platform-agnostic AudioDistributor; FFmpeg process debt unchanged.",
-      "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
-    },
-    "src/domain/torrent/engine/dht.rs": {
-      "rules": [],
-      "sha256": "402b564141d0071fecfef28c8c58e94e5cb8c80f246837eed341a201d809103a",
-      "reason": "Published Engine reserves whole files in RAM and lacks persistent routing/telemetry and destination-policy hooks. Only torrent_sources.size_bytes column and UUID v7 ID changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
-      "remove_when": "Library generic progressive sessions replace this engine with enforced dynamic network policy and bounded large-file storage."
     },
     "src/infrastructure/hardware/capabilities/detection.rs": {
       "rules": [],

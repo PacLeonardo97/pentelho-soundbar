@@ -1,16 +1,19 @@
-use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ManagedTorrent, Session,
-    SessionOptions,
-};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use streamforge_rs::CancellationToken;
+use streamforge_rs::torrent::http::{Bridge, Config as BridgeConfig, TorrentFile};
+use streamforge_rs::torrent::policy::NetworkPolicy;
+use streamforge_rs::torrent::{
+    Config as StreamforgeTorrentConfig, Engine as StreamforgeEngine, ProgressiveConfig, SwarmState,
+    Torrent as StreamforgeTorrent,
+};
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -33,11 +36,19 @@ pub const DHT_BOOTSTRAP_NODES: &[(&str, u16)] = &[
     ("dht.aelitis.com", 6881),
 ];
 
-/// Maximum number of persisted SQLite DHT nodes included in `librqbit`'s permanent
-/// bootstrap retry list. `librqbit_dht` spawns an infinite retry loop for every
-/// bootstrap address, so passing hundreds of transient peer IPs floods logs and
-/// UDP sockets with bootstrap warnings.
+/// Maximum number of persisted SQLite DHT nodes included in bootstrap contact admission.
 const DHT_MAX_BOOTSTRAP_SQLITE_NODES: usize = 4;
+
+/// Bounded logical RAM budget for progressive piece caching (64 MiB — safe on `RPi` 5).
+const PROGRESSIVE_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum single piece size supported by the progressive engine (16 MiB).
+const PROGRESSIVE_MAX_PIECE_BYTES: u32 = 16 * 1024 * 1024;
+/// Progressive read-ahead window (4 MiB).
+const PROGRESSIVE_READ_AHEAD_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum concurrent in-flight pieces per progressive reader.
+const PROGRESSIVE_MAX_INFLIGHT_PIECES: usize = 4;
+/// Maximum simultaneous torrent sessions admitted by the progressive engine.
+const PROGRESSIVE_MAX_SESSIONS: usize = 4;
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     ".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".flv", ".wmv",
@@ -108,7 +119,7 @@ pub struct TorrentPlaybackMetrics {
     pub swarm: String,
 }
 
-/// Active localhost HTTP Range stream backed by a live `librqbit::FileStream`.
+/// Active localhost HTTP Range stream backed by Streamforge's progressive `Torrent` + `Bridge`.
 pub struct TorrentHttpStream {
     pub url: String,
     pub file_name: String,
@@ -116,8 +127,8 @@ pub struct TorrentHttpStream {
     pub info_hash: String,
     pub chosen_idx: usize,
     pub stop_flag: Arc<AtomicBool>,
-    handle: Arc<ManagedTorrent>,
-    bridge: Arc<Mutex<Option<streamforge_rs::torrent::http::Bridge>>>,
+    torrent: Arc<StreamforgeTorrent>,
+    bridge: Arc<Mutex<Option<Bridge>>>,
     cleanup: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -137,6 +148,7 @@ impl TorrentHttpStream {
             tracing::error!(%error, "Range cleanup task failed");
         }
     }
+
     /// Probe only this library-created loopback endpoint, without downloading a movie.
     pub async fn probe(&self) -> AppResult<crate::infrastructure::video_probe::VideoProbeInfo> {
         let bridge = self.bridge.lock().await;
@@ -144,39 +156,34 @@ impl TorrentHttpStream {
             .as_ref()
             .ok_or_else(|| AppError::conflict("Torrent stream stopped"))?;
         let metadata = crate::infrastructure::streamforge_media::video()?
-            .probe_bridge(bridge, &streamforge_rs::CancellationToken::new())
+            .probe_bridge(bridge, &CancellationToken::new())
             .await
             .map_err(crate::infrastructure::streamforge_media::media_error)?;
         crate::infrastructure::video_probe::video_info(metadata)
     }
 
-    /// Reads live swarm/buffer telemetry from the underlying `librqbit::ManagedTorrent`.
+    /// Reads live swarm/buffer telemetry from Streamforge's progressive `Torrent`.
     pub fn metrics(&self) -> TorrentPlaybackMetrics {
-        let stats = self.handle.stats();
-        let file_downloaded = stats
-            .file_progress
-            .get(self.chosen_idx)
-            .copied()
-            .unwrap_or(stats.progress_bytes);
-        let (peers, download_bps, fetched_bytes, checked_bytes) = match stats.live.as_ref() {
-            Some(live) => (
-                live.snapshot.peer_stats.live,
-                live.download_speed.as_bytes(),
-                live.snapshot.fetched_bytes,
-                live.snapshot.downloaded_and_checked_bytes,
-            ),
-            None => (0, 0, stats.progress_bytes, stats.progress_bytes),
-        };
-        let received_bytes = file_downloaded.max(fetched_bytes);
-        let temporary_bytes = fetched_bytes.saturating_sub(checked_bytes);
-        let cache_bytes = file_downloaded;
-        let buffer_bytes = file_downloaded;
-        let swarm = match stats.state {
-            librqbit::TorrentStatsState::Initializing { .. } => "resolving_metadata",
-            librqbit::TorrentStatsState::Error => "temporarily_unavailable",
-            librqbit::TorrentStatsState::Paused => "connecting",
-            librqbit::TorrentStatsState::Live => {
-                if peers == 0 {
+        let telemetry = self.torrent.telemetry(self.chosen_idx);
+        let playable = self
+            .torrent
+            .playable_bytes(self.chosen_idx, 0)
+            .unwrap_or(telemetry.retained_bytes);
+        let received_bytes = telemetry
+            .retained_bytes
+            .max(telemetry.fetched_bytes)
+            .max(self.torrent.downloaded_bytes());
+        let temporary_bytes = telemetry
+            .fetched_bytes
+            .saturating_sub(telemetry.checked_bytes);
+        let cache_bytes = telemetry.retained_bytes;
+        let buffer_bytes = playable.max(telemetry.retained_bytes);
+        let swarm = match telemetry.state {
+            Some(SwarmState::Initializing) => "resolving_metadata",
+            Some(SwarmState::Error) => "temporarily_unavailable",
+            Some(SwarmState::Paused) | None => "connecting",
+            Some(SwarmState::Live) => {
+                if telemetry.live_peers == 0 {
                     "searching_peers"
                 } else if received_bytes == 0 {
                     "connecting"
@@ -188,8 +195,8 @@ impl TorrentHttpStream {
         .to_owned();
 
         TorrentPlaybackMetrics {
-            peers,
-            download_bytes_per_second: download_bps,
+            peers: telemetry.live_peers,
+            download_bytes_per_second: telemetry.download_bytes_per_second,
             received_bytes,
             buffer_bytes,
             buffer_seconds: None,
@@ -206,25 +213,85 @@ pub struct TorrentEngine {
     dht_repo: DhtNodeRepository,
     resolutions: Arc<RwLock<HashMap<String, StoredResolution>>>,
     metrics: Arc<RwLock<DhtMetrics>>,
-    session: Arc<Mutex<Option<Arc<Session>>>>,
-    managed: Arc<Mutex<HashMap<String, Arc<ManagedTorrent>>>>,
-    active_files: Arc<Mutex<HashMap<String, HashSet<usize>>>>,
-    download_dir: PathBuf,
+    policy: Arc<NetworkPolicy>,
+    public_discovery: bool,
+    managed: Arc<Mutex<HashMap<String, Arc<StreamforgeTorrent>>>>,
 }
 
 impl TorrentEngine {
     pub fn new(db: Database) -> Self {
-        let download_dir = std::env::temp_dir().join("soundbot-torrents");
         Self {
             dht_repo: DhtNodeRepository::new(db.clone()),
             db,
             resolutions: Arc::new(RwLock::new(HashMap::new())),
             metrics: Arc::new(RwLock::new(DhtMetrics::default())),
-            session: Arc::new(Mutex::new(None)),
+            policy: Arc::new(NetworkPolicy::public_internet()),
+            public_discovery: true,
             managed: Arc::new(Mutex::new(HashMap::new())),
-            active_files: Arc::new(Mutex::new(HashMap::new())),
-            download_dir,
         }
+    }
+
+    /// Configures an explicit finite destination policy (used by deterministic local tests).
+    /// Production defaults to `NetworkPolicy::public_internet()` and public discovery enabled.
+    #[must_use]
+    pub fn with_destination_policy(
+        mut self,
+        policy: Arc<NetworkPolicy>,
+        public_discovery: bool,
+    ) -> Self {
+        self.policy = policy;
+        self.public_discovery = public_discovery;
+        self
+    }
+
+    /// Builds a bounded Streamforge progressive engine honoring the active destination policy
+    /// and SQLite DHT bootstrap contacts when public discovery is enabled.
+    fn build_progressive_engine(&self, timeout: Duration) -> AppResult<StreamforgeEngine> {
+        let engine = StreamforgeEngine::new_progressive(
+            StreamforgeTorrentConfig {
+                memory_bytes: PROGRESSIVE_MEMORY_BYTES,
+                piece_bytes: PROGRESSIVE_MAX_PIECE_BYTES,
+                sessions: PROGRESSIVE_MAX_SESSIONS,
+                timeout,
+                public_discovery: self.public_discovery,
+                ..StreamforgeTorrentConfig::default()
+            },
+            ProgressiveConfig {
+                read_ahead_bytes: PROGRESSIVE_READ_AHEAD_BYTES,
+                max_inflight_pieces: NonZeroUsize::new(PROGRESSIVE_MAX_INFLIGHT_PIECES)
+                    .expect("PROGRESSIVE_MAX_INFLIGHT_PIECES is non-zero"),
+            },
+        )
+        .map_err(crate::infrastructure::streamforge_media::media_error)?
+        .with_destination_policy(Arc::clone(&self.policy))
+        .map_err(crate::infrastructure::streamforge_media::media_error)?;
+
+        if self.public_discovery
+            && let Some(contacts) = self.build_dht_contacts()
+            && let Ok(with_dht) = engine.with_dht_contacts(contacts)
+        {
+            return Ok(with_dht);
+        }
+
+        // Rebuild cleanly if `with_dht_contacts` was not applied (consumed `self` on Err).
+        StreamforgeEngine::new_progressive(
+            StreamforgeTorrentConfig {
+                memory_bytes: PROGRESSIVE_MEMORY_BYTES,
+                piece_bytes: PROGRESSIVE_MAX_PIECE_BYTES,
+                sessions: PROGRESSIVE_MAX_SESSIONS,
+                timeout,
+                public_discovery: self.public_discovery,
+                ..StreamforgeTorrentConfig::default()
+            },
+            ProgressiveConfig {
+                read_ahead_bytes: PROGRESSIVE_READ_AHEAD_BYTES,
+                max_inflight_pieces: NonZeroUsize::new(PROGRESSIVE_MAX_INFLIGHT_PIECES)
+                    .expect("PROGRESSIVE_MAX_INFLIGHT_PIECES is non-zero"),
+            },
+        )
+        .map_err(crate::infrastructure::streamforge_media::media_error)?
+        .with_destination_policy(Arc::clone(&self.policy))
+        .map_err(crate::infrastructure::streamforge_media::media_error)
     }
 
     /// Opportunistic offline magnet registration (used in fast unit tests & offline fallback).
@@ -261,210 +328,175 @@ impl TorrentEngine {
         })
     }
 
-    /// Live opportunistic magnet resolution via `librqbit` (DHT + UDP/HTTP trackers).
+    fn build_resolution_from_torrent(
+        &self,
+        raw_magnet: &str,
+        info_hash: &str,
+        fallback_title: &str,
+        exact_length: Option<u64>,
+        torrent: &StreamforgeTorrent,
+        pagination: Pagination,
+    ) -> TorrentResolutionResponse {
+        let resolution_id = Uuid::new_v4().to_string();
+        let all_files: Vec<TorrentFileEntry> = torrent
+            .files()
+            .iter()
+            .map(|fi| {
+                let path = fi.path.to_string_lossy().into_owned();
+                let name = fi
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&path)
+                    .to_owned();
+                TorrentFileEntry {
+                    index: fi.index,
+                    name,
+                    path,
+                    size_bytes: fi.length,
+                }
+            })
+            .collect();
+
+        let video_files: Vec<TorrentFileEntry> = all_files
+            .iter()
+            .filter(|f| is_video_filename(&f.name))
+            .cloned()
+            .collect();
+        let selected_files = if video_files.is_empty() {
+            all_files
+        } else {
+            video_files
+        };
+        let total_size: u64 = selected_files.iter().map(|f| f.size_bytes).sum();
+        let resolved_title = torrent
+            .name()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| fallback_title.to_owned(), ToOwned::to_owned);
+
+        let total = selected_files.len() as u64;
+        let start = usize::try_from(pagination.offset).unwrap_or(usize::MAX);
+        let limit = usize::try_from(pagination.limit).unwrap_or(20);
+        let page_files = selected_files
+            .iter()
+            .skip(start)
+            .take(limit)
+            .cloned()
+            .collect();
+
+        self.resolutions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                resolution_id.clone(),
+                StoredResolution {
+                    magnet: raw_magnet.trim().to_owned(),
+                    info_hash: info_hash.to_owned(),
+                    title: resolved_title.clone(),
+                    files: selected_files,
+                },
+            );
+
+        TorrentResolutionResponse {
+            resolution_id,
+            info_hash: info_hash.to_owned(),
+            title: resolved_title,
+            metadata_status: "resolved".to_owned(),
+            declared_size_bytes: Some(total_size).filter(|&s| s > 0).or(exact_length),
+            files: pagination.response(page_files, total),
+        }
+    }
+
+    /// Live opportunistic magnet resolution via Streamforge's progressive engine.
     /// Attempts to fetch real metadata and file list within `timeout`; if no peers respond in time,
     /// falls back cleanly to `"declared"` metadata so registration is never blocked.
-    #[allow(clippy::too_many_lines)]
     pub async fn resolve_magnet_live(
         &self,
         raw_magnet: &str,
         pagination: Pagination,
         timeout: Duration,
     ) -> AppResult<TorrentResolutionResponse> {
+        self.resolve_magnet_live_with_peers(raw_magnet, Vec::new(), pagination, timeout)
+            .await
+    }
+
+    /// Live magnet resolution with explicit initial peers (subject to `NetworkPolicy`).
+    pub async fn resolve_magnet_live_with_peers(
+        &self,
+        raw_magnet: &str,
+        initial_peers: Vec<SocketAddr>,
+        pagination: Pagination,
+        timeout: Duration,
+    ) -> AppResult<TorrentResolutionResponse> {
         let parsed = parse_magnet(raw_magnet)?;
-        let resolution_id = Uuid::new_v4().to_string();
         let fallback_title = parsed
             .display_name
             .clone()
             .unwrap_or_else(|| parsed.info_hash.clone());
 
-        // Fast path: if this info_hash is already managed in the session, read metadata
-        // directly from the handle instead of re-resolving over the swarm.
-        let existing_handle = {
+        // Fast path: reuse an already-managed progressive torrent handle.
+        let existing = {
             let guard = self.managed.lock().await;
             guard.get(&parsed.info_hash).cloned()
         };
-        if let Some(handle) = existing_handle
-            && let Ok((resolved_title, all_files)) = handle.with_metadata(|meta| {
-                let files: Vec<TorrentFileEntry> = meta
-                    .file_infos
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, fi)| {
-                        let path = fi.relative_filename.to_string_lossy().into_owned();
-                        let name = fi
-                            .relative_filename
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(&path)
-                            .to_owned();
-                        TorrentFileEntry {
-                            index: idx,
-                            name,
-                            path,
-                            size_bytes: fi.len,
-                        }
-                    })
-                    .collect();
-                let title = meta
-                    .info
-                    .name()
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| fallback_title.clone(), ToOwned::to_owned);
-                (title, files)
-            })
-        {
-            let video_files: Vec<TorrentFileEntry> = all_files
-                .iter()
-                .filter(|f| is_video_filename(&f.name))
-                .cloned()
-                .collect();
-            let selected_files = if video_files.is_empty() {
-                all_files
-            } else {
-                video_files
-            };
-            let total_size: u64 = selected_files.iter().map(|f| f.size_bytes).sum();
-            let total = selected_files.len() as u64;
-            let start = usize::try_from(pagination.offset).unwrap_or(usize::MAX);
-            let limit = usize::try_from(pagination.limit).unwrap_or(20);
-            let page_files = selected_files
-                .iter()
-                .skip(start)
-                .take(limit)
-                .cloned()
-                .collect();
-            self.resolutions
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(
-                    resolution_id.clone(),
-                    StoredResolution {
-                        magnet: raw_magnet.trim().to_owned(),
-                        info_hash: parsed.info_hash.clone(),
-                        title: resolved_title.clone(),
-                        files: selected_files,
-                    },
-                );
-            return Ok(TorrentResolutionResponse {
-                resolution_id,
-                info_hash: parsed.info_hash,
-                title: resolved_title,
-                metadata_status: "resolved".to_owned(),
-                declared_size_bytes: Some(total_size).filter(|&s| s > 0).or(parsed.exact_length),
-                files: pagination.response(page_files, total),
-            });
+        if let Some(torrent) = existing {
+            return Ok(self.build_resolution_from_torrent(
+                raw_magnet,
+                &parsed.info_hash,
+                &fallback_title,
+                parsed.exact_length,
+                &torrent,
+                pagination,
+            ));
         }
 
-        let session = match self.ensure_session().await {
-            Ok(s) => s,
+        let engine = match self.build_progressive_engine(timeout) {
+            Ok(e) => e,
             Err(err) => {
-                tracing::warn!(error = %err, "BitTorrent session unavailable; falling back to declared metadata");
+                tracing::warn!(error = %err, "Streamforge torrent engine unavailable; falling back to declared metadata");
                 return self.resolve_opportunistic(raw_magnet, pagination);
             }
         };
 
-        let opts = AddTorrentOptions {
-            list_only: true,
-            ..Default::default()
-        };
-        let canonical_magnet = parsed.canonical_uri();
-
-        let live_result = tokio::time::timeout(
+        let cancel = CancellationToken::new();
+        let canonical = parsed.canonical_uri();
+        match tokio::time::timeout(
             timeout,
-            session.add_torrent(AddTorrent::from_url(&canonical_magnet), Some(opts)),
+            engine.open_magnet(&canonical, initial_peers, &cancel),
         )
-        .await;
-
-        // Always persist any DHT nodes discovered during lookup.
-        let persisted_dht = self.sync_session_dht_to_sqlite(&session);
-
-        match live_result {
-            Ok(Ok(AddTorrentResponse::ListOnly(list))) => {
-                let mut all_files = Vec::new();
-                for (idx, details) in list.info.iter_file_details().enumerate() {
-                    let path = details.filename.to_string();
-                    let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-                    all_files.push(TorrentFileEntry {
-                        index: idx,
-                        name,
-                        path,
-                        size_bytes: details.len,
-                    });
-                }
-
-                let video_files: Vec<TorrentFileEntry> = all_files
-                    .iter()
-                    .filter(|f| is_video_filename(&f.name))
-                    .cloned()
-                    .collect();
-                let selected_files = if video_files.is_empty() {
-                    all_files
-                } else {
-                    video_files
-                };
-
-                let total_size: u64 = selected_files.iter().map(|f| f.size_bytes).sum();
-                let resolved_title = list
-                    .info
-                    .name()
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map_or(fallback_title, ToOwned::to_owned);
-
+        .await
+        {
+            Ok(Ok(torrent)) => {
+                let _ = torrent.checkpoint_dht(&cancel).await;
+                let torrent = Arc::new(torrent);
+                let response = self.build_resolution_from_torrent(
+                    raw_magnet,
+                    &parsed.info_hash,
+                    &fallback_title,
+                    parsed.exact_length,
+                    &torrent,
+                    pagination,
+                );
+                self.managed
+                    .lock()
+                    .await
+                    .insert(parsed.info_hash.clone(), torrent);
                 tracing::info!(
                     info_hash = %parsed.info_hash,
-                    files = selected_files.len(),
-                    persisted_dht,
-                    "resolved live torrent metadata"
+                    files = response.files.meta.total,
+                    "resolved live torrent metadata via Streamforge progressive engine"
                 );
-
-                let total = selected_files.len() as u64;
-                let start = usize::try_from(pagination.offset).unwrap_or(usize::MAX);
-                let limit = usize::try_from(pagination.limit).unwrap_or(20);
-                let page_files = selected_files
-                    .iter()
-                    .skip(start)
-                    .take(limit)
-                    .cloned()
-                    .collect();
-
-                self.resolutions
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(
-                        resolution_id.clone(),
-                        StoredResolution {
-                            magnet: raw_magnet.trim().to_owned(),
-                            info_hash: parsed.info_hash.clone(),
-                            title: resolved_title.clone(),
-                            files: selected_files,
-                        },
-                    );
-
-                Ok(TorrentResolutionResponse {
-                    resolution_id,
-                    info_hash: parsed.info_hash,
-                    title: resolved_title,
-                    metadata_status: "resolved".to_owned(),
-                    declared_size_bytes: Some(total_size)
-                        .filter(|&s| s > 0)
-                        .or(parsed.exact_length),
-                    files: pagination.response(page_files, total),
-                })
+                Ok(response)
             }
-            Ok(Ok(_)) => self.resolve_opportunistic(raw_magnet, pagination),
             Ok(Err(err)) => {
                 tracing::warn!(error = %err, "live torrent metadata lookup failed; using declared metadata");
                 self.resolve_opportunistic(raw_magnet, pagination)
             }
             Err(_) => {
+                cancel.cancel();
                 tracing::info!(
                     info_hash = %parsed.info_hash,
-                    persisted_dht,
                     "live torrent metadata timed out; registering with declared metadata"
                 );
                 self.resolve_opportunistic(raw_magnet, pagination)
@@ -586,41 +618,44 @@ impl TorrentEngine {
         })
     }
 
-    /// Opens a live sequential `BitTorrent` stream via `librqbit` and exposes it on a
-    /// localhost HTTP Range endpoint (`http://127.0.0.1:<port>/video`) ready for `ffmpeg`.
-    #[allow(clippy::too_many_lines)]
+    /// Opens a live progressive `BitTorrent` stream via Streamforge and exposes it on a
+    /// localhost HTTP Range endpoint ready for `ffmpeg`.
     pub async fn open_http_stream(
         &self,
         raw_magnet: &str,
         preferred_file_index: Option<usize>,
     ) -> AppResult<TorrentHttpStream> {
-        let parsed = parse_magnet(raw_magnet)?;
-        let session = self.ensure_session().await?;
+        self.open_http_stream_with_peers(raw_magnet, preferred_file_index, Vec::new())
+            .await
+    }
 
-        // Reuse already-managed torrent handle immediately instead of calling `session.add_torrent`
-        // again — `librqbit` unconditionally re-resolves magnet metadata from peers before checking
-        // `AlreadyManaged`, which hangs when our session is already connected to the swarm.
-        let existing_handle = {
+    /// Opens a live progressive `BitTorrent` stream with explicit initial peers (enforcing `NetworkPolicy`).
+    pub async fn open_http_stream_with_peers(
+        &self,
+        raw_magnet: &str,
+        preferred_file_index: Option<usize>,
+        initial_peers: Vec<SocketAddr>,
+    ) -> AppResult<TorrentHttpStream> {
+        let parsed = parse_magnet(raw_magnet)?;
+
+        let existing = {
             let guard = self.managed.lock().await;
             guard.get(&parsed.info_hash).cloned()
         };
 
-        let handle: Arc<ManagedTorrent> = if let Some(h) = existing_handle {
-            h
+        let torrent: Arc<StreamforgeTorrent> = if let Some(t) = existing {
+            t
         } else {
-            let opts = AddTorrentOptions {
-                overwrite: true,
-                only_files: preferred_file_index.map(|i| vec![i]),
-                ..Default::default()
-            };
-            let canonical_magnet = parsed.canonical_uri();
-
-            let response = tokio::time::timeout(
+            let engine = self.build_progressive_engine(Duration::from_secs(45))?;
+            let cancel = CancellationToken::new();
+            let canonical = parsed.canonical_uri();
+            let opened = tokio::time::timeout(
                 Duration::from_secs(45),
-                session.add_torrent(AddTorrent::from_url(&canonical_magnet), Some(opts)),
+                engine.open_magnet(&canonical, initial_peers, &cancel),
             )
             .await
             .map_err(|_| {
+                cancel.cancel();
                 AppError::service_unavailable(
                     "Tempo limite excedido aguardando metadados/peers do torrent",
                 )
@@ -628,104 +663,27 @@ impl TorrentEngine {
             .map_err(|err| {
                 AppError::service_unavailable(format!("Falha ao abrir torrent: {err}"))
             })?;
-
-            let h = match response {
-                AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
-                AddTorrentResponse::ListOnly(_) => {
-                    return Err(AppError::internal(
-                        "Sessão retornou ListOnly inesperadamente",
-                    ));
-                }
-            };
-
-            tokio::time::timeout(Duration::from_secs(45), h.wait_until_initialized())
-                .await
-                .map_err(|_| {
-                    AppError::service_unavailable(
-                        "Tempo limite excedido aguardando inicialização do torrent",
-                    )
-                })?
-                .map_err(|err| {
-                    AppError::service_unavailable(format!("Falha ao inicializar torrent: {err}"))
-                })?;
-
+            let _ = opened.checkpoint_dht(&cancel).await;
+            let opened = Arc::new(opened);
             self.managed
                 .lock()
                 .await
-                .insert(parsed.info_hash.clone(), Arc::clone(&h));
-            h
+                .insert(parsed.info_hash.clone(), Arc::clone(&opened));
+            opened
         };
 
-        self.sync_session_dht_to_sqlite(&session);
-
-        let (chosen_idx, file_name, file_size) = handle
-            .with_metadata(|meta| {
-                if let Some(idx) = preferred_file_index
-                    && let Some(fi) = meta.file_infos.get(idx)
-                {
-                    let name = fi
-                        .relative_filename
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("video")
-                        .to_owned();
-                    return (idx, name, fi.len);
-                }
-
-                // Choose the largest video file, or largest file overall if none have video extensions.
-                let mut best_video: Option<(usize, String, u64)> = None;
-                let mut best_any: Option<(usize, String, u64)> = None;
-                for (idx, fi) in meta.file_infos.iter().enumerate() {
-                    let name = fi
-                        .relative_filename
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("video")
-                        .to_owned();
-                    if is_video_filename(&name) && best_video.as_ref().is_none_or(|b| fi.len > b.2)
-                    {
-                        best_video = Some((idx, name.clone(), fi.len));
-                    }
-                    if best_any.as_ref().is_none_or(|b| fi.len > b.2) {
-                        best_any = Some((idx, name, fi.len));
-                    }
-                }
-                best_video
-                    .or(best_any)
-                    .unwrap_or((0, "video".to_owned(), 0))
-            })
-            .map_err(|err| {
-                AppError::service_unavailable(format!("Metadados indisponíveis: {err}"))
-            })?;
-
-        let enabled_files = {
-            let mut active = self.active_files.lock().await;
-            let set = active.entry(parsed.info_hash.clone()).or_default();
-            set.insert(chosen_idx);
-            set.clone()
-        };
-        if let Err(err) = session.update_only_files(&handle, &enabled_files).await {
-            tracing::warn!(
-                error = %err,
-                info_hash = %parsed.info_hash,
-                chosen_idx,
-                "failed to update torrent only_files selection"
-            );
-        }
-        let _ = session.unpause(&handle).await;
+        let (chosen_idx, file_name, file_size) =
+            select_torrent_file(&torrent, preferred_file_index);
+        let source = TorrentFile::new(Arc::clone(&torrent), chosen_idx)
+            .map_err(crate::infrastructure::streamforge_media::media_error)?;
 
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let source = ManagedRangeSource {
-            handle: Arc::clone(&handle),
-            index: chosen_idx,
-            length: file_size,
-        };
-        let bridge = streamforge_rs::torrent::http::Bridge::start(
+        let bridge = Bridge::start(
             Arc::new(source),
-            streamforge_rs::torrent::http::Config {
+            BridgeConfig {
                 connections: 8,
                 timeout: Duration::from_secs(120),
-                ..streamforge_rs::torrent::http::Config::default()
+                ..BridgeConfig::default()
             },
         )
         .await
@@ -752,9 +710,9 @@ impl TorrentEngine {
             info_hash: parsed.info_hash,
             chosen_idx,
             stop_flag,
+            torrent,
             bridge,
             cleanup: Mutex::new(Some(cleanup)),
-            handle,
         })
     }
 
@@ -766,27 +724,42 @@ impl TorrentEngine {
     }
 }
 
-/// Read-only adapter: `SoundBot` retains secure discovery, file selection and DHT persistence.
-struct ManagedRangeSource {
-    handle: Arc<ManagedTorrent>,
-    index: usize,
-    length: u64,
-}
-impl streamforge_rs::torrent::http::RangeSource for ManagedRangeSource {
-    fn length(&self) -> u64 {
-        self.length
+fn select_torrent_file(
+    torrent: &StreamforgeTorrent,
+    preferred_file_index: Option<usize>,
+) -> (usize, String, u64) {
+    let files = torrent.files();
+    if let Some(idx) = preferred_file_index
+        && let Some(fi) = files.get(idx)
+    {
+        let name = fi
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video")
+            .to_owned();
+        return (fi.index, name, fi.length);
     }
-    fn reader(&self) -> streamforge_rs::torrent::http::ReaderFuture<'_> {
-        Box::pin(async move {
-            let reader = Arc::clone(&self.handle)
-                .stream(self.index)
-                .await
-                .map_err(|_| {
-                    streamforge_rs::Error::Provider("Torrent reader unavailable".into())
-                })?;
-            Ok(Box::new(reader) as Box<dyn streamforge_rs::SeekableRead>)
-        })
+
+    let mut best_video: Option<(usize, String, u64)> = None;
+    let mut best_any: Option<(usize, String, u64)> = None;
+    for fi in files {
+        let name = fi
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video")
+            .to_owned();
+        if is_video_filename(&name) && best_video.as_ref().is_none_or(|b| fi.length > b.2) {
+            best_video = Some((fi.index, name.clone(), fi.length));
+        }
+        if best_any.as_ref().is_none_or(|b| fi.length > b.2) {
+            best_any = Some((fi.index, name, fi.length));
+        }
     }
+    best_video
+        .or(best_any)
+        .unwrap_or((0, "video".to_owned(), 0))
 }
 
 pub fn is_video_filename(name: &str) -> bool {
