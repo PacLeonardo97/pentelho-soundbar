@@ -37,7 +37,7 @@ export function TorrentStats({ videoId }: { videoId: string }) {
 
   return (
     <div
-      className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400 tabular-nums"
+      className="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-400"
       aria-label="Conexão torrent"
     >
       <span>{value.peers} peers</span>
