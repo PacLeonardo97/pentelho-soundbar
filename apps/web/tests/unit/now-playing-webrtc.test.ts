@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { localAudioReducer } from "../../src/features/now-playing/local-volume";
+import {
+  DEFAULT_FLOATING_PREFERENCES,
+  FLOATING_PLAYER_STORAGE_KEY,
+  readFloatingPreferences,
+  snapToCorner,
+} from "../../src/features/now-playing/preferences";
 import {
   buildDisconnectViewerPath,
   createWebRtcViewer,
@@ -8,6 +13,7 @@ import {
   type WebRtcConnectionState,
   type WebRtcRequest,
 } from "../../src/features/now-playing/webrtc";
+import { useFloatingPlayerStore } from "../../src/state/floating-player";
 import type { WebRtcTransport } from "../../src/types/nowPlaying";
 
 const transport: WebRtcTransport = {
@@ -300,22 +306,40 @@ describe("WebRTC path normalization and remote viewer lifecycle", () => {
   });
 });
 
-describe("localAudioReducer", () => {
-  it("clamps volume between 0 and 100 and restores lastAudibleVolume on unmute", () => {
-    const initial = { volume: 70, muted: false, lastAudibleVolume: 70 };
-    const high = localAudioReducer(initial, { type: "setVolume", value: 140 });
-    expect(high.volume).toBe(100);
-    expect(high.lastAudibleVolume).toBe(100);
+describe("FloatingPlayer preferences and corner snap", () => {
+  it("snaps to all four corners based on viewport quadrants", () => {
+    expect(snapToCorner(100, 100, 1000, 800)).toBe("top-left");
+    expect(snapToCorner(900, 100, 1000, 800)).toBe("top-right");
+    expect(snapToCorner(100, 700, 1000, 800)).toBe("bottom-left");
+    expect(snapToCorner(900, 700, 1000, 800)).toBe("bottom-right");
+  });
 
-    const zero = localAudioReducer(high, { type: "setVolume", value: -10 });
-    expect(zero.volume).toBe(0);
-    expect(zero.lastAudibleVolume).toBe(100);
+  it("recovers safely from corrupted localStorage and never persists session state", () => {
+    localStorage.clear();
+    localStorage.setItem(FLOATING_PLAYER_STORAGE_KEY, "{invalid-json");
+    expect(readFloatingPreferences()).toEqual(DEFAULT_FLOATING_PREFERENCES);
 
-    const muted = localAudioReducer(zero, { type: "toggleMute" });
-    expect(muted.muted).toBe(true);
+    localStorage.setItem(
+      FLOATING_PLAYER_STORAGE_KEY,
+      JSON.stringify({ version: 99, corner: "mars", volume: 999 }),
+    );
+    expect(readFloatingPreferences()).toEqual(DEFAULT_FLOATING_PREFERENCES);
 
-    const restored = localAudioReducer(muted, { type: "toggleMute" });
-    expect(restored.muted).toBe(false);
-    expect(restored.volume).toBe(100);
+    useFloatingPlayerStore.getState().resetFromStorage();
+    useFloatingPlayerStore.getState().setVolume(140);
+    expect(useFloatingPlayerStore.getState().preferences.volume).toBe(100);
+    useFloatingPlayerStore.getState().setVolume(-10);
+    expect(useFloatingPlayerStore.getState().preferences.volume).toBe(0);
+    useFloatingPlayerStore.getState().toggleMute();
+    expect(useFloatingPlayerStore.getState().preferences.muted).toBe(true);
+    useFloatingPlayerStore.getState().toggleMute();
+    expect(useFloatingPlayerStore.getState().preferences.muted).toBe(false);
+    expect(useFloatingPlayerStore.getState().preferences.volume).toBe(100);
+
+    useFloatingPlayerStore.getState().dismissSession("sess-secret-123");
+
+    const persisted = localStorage.getItem(FLOATING_PLAYER_STORAGE_KEY) ?? "";
+    expect(persisted).not.toContain("sess-secret-123");
+    expect(persisted).not.toContain("listening");
   });
 });

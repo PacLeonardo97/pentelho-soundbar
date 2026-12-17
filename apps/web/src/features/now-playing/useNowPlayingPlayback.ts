@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { DEBUG } from "../../lib/api";
 import { NOW_PLAYING_DEMO_VIDEO_URL } from "../../mocks/nowPlayingMock";
 import type { NowPlayingSnapshot } from "../../types/nowPlaying";
-import type { LocalAudioPreferences } from "./local-volume";
+import type { FloatingPlayerPreferences } from "./preferences";
 import { createWebRtcViewer } from "./webrtc";
+
+type LocalAudioPreferences = Pick<FloatingPlayerPreferences, "volume" | "muted">;
 
 export type LocalPlaybackState =
   "idle" | "connecting" | "playing" | "buffering" | "blocked" | "error";
