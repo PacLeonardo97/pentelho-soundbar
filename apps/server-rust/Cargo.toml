@@ -17,6 +17,7 @@ base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 curve25519-dalek = "5.1"
 earshot = "2.0"
+futures-core = "0.3"
 hex = "0.4"
 librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
 md-5 = "0.11"

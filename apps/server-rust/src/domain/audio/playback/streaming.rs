@@ -5,16 +5,7 @@ use super::{
 };
 
 #[allow(clippy::too_many_lines)]
-pub(super) async fn stream_opus_to_teamspeak(
-    state: &AppState,
-    audio: &ResolvedAudio,
-) -> AppResult<()> {
-    if !state.teamspeak.status().connected {
-        return Err(AppError::conflict(
-            "Bot desconectado do TeamSpeak para reproduzir áudio",
-        ));
-    }
-
+pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -> AppResult<()> {
     let vol_gain = audio.volume_gain;
     let use_ytdlp_pipe = audio.is_music
         && (audio.input_source.starts_with("http://")
@@ -295,7 +286,7 @@ pub(super) async fn stream_opus_to_teamspeak(
             is_music = audio.is_music,
             use_ytdlp_pipe,
             music_volume = state.playback.status().music_volume,
-            "[DEV][AUDIO] iniciando pipeline Opus para TeamSpeak"
+            "[DEV][AUDIO] iniciando pipeline Opus para distribuidor de mídia"
         );
     }
     let mut clock = AudioFrameClock::new();
@@ -378,19 +369,9 @@ pub(super) async fn stream_opus_to_teamspeak(
             break;
         }
 
-        if let Err(err) = state.teamspeak.send_voice_opus(frame).await {
-            if let Some(ref credits) = pcm_credits {
-                credits.close();
-            }
-            let _ = child.kill().await;
-            if let Some(ref mut dec) = decoder_child {
-                let _ = dec.kill().await;
-            }
-            if let Some(ref mut yt) = ytdlp_child {
-                let _ = yt.kill().await;
-            }
-            return Err(err);
-        }
+        // Platform-agnostic non-blocking N-consumer fan-out (TeamSpeak, Browser, future adapters).
+        // Slow or failing adapters drop on their own bounded queue without stalling playback.
+        let _ = state.media_audio.dispatch_opus_frame(&Arc::from(frame));
 
         if let Some(ref credits) = pcm_credits {
             credits.add_permits(1);

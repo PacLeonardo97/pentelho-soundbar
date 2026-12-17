@@ -60,6 +60,7 @@ const snapshotSchema = z.object({
   hasVideo: z.boolean(),
   listeners: z.number().int().nonnegative(),
   transport: z.unknown(),
+  error: z.string().nullable().optional(),
   startedAt: z.string().nullable(),
   updatedAt: z.string(),
 });

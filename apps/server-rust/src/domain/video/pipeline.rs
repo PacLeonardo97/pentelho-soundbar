@@ -20,7 +20,7 @@ use crate::config::constants::{
     VIDEO_DEFAULT_BITRATE_KBPS, VIDEO_DEFAULT_FPS, VIDEO_DEFAULT_HEIGHT, VIDEO_DEFAULT_WIDTH,
 };
 use crate::domain::audio::{clock::AudioFrameClock, pcm::apply_pcm_volume};
-use crate::infrastructure::teamspeak::webrtc_publisher::WebRtcPublisher;
+use crate::infrastructure::media::webrtc_publisher::WebRtcPublisher;
 use crate::shared::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy)]

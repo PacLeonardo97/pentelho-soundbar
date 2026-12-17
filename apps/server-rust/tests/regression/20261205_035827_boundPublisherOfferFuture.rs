@@ -2,7 +2,7 @@
 //! parent signaling task, triggering the existing large-future Clippy gate.
 //! Expected: retain at most 8 KiB at the application boundary without disabling lint.
 //! Reproduction: construct, but do not poll, an offer; no sockets are opened.
-use soundbot_server::infrastructure::teamspeak::webrtc_publisher::{IceConfig, WebRtcPublisher};
+use soundbot_server::infrastructure::media::webrtc_publisher::{IceConfig, WebRtcPublisher};
 
 #[test]
 fn retains_bounded_offer_state_at_the_application_boundary() {

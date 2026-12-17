@@ -10,6 +10,10 @@ use crate::config::env::Environment;
 use crate::domain::audio::playback::PlaybackManager;
 use crate::domain::auth::AuthService;
 use crate::domain::auto_channel::AutoChannelManager;
+use crate::domain::media::{
+    AudioDistributor, BrowserAudioAdapter, VideoDistributor, VideoOutputAdapter,
+};
+use crate::domain::now_playing::NowPlayingService;
 use crate::domain::prefetch::MediaPrefetchService;
 use crate::domain::queue::QueueManager;
 use crate::domain::torrent::engine::TorrentEngine;
@@ -18,10 +22,12 @@ use crate::domain::voice::service::VoiceTriggerService;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::diagnostics::DiagnosticsService;
 use crate::infrastructure::repositories::settings::SettingsService;
+use crate::infrastructure::teamspeak::audio_adapter::TeamSpeakAudioAdapter;
 use crate::infrastructure::teamspeak::client::TeamSpeakManager;
+use crate::infrastructure::teamspeak::video_adapter::TeamSpeakVideoAdapter;
 use crate::interfaces::http::{
-    audio, auth, diagnostics, events, health, history, middleware, music, queue, settings,
-    soundboard, teamspeak, video, voice_triggers,
+    audio, auth, diagnostics, events, health, history, middleware, music, now_playing, queue,
+    settings, soundboard, teamspeak, video, voice_triggers,
 };
 use crate::interfaces::ws::{self, WsEnvelope};
 use crate::shared::error::AppResult;
@@ -40,7 +46,11 @@ pub struct AppState {
     pub auto_channel: AutoChannelManager,
     pub queue: QueueManager,
     pub playback: PlaybackManager,
+    pub media_audio: AudioDistributor,
+    pub media_video: VideoDistributor,
+    pub now_playing: NowPlayingService,
     pub video_player: VideoPlayerService,
+    pub teamspeak_video: TeamSpeakVideoAdapter,
     pub torrent: TorrentEngine,
     pub prefetch: MediaPrefetchService,
     pub voice: VoiceTriggerService,
@@ -71,12 +81,19 @@ impl AppState {
         let teamspeak = TeamSpeakManager::new();
         let queue = QueueManager::new(db.clone());
         let playback = PlaybackManager::new(db.clone(), app_cfg.volume, app_cfg.music_volume);
+        let now_playing = NowPlayingService::new();
+        let media_audio = AudioDistributor::new();
+        media_audio.register(Arc::new(TeamSpeakAudioAdapter::new(teamspeak.clone())));
+        media_audio.register(Arc::new(BrowserAudioAdapter::new(now_playing.clone())));
         let video_player = VideoPlayerService::new(app_cfg.video_enabled, app_cfg.music_volume);
         let torrent = TorrentEngine::new(db.clone());
         let _ = torrent.restore_dht_nodes();
         let prefetch = MediaPrefetchService::new();
         let voice = VoiceTriggerService::new(db.clone(), &env.storage.data_root);
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
+        let teamspeak_video = TeamSpeakVideoAdapter::new(teamspeak.clone(), ws_tx.clone());
+        let media_video = VideoDistributor::new();
+        media_video.register(Arc::new(teamspeak_video.clone()) as Arc<dyn VideoOutputAdapter>);
         let diagnostic_tx = ws_tx.clone();
         voice.set_diagnostic_observer(move |diagnostic, fallback_provider| {
             let _ = diagnostic_tx.send(WsEnvelope::new(
@@ -97,7 +114,11 @@ impl AppState {
             auto_channel,
             queue,
             playback,
+            media_audio,
+            media_video,
+            now_playing,
             video_player,
+            teamspeak_video,
             torrent,
             prefetch,
             voice,
@@ -107,7 +128,35 @@ impl AppState {
     }
 
     pub fn broadcast(&self, event_type: impl Into<String>, payload: serde_json::Value) {
-        let _ = self.ws_tx.send(WsEnvelope::new(event_type, payload));
+        let event_name = event_type.into();
+        if event_name == "playback.progress"
+            && let Some(progress_ms) = payload
+                .get("progressMs")
+                .and_then(serde_json::Value::as_u64)
+        {
+            let duration_ms = payload
+                .get("durationMs")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&d| d > 0);
+            self.now_playing
+                .update_audio_progress(progress_ms, duration_ms);
+        } else if event_name == "video:progress"
+            && let Some(pos_secs) = payload.get("position").and_then(serde_json::Value::as_f64)
+            && pos_secs.is_finite()
+            && pos_secs >= 0.0
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let position_ms = (pos_secs * 1000.0).round() as u64;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let duration_ms = payload
+                .get("duration")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .map(|d| (d * 1000.0).round() as u64);
+            self.now_playing
+                .update_video_progress(position_ms, duration_ms);
+        }
+        let _ = self.ws_tx.send(WsEnvelope::new(event_name, payload));
     }
 }
 
@@ -227,6 +276,12 @@ impl AppState {
         diagnostics::export_diagnostics,
         diagnostics::get_prometheus_metrics,
         diagnostics::get_otel_metrics,
+        now_playing::get_now_playing,
+        now_playing::stream_now_playing_audio,
+        now_playing::create_video_offer,
+        now_playing::apply_video_answer,
+        now_playing::add_video_ice_candidate,
+        now_playing::remove_video_viewer,
     ),
     components(schemas(
         health::HealthResponse,
@@ -257,6 +312,13 @@ impl AppState {
         crate::infrastructure::repositories::soundboard::Command,
         crate::shared::pagination::PaginationMeta,
         crate::shared::error::ErrorBody,
+        crate::domain::now_playing::NowPlayingMediaType,
+        crate::domain::now_playing::NowPlayingState,
+        crate::domain::now_playing::NowPlayingTransport,
+        crate::domain::now_playing::NowPlayingSnapshot,
+        now_playing::BrowserVideoOfferResponse,
+        now_playing::BrowserVideoAnswerRequest,
+        now_playing::BrowserVideoIceRequest,
     )),
     info(
         title = "SoundBot API (Rust)",
@@ -281,6 +343,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(video::routes())
         .merge(voice_triggers::routes())
         .merge(diagnostics::routes())
+        .merge(now_playing::routes())
         .route_layer(axum_mw::from_fn_with_state(
             state.clone(),
             middleware::require_auth,

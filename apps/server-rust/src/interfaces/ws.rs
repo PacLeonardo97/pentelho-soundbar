@@ -95,6 +95,14 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
         }
     }
 
+    let initial_now_playing =
+        WsEnvelope::new("now_playing.updated", json!(state.now_playing.snapshot()));
+    if let Ok(text) = serde_json::to_string(&initial_now_playing)
+        && socket.send(Message::Text(text.into())).await.is_err()
+    {
+        return;
+    }
+
     let initial_prefetch = WsEnvelope::new(
         "prefetch.status",
         state

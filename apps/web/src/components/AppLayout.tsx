@@ -9,7 +9,6 @@ import {
   Mic2,
   Play,
   Plug,
-  Radio,
   Settings,
   Users,
   Video,
@@ -18,26 +17,27 @@ import { useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 
 import { usePlaybackEvents } from "../hooks/usePlaybackEvents";
-import { api } from "../lib/api";
+import { api, DEBUG } from "../lib/api";
 import { cx } from "../lib/class-names";
 import { Commands } from "../pages/commands";
 import { Dashboard } from "../pages/dashboard";
 import { Diagnostics } from "../pages/diagnostics";
 import { History as HistoryList } from "../pages/history";
 import { Music } from "../pages/music";
-import { NowPlaying } from "../pages/now-playing";
 import { Settings as SettingsView } from "../pages/settings";
 import { Sounds } from "../pages/sounds";
 import { TeamSpeak } from "../pages/teamspeak";
 import { Videos } from "../pages/videos";
 import { VoiceTriggers } from "../pages/voice-triggers";
+import { FloatingDebugControls } from "./nowPlaying/FloatingDebugControls";
+import { FloatingMediaPlayer } from "./nowPlaying/FloatingMediaPlayer";
+import { FloatingPlayerHeaderTrigger } from "./nowPlaying/FloatingPlayerHeaderTrigger";
 import { Button } from "./ui";
 
 const SIDEBAR_STORAGE_KEY = "soundbot:sidebar:open";
 
 const navItems = [
   ["/", "Dashboard", Activity],
-  ["/now-playing", "Agora tocando", Radio],
   ["/sounds", "Soundboard", AudioLines],
   ["/music", "Music Player", Play],
   ["/videos", "Vídeos", Video],
@@ -288,15 +288,18 @@ export function AppLayout() {
               <span className="truncate">Painel de controle</span>
             </div>
 
-            <span className="flex shrink-0 items-center gap-2">
-              <Plug size={15} />
-              TeamSpeak 6
-            </span>
+            <div className="flex shrink-0 items-center gap-3">
+              {DEBUG && <FloatingDebugControls />}
+              <FloatingPlayerHeaderTrigger />
+              <span className="flex shrink-0 items-center gap-2">
+                <Plug size={15} />
+                TeamSpeak 6
+              </span>
+            </div>
           </header>
 
           <Routes>
             <Route path="/" element={<Dashboard />} />
-            <Route path="/now-playing" element={<NowPlaying />} />
             <Route path="/sounds" element={<Sounds />} />
             <Route path="/music" element={<Music />} />
             <Route path="/videos" element={<Videos />} />
@@ -309,6 +312,8 @@ export function AppLayout() {
           </Routes>
         </div>
       </main>
+
+      <FloatingMediaPlayer />
     </div>
   );
 }

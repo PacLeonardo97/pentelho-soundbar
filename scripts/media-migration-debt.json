@@ -15,8 +15,8 @@
     },
     "src/domain/video/pipeline.rs": {
       "rules": ["media-process", "media-socket"],
-      "sha256": "9cfb71936641493f0d58fe13767e2c240e5253a19dc7c3bd6e4d93897ca8d23d",
-      "reason": "Published FFmpeg APIs lack continuous mixed PCM/RTP output, pipe input, runtime gain and validated hardware segments.",
+      "sha256": "4efcccc3059ca71d957a1498ed3ad535163169125ebdcf8feaaedc746213fedb",
+      "reason": "Published FFmpeg APIs lack continuous mixed PCM/RTP output, pipe input, runtime gain and validated hardware segments. Reviewed 2026-12-17: updated WebRtcPublisher import from infrastructure::teamspeak to platform-agnostic infrastructure::media; FFmpeg/UDP debt unchanged.",
       "remove_when": "Library owns supervised mixed-output sessions and media pacing; application retains control orchestration only."
     },
     "src/domain/video/rtp_continuity.rs": {
@@ -33,8 +33,8 @@
     },
     "src/domain/audio/playback/streaming.rs": {
       "rules": ["media-process"],
-      "sha256": "a36ffe1cc4a955ee8cc15d15f2decf71a2685638df7587c19a553ee3760f2303",
-      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved.",
+      "sha256": "5efa5ec23d35a89cda68242389b321b8449ea510df28f696b2f1c7027f679711",
+      "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved. Reviewed 2026-12-17: removed TeamSpeak connection requirement and delegated Opus frame fan-out to platform-agnostic AudioDistributor; FFmpeg process debt unchanged.",
       "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
     },
     "src/domain/torrent/engine/dht.rs": {

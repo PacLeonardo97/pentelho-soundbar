@@ -1,10 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::Mutex;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -13,17 +12,13 @@ use crate::config::constants::{
     VIDEO_DEFAULT_BITRATE_KBPS, VIDEO_DEFAULT_FPS, VIDEO_DEFAULT_HEIGHT, VIDEO_DEFAULT_WIDTH,
 };
 use crate::domain::audio::playback::RepeatMode;
+use crate::domain::media::VideoSessionInfo;
 use crate::domain::prefetch::{PrefetchedVideoMedia, video_prefetch_key};
 use crate::domain::torrent::engine::{TorrentHttpStream, TorrentPlaybackMetrics};
+use crate::infrastructure::media::webrtc_publisher::{ConsumerKind, IceConfig, WebRtcPublisher};
 use crate::infrastructure::music_provider::normalize_youtube_video_url;
 use crate::infrastructure::repositories::queue::MediaQueueRepository;
 use crate::infrastructure::repositories::video::{VideoItem, VideoRepository};
-use crate::infrastructure::teamspeak::stream_signaling::{
-    ParsedSignal, StreamNotification, build_respond_join_stream_cmd, build_setup_stream_cmd,
-    build_stop_stream_cmd, build_stream_signaling_cmd, encode_ice_candidate_signal,
-    parse_signaling_json,
-};
-use crate::infrastructure::teamspeak::webrtc_publisher::{IceConfig, WebRtcPublisher};
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::security::assert_scoped_path;
 
@@ -58,12 +53,9 @@ pub struct VideoPlaybackStatus {
     pub torrent: Option<TorrentPlaybackMetrics>,
 }
 
-type IceCandidateEvent = (u64, String, Option<String>, Option<u16>);
-
 struct ActiveBroadcast {
-    stream_id: Option<String>,
+    session_id: String,
     publisher: Arc<WebRtcPublisher>,
-    ice_tx: mpsc::UnboundedSender<IceCandidateEvent>,
     stop_flag: Arc<AtomicBool>,
     history_id: String,
     controls: super::pipeline::PipelineHandle,
@@ -73,7 +65,6 @@ struct ActiveBroadcast {
 pub struct VideoPlayerService {
     inner: Arc<RwLock<VideoPlaybackStatus>>,
     session: Arc<Mutex<Option<ActiveBroadcast>>>,
-    started_tx: Arc<Mutex<Option<oneshot::Sender<String>>>>,
 }
 
 impl VideoPlayerService {
@@ -95,7 +86,6 @@ impl VideoPlayerService {
                 torrent: None,
             })),
             session: Arc::new(Mutex::new(None)),
-            started_tx: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -123,8 +113,9 @@ impl VideoPlayerService {
         guard.clone()
     }
 
-    /// Resolves the media source, publishes a `TeamSpeak` 6 screen-share stream (`setupstream`),
-    /// attaches a WebRTC VP8+Opus publisher, and starts `ffmpeg` RTP streaming.
+    /// Resolves the media source, starts the platform-agnostic `StreamForge` WebRTC VP8+Opus
+    /// pipeline, publishes the session for browser/app consumers, and attaches `TeamSpeak` 6
+    /// as an independent, fault-isolated output adapter.
     #[allow(clippy::too_many_lines)]
     pub async fn start_broadcast(
         &self,
@@ -140,35 +131,54 @@ impl VideoPlayerService {
         // Stop any existing broadcast cleanly before starting a new one.
         let _ = self.stop_broadcast(state).await;
 
-        // Immediately enter Connecting state for torrents so the UI displays live swarm status
-        // while metadata/peers are being resolved.
-        if video.provider == "torrent" && state.teamspeak.status().connected {
-            let initial_metrics = TorrentPlaybackMetrics {
+        let initial_torrent_metrics =
+            (video.provider == "torrent").then(|| TorrentPlaybackMetrics {
                 swarm: "resolving_metadata".to_owned(),
                 ..Default::default()
-            };
-            {
-                let mut guard = self
-                    .inner
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.current_video = Some(video.clone());
-                guard.duration = if video.duration > 0.0 {
-                    Some(video.duration)
-                } else {
-                    None
-                };
-                guard.seekable = video.duration > 0.0;
-                guard.position = 0.0;
-                guard.viewers = 0;
-                guard.state = VideoPlayerState::Connecting;
-                guard.torrent = Some(initial_metrics.clone());
-            }
-            broadcast_video_state(state, &self.status());
-            broadcast_torrent_metrics(state, &video.id, &initial_metrics);
+            });
+        {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.current_video = Some(video.clone());
+            guard.duration = (video.duration > 0.0).then_some(video.duration);
+            guard.seekable = video.duration > 0.0;
+            guard.position = 0.0;
+            guard.viewers = 0;
+            guard.state = VideoPlayerState::Connecting;
+            guard.torrent.clone_from(&initial_torrent_metrics);
         }
+        broadcast_video_state(state, &self.status());
+        if let Some(ref metrics) = initial_torrent_metrics {
+            broadcast_torrent_metrics(state, &video.id, metrics);
+        }
+        let np_connecting =
+            state
+                .now_playing
+                .start_video_session(crate::domain::now_playing::VideoSessionMeta {
+                    title: video.title.clone(),
+                    source: video.provider.clone(),
+                    requested_by: None,
+                    duration_ms: secs_to_ms_opt(video.duration),
+                    state: crate::domain::now_playing::NowPlayingState::Connecting,
+                    transport_ready: false,
+                });
+        state.broadcast("now_playing.started", json!(np_connecting));
 
-        let media_source = resolve_broadcast_media(state, &video).await?;
+        let media_source = match resolve_broadcast_media(state, &video).await {
+            Ok(source) => source,
+            Err(error) => {
+                let err_msg = error.to_string();
+                let np_end = state.now_playing.end_video_session(Some(err_msg.clone()));
+                state.broadcast(
+                    "now_playing.error",
+                    json!({ "error": err_msg, "snapshot": np_end }),
+                );
+                state.broadcast("now_playing.ended", json!(np_end));
+                return Err(error);
+            }
+        };
         let live_torrent_metrics = match &media_source {
             BroadcastMediaSource::TorrentStream(stream) => Some(stream.metrics()),
             _ => None,
@@ -177,10 +187,7 @@ impl VideoPlayerService {
             self.update_torrent_metrics(Some(metrics.clone()));
             broadcast_torrent_metrics(state, &video.id, metrics);
         }
-        // Torrent metadata initially has no duration. Probe only the application's
-        // own Range endpoint, never a URL supplied directly by the caller.
         if video.duration <= 0.0
-            && state.teamspeak.status().connected
             && let BroadcastMediaSource::TorrentStream(stream) = &media_source
         {
             match stream.probe().await {
@@ -194,78 +201,8 @@ impl VideoPlayerService {
         }
         let history_id = record_video_history_start(state, &video);
 
-        // If bot is not connected to TeamSpeak, update state cleanly without crashing HTTP tests.
-        if !state.teamspeak.status().connected {
-            let status = self.start(video.clone());
-            broadcast_video_state(state, &status);
-            state.broadcast("video:started", json!(video));
-            return Ok(status);
-        }
-
-        {
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.current_video = Some(video.clone());
-            guard.duration = if video.duration > 0.0 {
-                Some(video.duration)
-            } else {
-                None
-            };
-            guard.seekable = video.duration > 0.0;
-            guard.position = 0.0;
-            guard.viewers = 0;
-            guard.state = VideoPlayerState::Connecting;
-            guard.torrent = live_torrent_metrics;
-        }
-        broadcast_video_state(state, &self.status());
-
-        let (tx, rx) = oneshot::channel::<String>();
-        *self.started_tx.lock().await = Some(tx);
-
-        let bitrate_bps = VIDEO_DEFAULT_BITRATE_KBPS.saturating_mul(1000);
-        let setup_cmd = build_setup_stream_cmd(&video.title, bitrate_bps, true)?;
-        state.teamspeak.exec_raw_command(setup_cmd).await?;
-
-        let Ok(Ok(stream_id)) = tokio::time::timeout(Duration::from_secs(8), rx).await else {
-            *self.started_tx.lock().await = None;
-            finish_video_history(
-                state,
-                &history_id,
-                "error",
-                Some("Timeout aguardando notifystreamstarted do TeamSpeak 6"),
-            );
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.state = VideoPlayerState::Error;
-            drop(guard);
-            broadcast_video_state(state, &self.status());
-            return Err(AppError::service_unavailable(
-                "Servidor TeamSpeak 6 não confirmou setupstream (verifique se o servidor suporta STREAM_P2P)",
-            ));
-        };
-
         let publisher = Arc::new(WebRtcPublisher::new(IceConfig::from_env(&state.env)));
-        let (ice_tx, mut ice_rx) = mpsc::unbounded_channel::<IceCandidateEvent>();
         let stop_flag = Arc::new(AtomicBool::new(false));
-
-        // Forward gathered ICE candidates over TeamSpeak 6 `streamsignaling`.
-        let ice_state = state.clone();
-        let ice_stream_id = stream_id.clone();
-        tokio::spawn(async move {
-            while let Some((viewer_id, candidate, sdp_mid, sdp_mline_index)) = ice_rx.recv().await {
-                let payload =
-                    encode_ice_candidate_signal(&candidate, sdp_mid.as_deref(), sdp_mline_index);
-                if let Ok(cmd) = build_stream_signaling_cmd(&ice_stream_id, viewer_id, &payload)
-                    && let Err(err) = ice_state.teamspeak.exec_raw_command(cmd).await
-                {
-                    tracing::warn!(error = %err, viewer_id, "failed to send ICE candidate via TS6");
-                }
-            }
-        });
 
         let controls = super::pipeline::spawn_pipeline(
             state.clone(),
@@ -279,9 +216,6 @@ impl VideoPlayerService {
             Ok(controls) => controls,
             Err(error) => {
                 stop_flag.store(true, Ordering::SeqCst);
-                if let Ok(cmd) = build_stop_stream_cmd(&stream_id) {
-                    let _ = state.teamspeak.exec_raw_command(cmd).await;
-                }
                 finish_video_history(state, &history_id, "error", Some(&error.to_string()));
                 let mut status = self.stop();
                 self.inner
@@ -291,225 +225,87 @@ impl VideoPlayerService {
                 status.state = VideoPlayerState::Error;
                 broadcast_video_state(state, &status);
                 state.broadcast("video:error", json!({"error":error.to_string()}));
+                let np_end = state.now_playing.end_video_session(Some(error.to_string()));
+                state.broadcast(
+                    "now_playing.error",
+                    json!({ "error": error.to_string(), "snapshot": np_end }),
+                );
+                state.broadcast("now_playing.ended", json!(np_end));
                 return Err(error);
             }
         };
+        let np_snap = state.now_playing.activate_video_transport(
+            crate::domain::now_playing::VideoSessionMeta {
+                title: video.title.clone(),
+                source: video.provider.clone(),
+                requested_by: None,
+                duration_ms: secs_to_ms_opt(video.duration),
+                state: crate::domain::now_playing::NowPlayingState::Playing,
+                transport_ready: true,
+            },
+        );
+        let session_id = np_snap
+            .session_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         *self.session.lock().await = Some(ActiveBroadcast {
-            stream_id: Some(stream_id.clone()),
-            publisher,
-            ice_tx,
+            session_id: session_id.clone(),
+            publisher: Arc::clone(&publisher),
             stop_flag,
             history_id,
             controls,
         });
 
-        let video_id = video.id.clone();
         let status = self.start(video.clone());
-        state.broadcast(
-            "video:published",
-            json!({ "videoId": video_id, "streamId": stream_id }),
-        );
+        state.broadcast("now_playing.updated", json!(np_snap));
         broadcast_video_state(state, &status);
         state.broadcast("video:started", json!(video));
+        state.media_video.notify_session_started(VideoSessionInfo {
+            session_id,
+            title: video.title,
+            publisher,
+        });
         state.prefetch.sync(state);
         Ok(status)
     }
 
-    /// Handles incoming `TeamSpeak` 6 stream notifications (`notifystreamstarted`,
-    /// `notifyjoinstreamrequest`, `notifystreamsignaling`, `notifystreamclientleft`, `notifystreamstopped`).
-    #[allow(clippy::too_many_lines)]
-    pub async fn handle_stream_notification(&self, state: &AppState, notif: StreamNotification) {
-        match notif {
-            StreamNotification::StreamStarted {
-                stream_id,
-                owner_client_id,
-                ..
-            } => {
-                let own_clid = u64::from(state.teamspeak.client_id());
-                if (own_clid == 0 || owner_client_id == own_clid || owner_client_id == 0)
-                    && let Some(tx) = self.started_tx.lock().await.take()
-                {
-                    let _ = tx.send(stream_id);
-                }
-            }
-            StreamNotification::JoinStreamRequest {
-                stream_id,
-                viewer_client_id,
-                is_remove,
-                ..
-            } => {
-                let active = {
-                    let guard = self.session.lock().await;
-                    guard.as_ref().and_then(|s| {
-                        if s.stream_id.as_deref() == Some(stream_id.as_str()) {
-                            Some((Arc::clone(&s.publisher), s.ice_tx.clone()))
-                        } else {
-                            None
-                        }
-                    })
-                };
-                let Some((publisher, ice_tx)) = active else {
-                    return;
-                };
-                if is_remove {
-                    tracing::info!(viewer_client_id, %stream_id, "TS6 viewer withdrew stream join");
-                    publisher.remove_viewer(viewer_client_id).await;
-                } else {
-                    tracing::info!(viewer_client_id, %stream_id, "TS6 viewer requested to watch stream");
-                    match publisher
-                        .create_offer_for_viewer_with_ice(viewer_client_id, Some(ice_tx))
-                        .await
-                    {
-                        Ok(offer_sdp) => {
-                            tracing::info!(
-                                viewer_client_id,
-                                sdp_bytes = offer_sdp.len(),
-                                "sending respondjoinstreamrequest with WebRTC SDP offer"
-                            );
-                            match build_respond_join_stream_cmd(
-                                &stream_id,
-                                viewer_client_id,
-                                &offer_sdp,
-                                true,
-                            ) {
-                                Ok(cmd) => match state.teamspeak.exec_raw_command(cmd).await {
-                                    Ok(()) => {
-                                        if let Err(error) =
-                                            publisher.publish_ice_candidates(viewer_client_id).await
-                                        {
-                                            tracing::warn!(%error, viewer_client_id, "failed to send gathered ICE candidates after offer");
-                                        }
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(error = %err, viewer_client_id, "failed to send respondjoinstreamrequest");
-                                    }
-                                },
-                                Err(err) => {
-                                    tracing::warn!(error = %err, viewer_client_id, "respondjoinstreamrequest exceeded TS6 line limit");
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, viewer_client_id, "failed to create WebRTC offer for viewer");
-                            if let Ok(cmd) = build_respond_join_stream_cmd(
-                                &stream_id,
-                                viewer_client_id,
-                                "",
-                                false,
-                            ) {
-                                let _ = state.teamspeak.exec_raw_command(cmd).await;
-                            }
-                        }
-                    }
-                }
-                let viewers = publisher.viewer_count().await;
-                {
-                    let mut guard = self
-                        .inner
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.viewers = viewers;
-                }
-                state.broadcast("video:viewers", json!({ "viewers": viewers }));
-                broadcast_video_state(state, &self.status());
-            }
-            StreamNotification::StreamSignaling {
-                stream_id,
-                from_client_id,
-                json: raw_json,
-            } => {
-                let publisher = {
-                    let guard = self.session.lock().await;
-                    guard.as_ref().and_then(|s| {
-                        if s.stream_id.as_deref() == Some(stream_id.as_str()) {
-                            Some(Arc::clone(&s.publisher))
-                        } else {
-                            None
-                        }
-                    })
-                };
-                let Some(publisher) = publisher else {
-                    return;
-                };
-                match parse_signaling_json(&raw_json) {
-                    ParsedSignal::Answer(sdp) => {
-                        if let Err(err) = publisher.set_remote_answer(from_client_id, sdp).await {
-                            tracing::warn!(error = %err, from_client_id, "failed to apply viewer SDP answer");
-                        }
-                    }
-                    ParsedSignal::IceCandidate {
-                        candidate,
-                        sdp_mid,
-                        sdp_mline_index,
-                    } => {
-                        if let Err(err) = publisher
-                            .add_ice_candidate(from_client_id, candidate, sdp_mid, sdp_mline_index)
-                            .await
-                        {
-                            tracing::debug!(error = %err, from_client_id, "failed to add viewer ICE candidate");
-                        }
-                    }
-                    ParsedSignal::Unknown => {}
-                }
-            }
-            StreamNotification::StreamClientLeft {
-                stream_id,
-                viewer_client_id,
-            } => {
-                let publisher = {
-                    let guard = self.session.lock().await;
-                    guard.as_ref().and_then(|s| {
-                        if s.stream_id.as_deref() == Some(stream_id.as_str()) {
-                            Some(Arc::clone(&s.publisher))
-                        } else {
-                            None
-                        }
-                    })
-                };
-                if let Some(publisher) = publisher {
-                    publisher.remove_viewer(viewer_client_id).await;
-                    let viewers = publisher.viewer_count().await;
-                    {
-                        let mut guard = self
-                            .inner
-                            .write()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        guard.viewers = viewers;
-                    }
-                    state.broadcast("video:viewers", json!({ "viewers": viewers }));
-                    broadcast_video_state(state, &self.status());
-                }
-            }
-            StreamNotification::StreamStopped { stream_id, .. } => {
-                let matches = {
-                    let guard = self.session.lock().await;
-                    guard
-                        .as_ref()
-                        .is_some_and(|s| s.stream_id.as_deref() == Some(stream_id.as_str()))
-                };
-                if matches {
-                    let _ = self.stop_broadcast(state).await;
-                }
-            }
-            StreamNotification::StreamInfo { .. } => {}
+    /// Synchronizes total and per-consumer viewer counts after any adapter joins or leaves.
+    pub async fn sync_viewer_counts(&self, state: &AppState, publisher: &WebRtcPublisher) {
+        let total_viewers = publisher.viewer_count().await;
+        let browser_viewers = publisher.viewer_count_by(ConsumerKind::Browser);
+        {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.viewers = total_viewers;
         }
+        let status = self.status();
+        let _ = state.now_playing.update_video_state(
+            map_video_state(status.state),
+            secs_to_ms_opt(status.position),
+            status.duration.and_then(secs_to_ms_opt),
+            Some(browser_viewers),
+        );
+        state.broadcast("video:viewers", json!({ "viewers": total_viewers }));
+        broadcast_video_state(state, &status);
     }
 
     pub async fn stop_broadcast(&self, state: &AppState) -> VideoPlaybackStatus {
         let active = self.session.lock().await.take();
         if let Some(session) = active {
+            state
+                .media_video
+                .notify_session_ended(&session.session_id)
+                .await;
             let _ = session.controls.stop().await;
             session.stop_flag.store(true, Ordering::SeqCst);
-            if let Some(ref stream_id) = session.stream_id
-                && state.teamspeak.status().connected
-                && let Ok(cmd) = build_stop_stream_cmd(stream_id)
-            {
-                let _ = state.teamspeak.exec_raw_command(cmd).await;
-            }
             session.publisher.close_all().await;
             finish_video_history(state, &session.history_id, "stopped", None);
         }
         let status = self.stop();
+        let np_end = state.now_playing.end_video_session(None);
+        state.broadcast("now_playing.ended", json!(np_end));
         broadcast_video_state(state, &status);
         state.broadcast("video:stopped", json!({}));
         status
@@ -562,6 +358,14 @@ impl VideoPlayerService {
         }
         let status = self.status();
         broadcast_video_state(state, &status);
+        if let Some(np_snap) = state.now_playing.update_video_state(
+            map_video_state(status.state),
+            secs_to_ms_opt(status.position),
+            status.duration.and_then(secs_to_ms_opt),
+            Some(status.viewers),
+        ) {
+            state.broadcast("now_playing.updated", json!(np_snap));
+        }
         match command {
             super::pipeline::Control::Pause=>state.broadcast("video:paused",json!(status)),
             super::pipeline::Control::Resume=>state.broadcast("video:resumed",json!(status)),
@@ -630,13 +434,11 @@ impl VideoPlayerService {
             return;
         };
         flag.store(true, Ordering::SeqCst);
+        state
+            .media_video
+            .notify_session_ended(&session.session_id)
+            .await;
         session.publisher.close_all().await;
-        if let Some(id) = session.stream_id
-            && state.teamspeak.status().connected
-            && let Ok(cmd) = build_stop_stream_cmd(&id)
-        {
-            let _ = state.teamspeak.exec_raw_command(cmd).await;
-        }
         finish_video_history(
             state,
             history,
@@ -649,6 +451,7 @@ impl VideoPlayerService {
         );
         let video = self.status().current_video;
         let mut status = self.stop();
+        let np_end = state.now_playing.end_video_session(error.clone());
         if let Some(error) = error {
             tracing::warn!(%error, "Video pipeline failed");
             self.inner
@@ -657,10 +460,16 @@ impl VideoPlayerService {
                 .state = VideoPlayerState::Error;
             status.state = VideoPlayerState::Error;
             state.broadcast("video:error", json!({"error":error}));
+            state.broadcast(
+                "now_playing.error",
+                json!({ "error": error, "snapshot": np_end }),
+            );
+            state.broadcast("now_playing.ended", json!(np_end));
             broadcast_video_state(state, &status);
             state.prefetch.sync(state);
         } else {
             state.broadcast("video:ended", json!(video));
+            state.broadcast("now_playing.ended", json!(np_end));
             broadcast_video_state(state, &status);
             // Automatically advance to the next queued video (consuming any prefetched stream).
             if let Ok(Some(next_record)) =
@@ -696,6 +505,78 @@ impl VideoPlayerService {
         guard.seekable = false;
         guard.torrent = None;
         guard.clone()
+    }
+
+    /// Creates a browser WebRTC SDP offer reusing the active `StreamForge` video publisher.
+    /// Browser viewer IDs live in an isolated high-bit namespace (`1 << 62`) so they never
+    /// collide with `TeamSpeak` client IDs or interfere with `TeamSpeak` signaling.
+    pub async fn create_browser_offer(&self, state: &AppState) -> AppResult<(String, u64, String)> {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return Err(AppError::conflict(
+                "Nenhuma transmissão de vídeo ativa para o navegador",
+            ));
+        };
+        let viewer_id = state.now_playing.next_browser_viewer_id();
+        let offer_sdp = publisher
+            .create_offer_for_consumer(viewer_id, ConsumerKind::Browser, None)
+            .await?;
+        self.sync_viewer_counts(state, &publisher).await;
+        let session_id = state.now_playing.snapshot().session_id.unwrap_or_default();
+        Ok((session_id, viewer_id, offer_sdp))
+    }
+
+    /// Applies the browser's SDP answer for an existing browser WebRTC viewer.
+    pub async fn apply_browser_answer(&self, viewer_id: u64, answer_sdp: String) -> AppResult<()> {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return Err(AppError::conflict(
+                "Nenhuma transmissão de vídeo ativa para aplicar resposta SDP",
+            ));
+        };
+        publisher.set_remote_answer(viewer_id, answer_sdp).await
+    }
+
+    /// Adds a browser trickle ICE candidate to the active `StreamForge` publisher.
+    pub async fn add_browser_ice_candidate(
+        &self,
+        viewer_id: u64,
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_mline_index: Option<u16>,
+    ) -> AppResult<()> {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return Err(AppError::conflict(
+                "Nenhuma transmissão de vídeo ativa para candidato ICE",
+            ));
+        };
+        publisher
+            .add_ice_candidate(viewer_id, candidate, sdp_mid, sdp_mline_index)
+            .await
+    }
+
+    /// Disconnects a browser WebRTC viewer and releases its peer connection resources.
+    pub async fn remove_browser_viewer(&self, state: &AppState, viewer_id: u64) -> usize {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        let Some(publisher) = publisher else {
+            return 0;
+        };
+        publisher.remove_viewer(viewer_id).await;
+        self.sync_viewer_counts(state, &publisher).await;
+        publisher.viewer_count_by(ConsumerKind::Browser)
     }
 
     pub fn set_repeat(&self, repeat: Option<RepeatMode>) -> VideoPlaybackStatus {
@@ -859,6 +740,23 @@ fn broadcast_video_state(state: &AppState, status: &VideoPlaybackStatus) {
             obj.insert("state".to_owned(), json!(s.to_ascii_lowercase()));
         }
         state.broadcast("video:state", val);
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn secs_to_ms_opt(secs: f64) -> Option<u64> {
+    (secs.is_finite() && secs > 0.0).then(|| (secs * 1000.0).round() as u64)
+}
+
+const fn map_video_state(state: VideoPlayerState) -> crate::domain::now_playing::NowPlayingState {
+    use crate::domain::now_playing::NowPlayingState;
+    match state {
+        VideoPlayerState::Idle | VideoPlayerState::Stopped => NowPlayingState::Idle,
+        VideoPlayerState::Connecting => NowPlayingState::Connecting,
+        VideoPlayerState::Buffering => NowPlayingState::Buffering,
+        VideoPlayerState::Playing => NowPlayingState::Playing,
+        VideoPlayerState::Paused => NowPlayingState::Paused,
+        VideoPlayerState::Error => NowPlayingState::Error,
     }
 }
 

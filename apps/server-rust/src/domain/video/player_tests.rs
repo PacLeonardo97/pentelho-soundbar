@@ -420,7 +420,6 @@ async fn attach_pipeline(
     state.video_player.start(video.clone());
     let history = record_video_history_start(state, &video);
     let stop = Arc::new(AtomicBool::new(false));
-    let (ice_tx, _) = mpsc::unbounded_channel();
     let controls = super::super::pipeline::spawn_pipeline(
         state.clone(),
         Arc::clone(publisher),
@@ -434,9 +433,8 @@ async fn attach_pipeline(
     .await
     .expect("pipeline");
     *state.video_player.session.lock().await = Some(ActiveBroadcast {
-        stream_id: None,
+        session_id: Uuid::new_v4().to_string(),
         publisher: Arc::clone(publisher),
-        ice_tx,
         stop_flag: stop,
         history_id: history.clone(),
         controls,

@@ -10,13 +10,13 @@ use serde_json::{Value, json};
 use soundbot_server::app::{AppState, build_router};
 use soundbot_server::config::env::Environment;
 use soundbot_server::infrastructure::db::Database;
+use soundbot_server::infrastructure::media::webrtc_publisher::{IceConfig, WebRtcPublisher};
 use soundbot_server::infrastructure::repositories::video::{NewVideo, VideoRepository};
 use soundbot_server::infrastructure::teamspeak::stream_signaling::{
     ParsedSignal, StreamNotification, build_respond_join_stream_cmd, build_setup_stream_cmd,
     build_stop_stream_cmd, build_stream_signaling_cmd, encode_ice_candidate_signal,
     parse_signaling_json, parse_stream_notification,
 };
-use soundbot_server::infrastructure::teamspeak::webrtc_publisher::{IceConfig, WebRtcPublisher};
 use tokio::net::UdpSocket;
 use tokio::process::Command;
 use tower::ServiceExt;
@@ -267,7 +267,32 @@ async fn video_play_and_stop_endpoints_update_state_and_record_history() {
     let (state, _dir) = test_state();
     let video_id = Uuid::new_v4().to_string();
     let video_file = state.env.storage.videos_dir.join("sample.mp4");
-    std::fs::write(&video_file, b"dummy-mp4").expect("write dummy video");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=5:size=160x90:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-t",
+            "5",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-y",
+        ])
+        .arg(&video_file)
+        .status()
+        .await
+        .expect("generate real test mp4");
+    assert!(status.success(), "ffmpeg test fixture failed");
 
     VideoRepository::new(state.db.clone())
         .insert(&NewVideo {

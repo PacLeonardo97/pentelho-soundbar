@@ -3,22 +3,25 @@ import { FlaskConical } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { queryKeys } from "../../lib/query-keys";
-import { nowPlayingMockScenarios, type NowPlayingMockScenario } from "../../mocks/nowPlayingMock";
+import { type NowPlayingMockScenario, nowPlayingMockScenarios } from "../../mocks/nowPlayingMock";
 import { SelectField } from "../SelectField";
-import { Panel, SectionHeading } from "../ui";
 
 const labels: Record<NowPlayingMockScenario, string> = {
-  idle: "Nenhuma mídia ativa",
-  music: "Música em reprodução",
-  sound: "Som em reprodução",
-  video: "Vídeo em reprodução",
-  loading: "Carregamento",
-  error: "Erro na consulta",
-  reconnecting: "Reconexão",
-  switching: "Troca automática de mídia",
+  idle: "Debug: Sem mídia",
+  music: "Debug: Música",
+  sound: "Debug: Som",
+  video: "Debug: Vídeo",
+  loading: "Debug: Carregando",
+  error: "Debug: Erro",
+  reconnecting: "Debug: Reconectando",
+  switching: "Debug: Troca automática",
 };
 
-export function NowPlayingDebugPanel() {
+/**
+ * Isolated DEBUG=true scenario switcher for the global FloatingMediaPlayer.
+ * Never rendered when DEBUG is false or in production builds.
+ */
+export function FloatingDebugControls() {
   const client = useQueryClient();
   const [scenario, setScenario] = useState<NowPlayingMockScenario>("music");
   const [busy, setBusy] = useState(false);
@@ -37,6 +40,7 @@ export function NowPlayingDebugPanel() {
   async function selectScenario(next: NowPlayingMockScenario) {
     setBusy(true);
     setScenario(next);
+
     const mock = await import("../../mocks/nowPlayingMock");
     mock.setNowPlayingMockScenario(next);
     await client.resetQueries({ queryKey: queryKeys.nowPlaying });
@@ -45,23 +49,14 @@ export function NowPlayingDebugPanel() {
   }
 
   return (
-    <Panel
-      className="border-amber-800/70 bg-amber-950/10"
-      aria-labelledby="now-playing-debug-title"
-    >
-      <SectionHeading
-        id="now-playing-debug-title"
-        title="Cenários de demonstração"
-        description="Dados e mídia locais; nenhuma conexão Now Playing real é estabelecida."
-      >
-        <FlaskConical className="mt-1 shrink-0 text-amber-300" size={20} aria-hidden="true" />
-      </SectionHeading>
+    <div className="flex items-center gap-1.5">
+      <FlaskConical size={14} className="shrink-0 text-amber-400" aria-hidden="true" />
       <SelectField
-        label="Cenário simulado"
+        label="Cenário Now Playing (DEBUG)"
         value={scenario}
         disabled={busy}
         onChange={(event) => void selectScenario(event.target.value as NowPlayingMockScenario)}
-        className="max-w-md"
+        className="w-44"
       >
         {nowPlayingMockScenarios.map((value) => (
           <option key={value} value={value}>
@@ -69,6 +64,6 @@ export function NowPlayingDebugPanel() {
           </option>
         ))}
       </SelectField>
-    </Panel>
+    </div>
   );
 }

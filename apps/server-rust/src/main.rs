@@ -145,6 +145,7 @@ fn spawn_teamspeak_autoconnect(state: AppState) {
             match connect_res {
                 Ok(status) => {
                     tracing::info!(?status, "TeamSpeak auto-connect succeeded");
+                    let _ = state.media_video.reattach_adapter("teamspeak");
                     if let Ok(val) = serde_json::to_value(&status) {
                         state.broadcast("bot.connected", val);
                     }
