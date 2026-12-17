@@ -12,6 +12,7 @@ export const queryKeys = {
   videoLibrary: (page: number) => ["/videos", page],
   videoHistory: (page: number) => ["/videos/history", page],
   videoSearch: (q: string, provider: string, page: number) => ["/videos/search", q, provider, page],
+  nowPlaying: ["/now-playing"] as const,
 };
 export function affectedResources(path: string) {
   if (path.startsWith("/bot/"))
