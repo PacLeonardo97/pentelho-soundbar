@@ -112,6 +112,7 @@ pub async fn bot_connect(State(state): State<AppState>) -> AppResult<Json<BotSta
         Err(err) => return Err(err),
     };
     state.auto_channel.manual_connect();
+    let _ = state.media_video.reattach_adapter("teamspeak");
     if let Ok(val) = serde_json::to_value(&status) {
         state.broadcast("bot.connected", val);
     }
@@ -126,6 +127,7 @@ pub async fn bot_connect(State(state): State<AppState>) -> AppResult<Json<BotSta
 )]
 pub async fn bot_disconnect(State(state): State<AppState>) -> Json<BotStatus> {
     state.auto_channel.manual_disconnect();
+    state.teamspeak_video.on_teamspeak_disconnected().await;
     let status = state.teamspeak.disconnect().await;
     if let Ok(val) = serde_json::to_value(&status) {
         state.broadcast("bot.disconnected", val);

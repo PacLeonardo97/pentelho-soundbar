@@ -678,32 +678,218 @@ async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_an
     distributor.register(Arc::clone(&app_adapter) as Arc<dyn AudioOutputAdapter>);
 
     // 1. Browser + App while TeamSpeak is disconnected.
-    let delivered = distributor
-        .dispatch_opus_frame(Arc::from([0xf8u8, 0x01]))
-        .await;
-    assert_eq!(delivered, 2);
+    let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x01]));
+    assert_eq!(enqueued, 2);
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(ts.received.load(Ordering::SeqCst), 0);
     assert_eq!(app_adapter.received.load(Ordering::SeqCst), 1);
     assert!(browser_rx.try_recv().is_ok());
 
     // 2. Simultaneous: TeamSpeak connects and receives alongside Browser + App.
     ts.available.store(true, Ordering::SeqCst);
-    let delivered = distributor
-        .dispatch_opus_frame(Arc::from([0xf8u8, 0x02]))
-        .await;
-    assert_eq!(delivered, 3);
+    let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x02]));
+    assert_eq!(enqueued, 3);
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(ts.received.load(Ordering::SeqCst), 1);
     assert_eq!(app_adapter.received.load(Ordering::SeqCst), 2);
     assert!(browser_rx.try_recv().is_ok());
 
     // 3. Fault isolation: TeamSpeak fails mid-stream -> Browser + App still receive uninterrupted.
     ts.fail.store(true, Ordering::SeqCst);
-    let delivered = distributor
-        .dispatch_opus_frame(Arc::from([0xf8u8, 0x03]))
-        .await;
-    assert_eq!(delivered, 2);
+    let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x03]));
+    assert_eq!(enqueued, 3);
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(app_adapter.received.load(Ordering::SeqCst), 3);
     assert!(browser_rx.try_recv().is_ok());
+
+    distributor.shutdown();
+}
+
+#[tokio::test]
+async fn slow_audio_consumer_never_blocks_fast_consumers_and_drops_on_bounded_queue() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use soundbot_server::domain::media::{
+        AUDIO_ADAPTER_QUEUE_CAPACITY, AudioDistributor, AudioOutputAdapter,
+    };
+
+    struct SlowAdapter {
+        gate: Arc<tokio::sync::Notify>,
+    }
+    impl AudioOutputAdapter for SlowAdapter {
+        fn name(&self) -> &'static str {
+            "slow_consumer"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn send_opus_frame<'a>(
+            &'a self,
+            _frame: Arc<[u8]>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+            let gate = Arc::clone(&self.gate);
+            Box::pin(async move {
+                gate.notified().await;
+                Ok(())
+            })
+        }
+    }
+
+    struct FastAdapter {
+        count: Arc<AtomicUsize>,
+    }
+    impl AudioOutputAdapter for FastAdapter {
+        fn name(&self) -> &'static str {
+            "fast_consumer"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn send_opus_frame<'a>(
+            &'a self,
+            _frame: Arc<[u8]>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let fast_count = Arc::new(AtomicUsize::new(0));
+    let distributor = AudioDistributor::new();
+    distributor.register(Arc::new(SlowAdapter {
+        gate: Arc::clone(&gate),
+    }));
+    distributor.register(Arc::new(FastAdapter {
+        count: Arc::clone(&fast_count),
+    }));
+
+    let total_frames = AUDIO_ADAPTER_QUEUE_CAPACITY + 20;
+    let started = Instant::now();
+    for i in 0..total_frames {
+        let _ = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, u8::try_from(i).unwrap_or(0)]));
+        tokio::task::yield_now().await;
+    }
+    // Dispatching must remain non-blocking even while slow_consumer is completely stalled.
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(200),
+        "dispatch blocked on slow consumer: {:?}",
+        started.elapsed()
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(fast_count.load(Ordering::SeqCst), total_frames);
+    assert!(
+        distributor.dropped_frames("slow_consumer") > 0,
+        "slow consumer must drop overflow frames on its own bounded queue"
+    );
+    assert_eq!(distributor.dropped_frames("fast_consumer"), 0);
+
+    // Unregistering cancels the slow adapter cleanly.
+    assert!(distributor.unregister("slow_consumer"));
+    gate.notify_waiters();
+    distributor.shutdown();
+}
+
+#[tokio::test]
+async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_session_switches() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+
+    use soundbot_server::domain::media::{VideoDistributor, VideoOutputAdapter, VideoSessionInfo};
+
+    struct RecordingVideoAdapter {
+        name: &'static str,
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl VideoOutputAdapter for RecordingVideoAdapter {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn on_session_started(&self, session: VideoSessionInfo) {
+            self.events
+                .lock()
+                .expect("lock")
+                .push(format!("start:{}:{}", self.name, session.session_id));
+        }
+        fn on_session_ended<'a>(
+            &'a self,
+            session_id: &'a str,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            self.events
+                .lock()
+                .expect("lock")
+                .push(format!("end:{}:{session_id}", self.name));
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let dist = VideoDistributor::new();
+    dist.register(Arc::new(RecordingVideoAdapter {
+        name: "teamspeak",
+        events: Arc::clone(&events),
+    }));
+
+    let publisher = Arc::new(WebRtcPublisher::new(IceConfig {
+        stun_url: String::new(),
+        turn_url: String::new(),
+        turn_username: String::new(),
+        turn_password: String::new(),
+    }));
+
+    dist.notify_session_started(VideoSessionInfo {
+        session_id: "sess-a".to_owned(),
+        title: "Video A".to_owned(),
+        publisher: Arc::clone(&publisher),
+    });
+
+    // Late-joining custom adapter attaches immediately mid-session without touching VideoPlayerService.
+    dist.register(Arc::new(RecordingVideoAdapter {
+        name: "mobile_app",
+        events: Arc::clone(&events),
+    }));
+
+    // Reconnecting an existing adapter mid-session re-delivers the active session.
+    assert!(dist.reattach_adapter("teamspeak"));
+
+    // Rapid session switch: sess-b starts before stale sess-a end arrives.
+    dist.notify_session_started(VideoSessionInfo {
+        session_id: "sess-b".to_owned(),
+        title: "Video B".to_owned(),
+        publisher: Arc::clone(&publisher),
+    });
+    dist.notify_session_ended("sess-a").await;
+    assert_eq!(
+        dist.current_session().map(|s| s.session_id),
+        Some("sess-b".to_owned()),
+        "stale sess-a end must not clear active sess-b"
+    );
+
+    dist.notify_session_ended("sess-b").await;
+    assert!(dist.current_session().is_none());
+
+    let log = events.lock().expect("lock").clone();
+    assert_eq!(
+        log,
+        vec![
+            "start:teamspeak:sess-a",
+            "start:mobile_app:sess-a",
+            "start:teamspeak:sess-a",
+            "start:teamspeak:sess-b",
+            "start:mobile_app:sess-b",
+            "end:teamspeak:sess-a",
+            "end:mobile_app:sess-a",
+            "end:teamspeak:sess-b",
+            "end:mobile_app:sess-b",
+        ]
+    );
 }
 
 async fn generate_test_mp4(path: &std::path::Path) {
@@ -810,8 +996,8 @@ async fn video_broadcast_runs_without_teamspeak_and_survives_teamspeak_stream_st
 
     // TeamSpeak StreamStopped notification must NEVER kill the global video session.
     state
-        .video_player
-        .handle_stream_notification(
+        .teamspeak_video
+        .handle_notification(
             &state,
             StreamNotification::StreamStopped {
                 stream_id: "ts-stream-unrelated".to_owned(),

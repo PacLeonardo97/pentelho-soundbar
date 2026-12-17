@@ -33,7 +33,7 @@
     },
     "src/domain/audio/playback/streaming.rs": {
       "rules": ["media-process"],
-      "sha256": "aea2686c9279f4d1b0f5c806f7279bf3b02cc5a8c0d0d8d5546ccbd794e294b7",
+      "sha256": "5efa5ec23d35a89cda68242389b321b8449ea510df28f696b2f1c7027f679711",
       "reason": "Ogg/Opus framing now delegates to the local library; the legacy live encoder/process and TeamSpeak frame scheduling still require migration. Only unified history/queue persistence changed in this reviewed step. Responsibility-only extraction on 2026-12-10; original function bodies preserved. Reviewed 2026-12-17: removed TeamSpeak connection requirement and delegated Opus frame fan-out to platform-agnostic AudioDistributor; FFmpeg process debt unchanged.",
       "remove_when": "A library-owned bounded live encoder passes queue, seek, cancellation and TeamSpeak frame delivery tests."
     },

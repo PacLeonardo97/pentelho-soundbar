@@ -5,10 +5,7 @@ use super::{
 };
 
 #[allow(clippy::too_many_lines)]
-pub(super) async fn stream_opus_to_teamspeak(
-    state: &AppState,
-    audio: &ResolvedAudio,
-) -> AppResult<()> {
+pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -> AppResult<()> {
     let vol_gain = audio.volume_gain;
     let use_ytdlp_pipe = audio.is_music
         && (audio.input_source.starts_with("http://")
@@ -289,7 +286,7 @@ pub(super) async fn stream_opus_to_teamspeak(
             is_music = audio.is_music,
             use_ytdlp_pipe,
             music_volume = state.playback.status().music_volume,
-            "[DEV][AUDIO] iniciando pipeline Opus para TeamSpeak"
+            "[DEV][AUDIO] iniciando pipeline Opus para distribuidor de mídia"
         );
     }
     let mut clock = AudioFrameClock::new();
@@ -372,12 +369,9 @@ pub(super) async fn stream_opus_to_teamspeak(
             break;
         }
 
-        // Platform-agnostic N-consumer fan-out (TeamSpeak, Browser, future adapters).
-        // Failures in any individual adapter are isolated and never abort playback.
-        let _ = state
-            .media_audio
-            .dispatch_opus_frame(Arc::from(frame))
-            .await;
+        // Platform-agnostic non-blocking N-consumer fan-out (TeamSpeak, Browser, future adapters).
+        // Slow or failing adapters drop on their own bounded queue without stalling playback.
+        let _ = state.media_audio.dispatch_opus_frame(&Arc::from(frame));
 
         if let Some(ref credits) = pcm_credits {
             credits.add_permits(1);

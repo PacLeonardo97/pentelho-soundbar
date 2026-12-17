@@ -12,13 +12,13 @@ use crate::config::constants::{
     VIDEO_DEFAULT_BITRATE_KBPS, VIDEO_DEFAULT_FPS, VIDEO_DEFAULT_HEIGHT, VIDEO_DEFAULT_WIDTH,
 };
 use crate::domain::audio::playback::RepeatMode;
+use crate::domain::media::VideoSessionInfo;
 use crate::domain::prefetch::{PrefetchedVideoMedia, video_prefetch_key};
 use crate::domain::torrent::engine::{TorrentHttpStream, TorrentPlaybackMetrics};
 use crate::infrastructure::media::webrtc_publisher::{ConsumerKind, IceConfig, WebRtcPublisher};
 use crate::infrastructure::music_provider::normalize_youtube_video_url;
 use crate::infrastructure::repositories::queue::MediaQueueRepository;
 use crate::infrastructure::repositories::video::{VideoItem, VideoRepository};
-use crate::infrastructure::teamspeak::stream_signaling::StreamNotification;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::security::assert_scoped_path;
 
@@ -54,6 +54,7 @@ pub struct VideoPlaybackStatus {
 }
 
 struct ActiveBroadcast {
+    session_id: String,
     publisher: Arc<WebRtcPublisher>,
     stop_flag: Arc<AtomicBool>,
     history_id: String,
@@ -233,14 +234,6 @@ impl VideoPlayerService {
                 return Err(error);
             }
         };
-        *self.session.lock().await = Some(ActiveBroadcast {
-            publisher: Arc::clone(&publisher),
-            stop_flag,
-            history_id,
-            controls,
-        });
-
-        let status = self.start(video.clone());
         let np_snap = state.now_playing.activate_video_transport(
             crate::domain::now_playing::VideoSessionMeta {
                 title: video.title.clone(),
@@ -251,23 +244,29 @@ impl VideoPlayerService {
                 transport_ready: true,
             },
         );
+        let session_id = np_snap
+            .session_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        *self.session.lock().await = Some(ActiveBroadcast {
+            session_id: session_id.clone(),
+            publisher: Arc::clone(&publisher),
+            stop_flag,
+            history_id,
+            controls,
+        });
+
+        let status = self.start(video.clone());
         state.broadcast("now_playing.updated", json!(np_snap));
         broadcast_video_state(state, &status);
         state.broadcast("video:started", json!(video));
-        // Attach TeamSpeak 6 as an independent, non-blocking, fault-isolated output adapter.
-        state
-            .teamspeak_video
-            .attach_session(state, video.title, publisher);
+        state.media_video.notify_session_started(VideoSessionInfo {
+            session_id,
+            title: video.title,
+            publisher,
+        });
         state.prefetch.sync(state);
         Ok(status)
-    }
-
-    /// Delegates `TeamSpeak` 6 stream notifications to the dedicated `TeamSpeakVideoAdapter`.
-    pub async fn handle_stream_notification(&self, state: &AppState, notif: StreamNotification) {
-        state
-            .teamspeak_video
-            .handle_notification(state, notif)
-            .await;
     }
 
     /// Synchronizes total and per-consumer viewer counts after any adapter joins or leaves.
@@ -293,9 +292,12 @@ impl VideoPlayerService {
     }
 
     pub async fn stop_broadcast(&self, state: &AppState) -> VideoPlaybackStatus {
-        state.teamspeak_video.detach_session(state).await;
         let active = self.session.lock().await.take();
         if let Some(session) = active {
+            state
+                .media_video
+                .notify_session_ended(&session.session_id)
+                .await;
             let _ = session.controls.stop().await;
             session.stop_flag.store(true, Ordering::SeqCst);
             session.publisher.close_all().await;
@@ -432,7 +434,10 @@ impl VideoPlayerService {
             return;
         };
         flag.store(true, Ordering::SeqCst);
-        state.teamspeak_video.detach_session(state).await;
+        state
+            .media_video
+            .notify_session_ended(&session.session_id)
+            .await;
         session.publisher.close_all().await;
         finish_video_history(
             state,

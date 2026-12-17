@@ -10,7 +10,9 @@ use crate::config::env::Environment;
 use crate::domain::audio::playback::PlaybackManager;
 use crate::domain::auth::AuthService;
 use crate::domain::auto_channel::AutoChannelManager;
-use crate::domain::media::{AudioDistributor, BrowserAudioAdapter};
+use crate::domain::media::{
+    AudioDistributor, BrowserAudioAdapter, VideoDistributor, VideoOutputAdapter,
+};
 use crate::domain::now_playing::NowPlayingService;
 use crate::domain::prefetch::MediaPrefetchService;
 use crate::domain::queue::QueueManager;
@@ -45,6 +47,7 @@ pub struct AppState {
     pub queue: QueueManager,
     pub playback: PlaybackManager,
     pub media_audio: AudioDistributor,
+    pub media_video: VideoDistributor,
     pub now_playing: NowPlayingService,
     pub video_player: VideoPlayerService,
     pub teamspeak_video: TeamSpeakVideoAdapter,
@@ -83,12 +86,14 @@ impl AppState {
         media_audio.register(Arc::new(TeamSpeakAudioAdapter::new(teamspeak.clone())));
         media_audio.register(Arc::new(BrowserAudioAdapter::new(now_playing.clone())));
         let video_player = VideoPlayerService::new(app_cfg.video_enabled, app_cfg.music_volume);
-        let teamspeak_video = TeamSpeakVideoAdapter::new();
         let torrent = TorrentEngine::new(db.clone());
         let _ = torrent.restore_dht_nodes();
         let prefetch = MediaPrefetchService::new();
         let voice = VoiceTriggerService::new(db.clone(), &env.storage.data_root);
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
+        let teamspeak_video = TeamSpeakVideoAdapter::new(teamspeak.clone(), ws_tx.clone());
+        let media_video = VideoDistributor::new();
+        media_video.register(Arc::new(teamspeak_video.clone()) as Arc<dyn VideoOutputAdapter>);
         let diagnostic_tx = ws_tx.clone();
         voice.set_diagnostic_observer(move |diagnostic, fallback_provider| {
             let _ = diagnostic_tx.send(WsEnvelope::new(
@@ -110,6 +115,7 @@ impl AppState {
             queue,
             playback,
             media_audio,
+            media_video,
             now_playing,
             video_player,
             teamspeak_video,

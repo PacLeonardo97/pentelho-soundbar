@@ -24,6 +24,7 @@ pub fn spawn_teamspeak_event_dispatcher(state: AppState) {
                     }
                 }
                 TsLiveEvent::Disconnected => {
+                    state.teamspeak_video.on_teamspeak_disconnected().await;
                     let was_connected = state.teamspeak.status().connected;
                     if was_connected {
                         let status = state.teamspeak.mark_disconnected(None);
@@ -39,8 +40,8 @@ pub fn spawn_teamspeak_event_dispatcher(state: AppState) {
                 }
                 TsLiveEvent::StreamNotification(notif) => {
                     state
-                        .video_player
-                        .handle_stream_notification(&state, notif)
+                        .teamspeak_video
+                        .handle_notification(&state, notif)
                         .await;
                 }
                 TsLiveEvent::TextMessage {

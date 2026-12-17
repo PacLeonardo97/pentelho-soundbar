@@ -326,7 +326,7 @@ impl PlaybackManager {
     }
 
     /// Spawns the background audio playback worker that automatically consumes queued
-    /// soundboard sounds and music tracks and streams 20ms Opus frames to `TeamSpeak`.
+    /// soundboard sounds and music tracks and fans out 20ms Opus frames to all active adapters.
     pub fn spawn_worker(state: AppState) {
         tokio::spawn(async move {
             loop {
@@ -445,7 +445,7 @@ async fn play_queue_record(state: &AppState, record: MediaQueueRecord) {
     state.broadcast("queue.updated", json!({}));
     state.prefetch.sync(state);
 
-    let result = stream_opus_to_teamspeak(state, &resolved).await;
+    let result = stream_opus_audio(state, &resolved).await;
     let was_stopped = state.playback.stop_flag.swap(false, Ordering::SeqCst);
 
     let repeat_mode = {
@@ -541,7 +541,7 @@ pub fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<
             sound_volume = sound.volume,
             global_volume = global_vol,
             effective_gain = volume_gain,
-            "resolved soundboard item volume for TeamSpeak playback"
+            "resolved soundboard item volume for audio playback"
         );
         return Ok(ResolvedAudio {
             item: PlaybackItem {
@@ -591,7 +591,7 @@ pub fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<
 }
 
 mod streaming;
-use streaming::stream_opus_to_teamspeak;
+use streaming::stream_opus_audio;
 
 fn record_audio_history(
     state: &AppState,
