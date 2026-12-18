@@ -302,6 +302,9 @@ pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -
         }
 
         if last_broadcast.elapsed() >= Duration::from_millis(250) {
+            state
+                .now_playing
+                .update_audio_position(elapsed_ms, Some(audio.duration_ms));
             state.broadcast(
                 "playback.progress",
                 json!({

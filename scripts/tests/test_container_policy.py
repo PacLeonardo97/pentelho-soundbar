@@ -76,6 +76,19 @@ class ContainerPolicyTests(unittest.TestCase):
         video = re.search(r"location = /api/videos/upload\s*\{([^}]+)\}", config)
         self.assertIn("client_max_body_size 2049m", video.group(1))
 
+    def test_nginx_proxies_voice_triggers_without_trailing_slash_redirect(self):
+        config = (ROOT / "apps/web/nginx.conf").read_text()
+        self.assertIn("absolute_redirect off;", config)
+        self.assertIn("port_in_redirect off;", config)
+        exact_voice = re.search(r"location = /api/voice-triggers\s*\{([^}]+)\}", config)
+        self.assertIsNotNone(
+            exact_voice,
+            "Exact location = /api/voice-triggers must exist to prevent nginx 301 redirects to port 80",
+        )
+        self.assertIn("proxy_pass http://teamspeak-soundbot-server:3030;", exact_voice.group(1))
+        self.assertIn("proxy_set_header Host $http_host;", exact_voice.group(1))
+        self.assertIn("client_max_body_size 14m", exact_voice.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

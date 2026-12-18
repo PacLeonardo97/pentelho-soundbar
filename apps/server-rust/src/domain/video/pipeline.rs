@@ -153,6 +153,40 @@ impl Runtime {
             _ => Ok(()),
         }
     }
+    fn emit_progress(&self) {
+        let status = self.state.video_player.status();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let pos_ms = if status.position.is_finite() && status.position >= 0.0 {
+            (status.position * 1000.0).round() as u64
+        } else {
+            0
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let dur_ms = status
+            .duration
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map(|d| (d * 1000.0).round() as u64);
+        self.state.now_playing.update_video_position(pos_ms, dur_ms);
+        let video_id = status.current_video.as_ref().map(|v| v.id.as_str());
+        self.state.broadcast(
+            "video:progress",
+            serde_json::json!({
+                "videoId": video_id,
+                "position": status.position,
+                "duration": status.duration,
+            }),
+        );
+        if let BroadcastMediaSource::TorrentStream(ref stream) = self.media {
+            let metrics = stream.metrics();
+            self.state
+                .video_player
+                .update_torrent_metrics(Some(metrics.clone()));
+            if let Some(vid) = video_id {
+                broadcast_torrent_metrics(&self.state, vid, &metrics);
+            }
+        }
+    }
+
     async fn run(&mut self, mut rx: mpsc::Receiver<Request>) {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -196,23 +230,7 @@ impl Runtime {
                     self.state.video_player.progress(f64::from_bits(self.position.load(Ordering::SeqCst)));
                     if last_progress.elapsed() >= Duration::from_millis(500) {
                         last_progress = Instant::now();
-                        let status = self.state.video_player.status();
-                        let video_id = status.current_video.as_ref().map(|v| v.id.as_str());
-                        self.state.broadcast(
-                            "video:progress",
-                            serde_json::json!({
-                                "videoId": video_id,
-                                "position": status.position,
-                                "duration": status.duration,
-                            }),
-                        );
-                        if let BroadcastMediaSource::TorrentStream(ref stream) = self.media {
-                            let metrics = stream.metrics();
-                            self.state.video_player.update_torrent_metrics(Some(metrics.clone()));
-                            if let Some(vid) = video_id {
-                                broadcast_torrent_metrics(&self.state, vid, &metrics);
-                            }
-                        }
+                        self.emit_progress();
                     }
                     if let Some(segment) = self.segment.as_mut() {
                         match segment.outcome() {

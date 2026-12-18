@@ -43,6 +43,70 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, state, authorized))
 }
 
+async fn send_envelope(socket: &mut WebSocket, envelope: &WsEnvelope) -> bool {
+    let Ok(text) = serde_json::to_string(envelope) else {
+        return true;
+    };
+    socket.send(Message::Text(text.into())).await.is_ok()
+}
+
+async fn send_initial_snapshots(socket: &mut WebSocket, state: &AppState) -> bool {
+    let bot_status = state.teamspeak.status();
+    if !send_envelope(socket, &WsEnvelope::new("bot.status", json!(bot_status))).await {
+        return false;
+    }
+
+    let ac_cfg = state.settings.auto_channel();
+    let own_uid = state.teamspeak.own_uid();
+    let ac_status = state.auto_channel.status_with_client_id(
+        &ac_cfg,
+        bot_status.connected,
+        bot_status.channel_id,
+        own_uid.as_deref(),
+        state.teamspeak.client_id(),
+    );
+    if !send_envelope(
+        socket,
+        &WsEnvelope::new("auto_channel.status", json!(ac_status)),
+    )
+    .await
+    {
+        return false;
+    }
+
+    let video_status = state.video_player.status();
+    if let Ok(mut val) = serde_json::to_value(&video_status)
+        && let Some(obj) = val.as_object_mut()
+    {
+        if let Some(s) = obj.get("state").and_then(serde_json::Value::as_str) {
+            obj.insert("state".to_owned(), json!(s.to_ascii_lowercase()));
+        }
+        if !send_envelope(socket, &WsEnvelope::new("video:state", val)).await {
+            return false;
+        }
+    }
+
+    let mut now_playing_snap = state.now_playing.snapshot();
+    now_playing_snap.updated_at = Utc::now().to_rfc3339();
+    if !send_envelope(
+        socket,
+        &WsEnvelope::new("now_playing.snapshot", json!(now_playing_snap)),
+    )
+    .await
+    {
+        return false;
+    }
+
+    let initial_prefetch = WsEnvelope::new(
+        "prefetch.status",
+        state
+            .prefetch
+            .telemetry()
+            .map_or(serde_json::Value::Null, |t| json!(t)),
+    );
+    send_envelope(socket, &initial_prefetch).await
+}
+
 async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool) {
     if !authorized {
         let _ = socket
@@ -56,63 +120,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, authorized: bool)
 
     let _ws_client_guard = state.diagnostics.ws_client_connected();
 
-    let bot_status = state.teamspeak.status();
-    let initial_bot = WsEnvelope::new("bot.status", json!(bot_status));
-    if let Ok(text) = serde_json::to_string(&initial_bot)
-        && socket.send(Message::Text(text.into())).await.is_err()
-    {
-        return;
-    }
-
-    let ac_cfg = state.settings.auto_channel();
-    let own_uid = state.teamspeak.own_uid();
-    let ac_status = state.auto_channel.status_with_client_id(
-        &ac_cfg,
-        bot_status.connected,
-        bot_status.channel_id,
-        own_uid.as_deref(),
-        state.teamspeak.client_id(),
-    );
-    let initial_ac = WsEnvelope::new("auto_channel.status", json!(ac_status));
-    if let Ok(text) = serde_json::to_string(&initial_ac)
-        && socket.send(Message::Text(text.into())).await.is_err()
-    {
-        return;
-    }
-
-    let video_status = state.video_player.status();
-    if let Ok(mut val) = serde_json::to_value(&video_status)
-        && let Some(obj) = val.as_object_mut()
-    {
-        if let Some(s) = obj.get("state").and_then(serde_json::Value::as_str) {
-            obj.insert("state".to_owned(), json!(s.to_ascii_lowercase()));
-        }
-        let initial_video = WsEnvelope::new("video:state", val);
-        if let Ok(text) = serde_json::to_string(&initial_video)
-            && socket.send(Message::Text(text.into())).await.is_err()
-        {
-            return;
-        }
-    }
-
-    let initial_now_playing =
-        WsEnvelope::new("now_playing.updated", json!(state.now_playing.snapshot()));
-    if let Ok(text) = serde_json::to_string(&initial_now_playing)
-        && socket.send(Message::Text(text.into())).await.is_err()
-    {
-        return;
-    }
-
-    let initial_prefetch = WsEnvelope::new(
-        "prefetch.status",
-        state
-            .prefetch
-            .telemetry()
-            .map_or(serde_json::Value::Null, |t| json!(t)),
-    );
-    if let Ok(text) = serde_json::to_string(&initial_prefetch)
-        && socket.send(Message::Text(text.into())).await.is_err()
-    {
+    if !send_initial_snapshots(&mut socket, &state).await {
         return;
     }
 

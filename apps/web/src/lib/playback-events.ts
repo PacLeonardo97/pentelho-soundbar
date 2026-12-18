@@ -212,6 +212,7 @@ function applyVoiceTriggerEvent(type: string, payload: unknown, refresh: (key: s
 }
 
 const NOW_PLAYING_EVENTS = new Set([
+  "now_playing.snapshot",
   "now_playing.started",
   "now_playing.updated",
   "now_playing.ended",
@@ -247,6 +248,8 @@ function isObsoleteNowPlayingSnapshot(
   prev: NowPlayingSnapshot | undefined,
   next: NowPlayingSnapshot,
 ): boolean {
+  // Authoritative resynchronization sent by the server on initial WebSocket connect/reconnect.
+  if (type === "now_playing.snapshot") return false;
   if (!prev) return false;
 
   const prevAt = Date.parse(prev.updatedAt);

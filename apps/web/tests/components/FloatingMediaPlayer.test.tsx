@@ -151,25 +151,26 @@ function renderFloatingShell() {
 }
 
 describe("FloatingMediaPlayer global widget", () => {
-  it("renders nothing (no widget, no mini player, no header trigger) when no media is active", async () => {
-    vi.mocked(api).mockResolvedValue(idleSnapshot());
+  it("renders nothing (no widget, no mini player, no header trigger) when no media is active and makes zero HTTP polling requests", async () => {
+    client.setQueryData(queryKeys.nowPlaying, idleSnapshot());
     renderFloatingShell();
-
-    await waitFor(() => {
-      expect(api).toHaveBeenCalledWith("/now-playing", "GET", undefined, {
-        signal: expect.any(AbortSignal),
-      });
-    });
 
     expect(screen.queryByTestId("floating-media-player")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Restaurar player flutuante" }),
     ).not.toBeInTheDocument();
+    expect(api).not.toHaveBeenCalledWith(
+      "/now-playing",
+      "GET",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(api).not.toHaveBeenCalled();
   });
 
   it("truncates title with CSS + tooltip, opens vertical volume popover on hover/focus, hides fullscreen for audio, and keeps a single connection", async () => {
     const user = userEvent.setup();
-    vi.mocked(api).mockResolvedValue(musicSnapshot());
+    client.setQueryData(queryKeys.nowPlaying, musicSnapshot());
     renderFloatingShell();
 
     const widget = await screen.findByTestId("floating-media-player");
@@ -235,7 +236,7 @@ describe("FloatingMediaPlayer global widget", () => {
 
   it("closes locally, allows restoring from header while active, hides trigger on idle, and reappears on new session", async () => {
     const user = userEvent.setup();
-    vi.mocked(api).mockResolvedValue(soundSnapshot("sess-sound-1"));
+    client.setQueryData(queryKeys.nowPlaying, soundSnapshot("sess-sound-1"));
     renderFloatingShell();
 
     expect(await screen.findByText("Buzina")).toBeInTheDocument();
@@ -271,7 +272,7 @@ describe("FloatingMediaPlayer global widget", () => {
 
   it("toggles native fullscreen exclusively on the video stage, syncs with fullscreenchange, and differentiates video/autoplay states", async () => {
     const user = userEvent.setup();
-    vi.mocked(api).mockResolvedValue(videoSnapshot("sess-vid-1", false, "connecting"));
+    client.setQueryData(queryKeys.nowPlaying, videoSnapshot("sess-vid-1", false, "connecting"));
     renderFloatingShell();
 
     expect(await screen.findByText("Preparando transmissão…")).toBeInTheDocument();

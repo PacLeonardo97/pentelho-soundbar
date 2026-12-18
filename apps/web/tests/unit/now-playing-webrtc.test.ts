@@ -304,6 +304,81 @@ describe("WebRTC path normalization and remote viewer lifecycle", () => {
 
     viewer.close();
   });
+
+  it("passes server-provided iceServers to RTCPeerConnection and keeps blocked autoplay state across ICE connected", async () => {
+    let capturedConfig: RTCConfiguration | undefined;
+    const peer = makeFakePeer();
+    const listeners = new Map<string, Set<() => void>>();
+    const video = {
+      srcObject: null,
+      paused: true,
+      readyState: 0,
+      play: vi
+        .fn()
+        .mockRejectedValueOnce(new DOMException("Autoplay blocked", "NotAllowedError"))
+        .mockResolvedValue(undefined),
+      pause: vi.fn(),
+      addEventListener: (event: string, fn: () => void) => {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(fn);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        listeners.get(event)?.delete(fn);
+      },
+    } as unknown as HTMLVideoElement;
+
+    const request: WebRtcRequest = vi.fn(async (path) => {
+      if (path === "/now-playing/video/offer") {
+        return {
+          sessionId: "sess-ice-config",
+          viewerId: "4611686018427387910",
+          sdp: "v=0\r\noffer",
+          iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }],
+        } as never;
+      }
+
+      return { ok: true } as never;
+    });
+
+    const states: WebRtcConnectionState[] = [];
+    const viewer = createWebRtcViewer({
+      sessionId: "sess-ice-config",
+      transport,
+      video,
+      request,
+      createPeerConnection: (config) => {
+        capturedConfig = config;
+
+        return peer as unknown as RTCPeerConnection;
+      },
+      onState: (state) => states.push(state),
+      iceGatherTimeoutMs: 0,
+    });
+
+    await vi.waitFor(() => {
+      expect(capturedConfig?.iceServers).toEqual([{ urls: ["stun:stun.l.google.com:19302"] }]);
+    });
+
+    // Track arrives and autoplay is rejected -> blocked state must persist even when ICE connects.
+    peer.ontrack?.({
+      track: { kind: "video", stop: vi.fn() } as unknown as MediaStreamTrack,
+      streams: [],
+    });
+    await vi.waitFor(() => {
+      expect(states).toContain("blocked");
+    });
+
+    peer.connectionState = "connected";
+    peer.iceConnectionState = "connected";
+    peer.onconnectionstatechange?.();
+    expect(states[states.length - 1]).toBe("blocked");
+
+    // Once the user resumes playback and <video> emits "playing", state transitions to connected.
+    for (const fn of listeners.get("playing") ?? []) fn();
+    expect(states[states.length - 1]).toBe("connected");
+
+    viewer.close();
+  });
 });
 
 describe("FloatingPlayer preferences and corner snap", () => {

@@ -79,11 +79,29 @@ function activeVideoSnapshot(sessionId: string, title: string) {
   };
 }
 
+interface RealtimeController {
+  pushEvent: (type: string, data: unknown) => void;
+  httpNowPlayingRequests: string[];
+}
+
 async function setupAuthenticatedRoutes(
   page: Page,
   getSnapshot: () => unknown,
   volumeRequests: string[],
-) {
+): Promise<RealtimeController> {
+  const httpNowPlayingRequests: string[] = [];
+  const sockets: Array<{ send: (payload: string) => void }> = [];
+
+  await page.routeWebSocket("**/ws", (ws) => {
+    sockets.push(ws);
+    ws.send(
+      JSON.stringify({
+        type: "now_playing.snapshot",
+        payload: getSnapshot(),
+      }),
+    );
+  });
+
   // Catch-all registered first (Playwright evaluates routes in LIFO order).
   await page.route("**/api/**", (route) => {
     const url = route.request().url();
@@ -92,6 +110,16 @@ async function setupAuthenticatedRoutes(
     }
 
     const pathname = new URL(url).pathname;
+    if (pathname === "/api/now-playing") {
+      httpNowPlayingRequests.push(url);
+
+      return route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Removed: use /ws now_playing events" }),
+      });
+    }
+
     if (
       pathname.endsWith("/sounds") ||
       pathname.endsWith("/commands") ||
@@ -145,14 +173,6 @@ async function setupAuthenticatedRoutes(
     }),
   );
 
-  await page.route("**/api/now-playing", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(getSnapshot()),
-    }),
-  );
-
   await page.route("**/api/now-playing/stream*", async (route) => {
     const demo = await page.request.get("/demo/now-playing-sample.ogg");
     const body = await demo.body();
@@ -165,6 +185,21 @@ async function setupAuthenticatedRoutes(
       body,
     });
   });
+
+  return {
+    pushEvent: (type, payload) => {
+      const encoded = JSON.stringify({ type, payload });
+
+      for (const ws of sockets) {
+        try {
+          ws.send(encoded);
+        } catch {
+          // Ignore closed socket handles from previous navigations/reloads.
+        }
+      }
+    },
+    httpNowPlayingRequests,
+  };
 }
 
 test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation", () => {
@@ -173,7 +208,7 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
   }) => {
     const volumeRequests: string[] = [];
     let currentSnapshot: unknown = idleSnapshot();
-    await setupAuthenticatedRoutes(page, () => currentSnapshot, volumeRequests);
+    const realtime = await setupAuthenticatedRoutes(page, () => currentSnapshot, volumeRequests);
 
     await page.goto("/");
 
@@ -184,8 +219,9 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
     await expect(page.getByTestId("floating-media-player")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Restaurar player flutuante" })).toHaveCount(0);
 
-    // Media starts -> widget appears automatically at bottom-right.
+    // Media starts via WebSocket -> widget appears automatically at bottom-right.
     currentSnapshot = activeMusicSnapshot("sess-float-1", LONG_MUSIC_TITLE);
+    realtime.pushEvent("now_playing.started", currentSnapshot);
 
     const widget = page.getByTestId("floating-media-player");
     await expect(widget).toBeVisible();
@@ -286,11 +322,13 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
     await expect(widget).toBeVisible();
     await expect(widget).toHaveAttribute("data-minimized", "false");
 
-    // Media ends -> widget and restore button disappear completely.
+    // Media ends via WebSocket -> widget and restore button disappear completely.
     currentSnapshot = idleSnapshot();
+    realtime.pushEvent("now_playing.ended", currentSnapshot);
     await expect(widget).toHaveCount(0);
     await expect(restoreBtn).toHaveCount(0);
     expect(volumeRequests).toEqual([]);
+    expect(realtime.httpNowPlayingRequests).toEqual([]);
   });
 
   test("keeps local volume and mute independent across two browsers with zero TeamSpeak viewers", async ({
@@ -305,8 +343,16 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
     const pageB = await contextB.newPage();
 
     try {
-      await setupAuthenticatedRoutes(pageA, () => currentSnapshot, volumeRequests);
-      await setupAuthenticatedRoutes(pageB, () => currentSnapshot, volumeRequests);
+      const realtimeA = await setupAuthenticatedRoutes(
+        pageA,
+        () => currentSnapshot,
+        volumeRequests,
+      );
+      const realtimeB = await setupAuthenticatedRoutes(
+        pageB,
+        () => currentSnapshot,
+        volumeRequests,
+      );
 
       await pageA.goto("/");
       await pageB.goto("/music");
@@ -345,13 +391,19 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
       expect(stateB?.volume).toBeCloseTo(0.85, 2);
       expect(stateB?.muted).toBe(false);
 
-      // Media switch updates both floating widgets cleanly.
+      // Media switch over WebSocket updates both floating widgets cleanly without HTTP polling.
       currentSnapshot = activeMusicSnapshot("sess-multi-2", "Don't Stop Me Now");
+      realtimeA.pushEvent("now_playing.started", currentSnapshot);
+      realtimeB.pushEvent("now_playing.started", currentSnapshot);
       await expect(widgetA.getByText("Don't Stop Me Now")).toBeVisible();
       await expect(widgetB.getByText("Don't Stop Me Now")).toBeVisible();
 
       expect(volumeRequests).toEqual([]);
+      expect(realtimeA.httpNowPlayingRequests).toEqual([]);
+      expect(realtimeB.httpNowPlayingRequests).toEqual([]);
     } finally {
+      await pageA.unrouteAll({ behavior: "ignoreErrors" });
+      await pageB.unrouteAll({ behavior: "ignoreErrors" });
       await contextA.close();
       await contextB.close();
     }
@@ -362,7 +414,7 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
   }) => {
     const volumeRequests: string[] = [];
     const currentSnapshot: unknown = activeVideoSnapshot("sess-vid-fs", "Big Buck Bunny");
-    await setupAuthenticatedRoutes(page, () => currentSnapshot, volumeRequests);
+    const realtime = await setupAuthenticatedRoutes(page, () => currentSnapshot, volumeRequests);
 
     await page.goto("/");
 
@@ -404,5 +456,86 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
       return video?.__videoTag ?? null;
     });
     expect(preservedTag).toBe("video-keep-1");
+    expect(realtime.httpNowPlayingRequests).toEqual([]);
+  });
+
+  test("loads /voice-triggers via /api/voice-triggers without trailing-slash redirect or connection refusal", async ({
+    page,
+  }) => {
+    const volumeRequests: string[] = [];
+    const voiceTriggerRequests: string[] = [];
+    const realtime = await setupAuthenticatedRoutes(page, () => idleSnapshot(), volumeRequests);
+
+    await page.route("**/api/voice-triggers", (route) => {
+      voiceTriggerRequests.push(new URL(route.request().url()).pathname);
+
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: "vt-1",
+            name: "Tocar música",
+            description: "Inicia música via voz",
+            enabled: true,
+            phrases: ["tocar música {query}"],
+            matchType: "pattern",
+            action: "music.play",
+            parameters: {},
+            priority: 10,
+            cooldownSeconds: 3,
+            minConfidence: 0.7,
+            requireWakeWord: true,
+            permissions: [],
+            responseTts: "Tocando {query}",
+            createdAt: "2026-12-18T12:00:00Z",
+            updatedAt: "2026-12-18T12:00:00Z",
+          },
+        ]),
+      });
+    });
+
+    await page.route("**/api/voice-triggers/settings", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          enabled: false,
+          wakeWord: "pentelho",
+          language: "pt-BR",
+          sttProvider: "whisper",
+          sttModel: "ggml-tiny.bin",
+          kwsProvider: "vosk_kws",
+          vadProvider: "earshot",
+          ttsProvider: "piper",
+          ttsEnabled: true,
+        }),
+      }),
+    );
+
+    await page.route("**/api/voice-triggers/status", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          enabled: false,
+          state: "disabled",
+          activeSessions: 0,
+        }),
+      }),
+    );
+
+    await page.route("**/api/voice-triggers/providers", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ vad: [], kws: [], stt: [], tts: [] }),
+      }),
+    );
+
+    await page.goto("/voice-triggers?tab=triggers");
+    await expect(page.getByRole("heading", { name: "Tocar música" })).toBeVisible();
+    expect(voiceTriggerRequests).toContain("/api/voice-triggers");
+    expect(realtime.httpNowPlayingRequests).toEqual([]);
   });
 });
