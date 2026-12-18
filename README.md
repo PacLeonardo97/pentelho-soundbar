@@ -282,3 +282,26 @@ docker compose start teamspeak-soundbot-server
 - **Erro de bind mount em `./apps/server-rust/data`:** execute o `docker compose` na raiz do repositório após criar a pasta com `mkdir -p apps/server-rust/data`.
 - **Painel não abre pela rede local:** altere `WEB_BIND_ADDRESS` no `.env` para `0.0.0.0` (ou o IP da LAN) e libere `WEB_PORT` no firewall.
 - **Bot não entra no canal ou não aparece o avatar:** confira `TS_HOST`, `TS_PORT`, `TS_PASSWORD` e as permissões da identidade do bot no TeamSpeak 6.
+
+### Adaptação do vídeo por feedback RTCP
+
+O encoder compartilhado usa a política de adaptação da Streamforge. PLI/FIR
+solicitam um novo segmento iniciado por keyframe; RR reduz bitrate por perda
+reportada e REMB limita o bitrate pela estimativa do receptor mais restritivo.
+O intervalo mínimo entre substituições é de 5 segundos, com limites de 128 a
+2000 kbit/s, redução de 20% e aumento de 10% após três relatórios saudáveis de
+todos os viewers ativos. Observações expiram após 15 segundos. NACK permanece
+na retransmissão limitada da biblioteca e não é tratado como medição de banda.
+
+As substituições encerram o encoder anterior antes de iniciar outro, mantendo
+as conexões WebRTC e a continuidade de SSRC, sequência, timestamps e PictureID.
+O ponto de retomada pode repetir a última unidade aceita pelo publisher. Pausa,
+seek, cancelamento e mudanças de viewers descartam feedback que ficou na fila.
+A fila RTCP é limitada; lag invalida observações em vez de disparar reinícios.
+
+Vídeo usa clock RTP de 90 kHz; Opus usa 48 kHz. A posição exibida é relativa ao
+segmento aceito pelo publisher, não à reprodução remota. Sender Reports brutos
+do FFmpeg não são encaminhados após reescrita RTP; os reports WebRTC pertencem
+ao publisher. Jitter RR permanece em ticks do clock da track; RTT, banda efetiva,
+drift remoto e renderização no TeamSpeak exigem validação própria. Substituições
+podem introduzir uma pausa de recodificação, inclusive em fontes YouTube/torrent.

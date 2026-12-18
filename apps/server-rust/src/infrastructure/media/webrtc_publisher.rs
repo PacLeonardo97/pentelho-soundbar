@@ -5,7 +5,10 @@
 //! disconnecting or detaching one consumer kind never disrupts any other consumer.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{
+    RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use streamforge_rs::{
     Error,
@@ -59,6 +62,7 @@ pub struct WebRtcPublisher {
     signaling: Mutex<()>,
     pending_ice: Mutex<HashMap<u64, PendingIce>>,
     owners: RwLock<HashMap<u64, ConsumerKind>>,
+    feedback_epoch: AtomicU64,
 }
 
 fn signaling_error(error: Error) -> AppError {
@@ -102,6 +106,7 @@ impl WebRtcPublisher {
             signaling: Mutex::new(()),
             pending_ice: Mutex::new(HashMap::new()),
             owners: RwLock::new(HashMap::new()),
+            feedback_epoch: AtomicU64::new(0),
         }
     }
 
@@ -109,6 +114,35 @@ impl WebRtcPublisher {
         self.inner
             .as_ref()
             .map_err(|_| AppError::service_unavailable("Invalid WebRTC configuration"))
+    }
+
+    /// Feedback is bounded by the library; the pipeline owns and drops its subscription.
+    pub fn subscribe_feedback(
+        &self,
+    ) -> AppResult<tokio::sync::broadcast::Receiver<streamforge_rs::webrtc::feedback::FeedbackEvent>>
+    {
+        Ok(self.publisher()?.subscribe_feedback())
+    }
+
+    /// Membership changes invalidate queued observations, including reused viewer IDs.
+    pub fn feedback_membership(&self) -> (u64, Vec<u64>) {
+        let owners = self
+            .owners
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            self.feedback_epoch.load(Ordering::SeqCst),
+            owners.keys().copied().collect(),
+        )
+    }
+
+    fn remove_feedback_owner(&self, viewer_id: u64) {
+        let mut owners = self
+            .owners
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        owners.remove(&viewer_id);
+        self.feedback_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     pub async fn viewer_count(&self) -> usize {
@@ -153,14 +187,19 @@ impl WebRtcPublisher {
         let publisher = self.publisher()?;
         // Reconnect closes the old transport before admitting a replacement for the same viewer.
         self.pending_ice.lock().await.remove(&viewer_id);
+        self.remove_feedback_owner(viewer_id);
         publisher.remove(viewer_id).await.map_err(signaling_error)?;
         let sdp = Box::pin(publisher.offer(viewer_id))
             .await
             .map_err(signaling_error)?;
-        self.owners
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(viewer_id, kind);
+        {
+            let mut owners = self
+                .owners
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owners.insert(viewer_id, kind);
+            self.feedback_epoch.fetch_add(1, Ordering::SeqCst);
+        }
         if let Some(sender) = ice_tx {
             let mut index = None;
             let mut mid = None;
@@ -193,10 +232,7 @@ impl WebRtcPublisher {
                     .send((viewer_id, candidate, mid, index))
                     .is_err()
                 {
-                    self.owners
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&viewer_id);
+                    self.remove_feedback_owner(viewer_id);
                     self.publisher()?
                         .remove(viewer_id)
                         .await
@@ -247,11 +283,8 @@ impl WebRtcPublisher {
     }
 
     pub async fn remove_viewer(&self, viewer_id: u64) {
+        self.remove_feedback_owner(viewer_id);
         self.pending_ice.lock().await.remove(&viewer_id);
-        self.owners
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&viewer_id);
         if let Ok(publisher) = &self.inner
             && let Err(error) = publisher.remove(viewer_id).await
         {
@@ -273,6 +306,7 @@ impl WebRtcPublisher {
             for id in &matching {
                 guard.remove(id);
             }
+            self.feedback_epoch.fetch_add(1, Ordering::SeqCst);
             matching
         };
         let removed = ids.len();
@@ -290,10 +324,14 @@ impl WebRtcPublisher {
     pub async fn close_all(&self) {
         let _signaling = self.signaling.lock().await;
         self.pending_ice.lock().await.clear();
-        self.owners
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        {
+            let mut owners = self
+                .owners
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owners.clear();
+            self.feedback_epoch.fetch_add(1, Ordering::SeqCst);
+        }
         if let Ok(publisher) = &self.inner
             && let Err(error) = publisher.disconnect_all().await
         {
