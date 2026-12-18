@@ -1,16 +1,6 @@
 name: Deploy Raspberry Pi
 
 on:
-  workflow_dispatch:
-    inputs:
-      retention_only:
-        description: "Only preview/apply retention; never build or deploy"
-        type: boolean
-        default: false
-      retention_dry_run:
-        description: "Preview retention without deleting package versions"
-        type: boolean
-        default: true
   workflow_call:
 
 permissions:
@@ -41,19 +31,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CALLER_WORKFLOW: ${{ github.workflow_ref }}
-          RETENTION_ONLY: ${{ inputs.retention_only }}
         run: |
           set -euo pipefail
 
           test "$GITHUB_REPOSITORY" = "PacLeonardo97/pentelho-soundbar"
           test "$GITHUB_REF" = "refs/heads/main"
-
-          if [[ "$CALLER_WORKFLOW" == "$GITHUB_REPOSITORY/.github/workflows/deploy.yml@refs/heads/main" ]]; then
-            test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
-            test "$RETENTION_ONLY" = "true"
-            echo "Maintenance-only execution authorized"
-            exit 0
-          fi
 
           test "$CALLER_WORKFLOW" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@refs/heads/main"
 
@@ -451,41 +433,11 @@ jobs:
   retention:
     name: Retain latest and two rollback pairs
     needs: [authorize-deploy, publish, deploy]
-    # An unsuccessful publication/deployment never triggers destructive cleanup.
     if: >-
       ${{ always() && !cancelled() &&
           needs.authorize-deploy.result == 'success' &&
-          ((needs.publish.result == 'success' && needs.deploy.result == 'success') ||
-           (github.event_name == 'workflow_dispatch' &&
-            github.workflow_ref == format('{0}/.github/workflows/deploy.yml@refs/heads/main', github.repository) &&
-            inputs.retention_only)) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Plan/apply paired retention
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RETENTION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.retention_only }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.retention_dry_run }}
-        run: |
-          set -euo pipefail
-          mode=--apply
-          if [[ "$DRY_RUN" == true ]]; then mode=--dry-run; fi
-          expected=()
-          if [[ "$RETENTION_ONLY" != true ]]; then expected=(--expected-sha "$GITHUB_SHA"); fi
-          if [[ "$RETENTION_ONLY" == true && "$mode" == --apply ]]; then
-            echo 'Manual apply requires the dispatched commit to match latest and production.'
-            expected=(--expected-sha "$GITHUB_SHA")
-          fi
-          python3 -B scripts/ghcr-retention.py --repository "$GITHUB_REPOSITORY" \
-            "$mode" "${expected[@]}" --report "$RUNNER_TEMP/ghcr-retention.json"
-      - name: Upload retention report
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ghcr-retention-${{ github.run_id }}
-          path: ${{ runner.temp }}/ghcr-retention.json
-          if-no-files-found: warn
-          retention-days: 30
+          needs.publish.result == 'success' &&
+          needs.deploy.result == 'success' }}
+    uses: ./.github/workflows/ghcr-retention.yml
+    with:
+      dry_run: false

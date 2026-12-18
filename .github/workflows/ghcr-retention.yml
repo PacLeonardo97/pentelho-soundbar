@@ -1,0 +1,80 @@
+name: GHCR Retention
+
+"on":
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Preview retention without deleting images
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  retention:
+    name: Plan and apply paired retention
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Verify authorized caller
+        env:
+          CALLER_WORKFLOW: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = "PacLeonardo97/pentelho-soundbar"
+          test "$GITHUB_REF" = "refs/heads/main"
+
+          case "$CALLER_WORKFLOW" in
+            "$GITHUB_REPOSITORY/.github/workflows/cd.yml@refs/heads/main")
+              case "$GITHUB_EVENT_NAME" in
+                push|workflow_dispatch) ;;
+                *) exit 1 ;;
+              esac
+              ;;
+            "$GITHUB_REPOSITORY/.github/workflows/maintenance-ghcr.yml@refs/heads/main")
+              test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+              ;;
+            *)
+              echo "::error::Unauthorized retention caller"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Plan/apply paired retention
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CALLER_WORKFLOW: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+
+          mode=--apply
+          expected=(--expected-sha "$GITHUB_SHA")
+
+          if [[ "$DRY_RUN" == true ]]; then
+            mode=--dry-run
+
+            if [[ "$CALLER_WORKFLOW" == "$GITHUB_REPOSITORY/.github/workflows/maintenance-ghcr.yml@refs/heads/main" ]]; then
+              expected=()
+            fi
+          fi
+
+          python3 -B scripts/ghcr-retention.py --repository "$GITHUB_REPOSITORY" \
+            "$mode" "${expected[@]}" --report "$RUNNER_TEMP/ghcr-retention.json"
+
+      - name: Upload retention report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghcr-retention-${{ github.run_id }}
+          path: ${{ runner.temp }}/ghcr-retention.json
+          if-no-files-found: warn
+          retention-days: 30

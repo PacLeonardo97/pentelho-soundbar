@@ -1,0 +1,25 @@
+name: Maintenance - GHCR Retention
+
+"on":
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview retention without deleting images
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-raspberry-pi
+  cancel-in-progress: false
+
+jobs:
+  retention:
+    name: Execute GHCR maintenance
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ghcr-retention.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
