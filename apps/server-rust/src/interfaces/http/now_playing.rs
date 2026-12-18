@@ -13,9 +13,8 @@ use tokio::sync::{broadcast, mpsc};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
-use crate::domain::now_playing::{
-    AudioSubscribeError, LiveAudioChunk, NowPlayingSnapshot, OggOpusMuxer,
-};
+use crate::domain::now_playing::{AudioSubscribeError, LiveAudioChunk, OggOpusMuxer};
+use crate::infrastructure::media::webrtc_publisher::IceConfig;
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
 
@@ -29,12 +28,24 @@ pub struct NowPlayingStreamQuery {
     pub session_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserIceServer {
+    pub urls: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserVideoOfferResponse {
     pub session_id: String,
     pub viewer_id: String,
     pub sdp: String,
+    #[serde(default)]
+    pub ice_servers: Vec<BrowserIceServer>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -55,7 +66,6 @@ pub struct BrowserVideoIceRequest {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/now-playing", get(get_now_playing))
         .route("/api/now-playing/stream", get(stream_now_playing_audio))
         .route("/api/now-playing/video/offer", post(create_video_offer))
         .route("/api/now-playing/video/answer", post(apply_video_answer))
@@ -66,13 +76,25 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/now-playing",
-    responses((status = 200, body = NowPlayingSnapshot))
-)]
-pub async fn get_now_playing(State(state): State<AppState>) -> Json<NowPlayingSnapshot> {
-    Json(state.now_playing.snapshot())
+fn browser_ice_servers(ice: &IceConfig) -> Vec<BrowserIceServer> {
+    let mut servers = Vec::new();
+    let stun = ice.stun_url.trim();
+    if !stun.is_empty() {
+        servers.push(BrowserIceServer {
+            urls: vec![stun.to_owned()],
+            username: None,
+            credential: None,
+        });
+    }
+    let turn = ice.turn_url.trim();
+    if !turn.is_empty() {
+        servers.push(BrowserIceServer {
+            urls: vec![turn.to_owned()],
+            username: (!ice.turn_username.is_empty()).then(|| ice.turn_username.clone()),
+            credential: (!ice.turn_password.is_empty()).then(|| ice.turn_password.clone()),
+        });
+    }
+    servers
 }
 
 #[utoipa::path(
@@ -192,10 +214,12 @@ pub async fn create_video_offer(
     State(state): State<AppState>,
 ) -> AppResult<Json<BrowserVideoOfferResponse>> {
     let (session_id, viewer_id, sdp) = state.video_player.create_browser_offer(&state).await?;
+    let ice_servers = browser_ice_servers(&IceConfig::from_env(&state.env));
     Ok(Json(BrowserVideoOfferResponse {
         session_id,
         viewer_id: viewer_id.to_string(),
         sdp,
+        ice_servers,
     }))
 }
 
@@ -304,5 +328,42 @@ impl Stream for MpscByteStream {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.0.poll_recv(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_ice_servers_maps_stun_and_turn_config() {
+        let empty = IceConfig {
+            stun_url: String::new(),
+            turn_url: String::new(),
+            turn_username: String::new(),
+            turn_password: String::new(),
+        };
+        assert_eq!(browser_ice_servers(&empty).len(), 0);
+
+        let full = IceConfig {
+            stun_url: "stun:stun.l.google.com:19302".to_owned(),
+            turn_url: "turn:turn.example.org:3478".to_owned(),
+            turn_username: "turn-user".to_owned(),
+            turn_password: "turn-pass".to_owned(),
+        };
+        let servers = browser_ice_servers(&full);
+        assert_eq!(servers.len(), 2);
+        let serialized = serde_json::to_value(&servers).expect("serialize iceServers");
+        assert_eq!(
+            serialized,
+            serde_json::json!([
+                { "urls": ["stun:stun.l.google.com:19302"] },
+                {
+                    "urls": ["turn:turn.example.org:3478"],
+                    "username": "turn-user",
+                    "credential": "turn-pass"
+                }
+            ])
+        );
     }
 }

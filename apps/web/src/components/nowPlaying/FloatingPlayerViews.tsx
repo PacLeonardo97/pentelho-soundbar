@@ -165,6 +165,7 @@ export function FloatingMediaStage({
       <video
         ref={videoRef}
         className="h-full w-full object-contain"
+        autoPlay
         playsInline
         preload="none"
         aria-label={`Transmissão de ${title ?? "vídeo atual"}`}

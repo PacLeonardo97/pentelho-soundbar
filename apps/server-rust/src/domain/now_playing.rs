@@ -373,6 +373,43 @@ impl NowPlayingService {
         self.snapshot()
     }
 
+    /// Updates the cached audio playback position so new or reconnecting WebSocket clients
+    /// immediately receive an accurate progress snapshot.
+    pub fn update_audio_position(&self, position_ms: u64, duration_ms: Option<u64>) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.snapshot.active
+            && matches!(
+                guard.snapshot.media_type,
+                Some(NowPlayingMediaType::Music | NowPlayingMediaType::Sound)
+            )
+        {
+            guard.snapshot.position_ms = Some(position_ms);
+            if let Some(dur) = duration_ms.filter(|&d| d > 0) {
+                guard.snapshot.duration_ms = Some(dur);
+            }
+            guard.snapshot.updated_at = Utc::now().to_rfc3339();
+        }
+    }
+
+    /// Updates the cached video playback position so new or reconnecting WebSocket clients
+    /// immediately receive an accurate progress snapshot.
+    pub fn update_video_position(&self, position_ms: u64, duration_ms: Option<u64>) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.snapshot.active && guard.snapshot.media_type == Some(NowPlayingMediaType::Video) {
+            guard.snapshot.position_ms = Some(position_ms);
+            if let Some(dur) = duration_ms.filter(|&d| d > 0) {
+                guard.snapshot.duration_ms = Some(dur);
+            }
+            guard.snapshot.updated_at = Utc::now().to_rfc3339();
+        }
+    }
+
     /// Non-blocking live Opus frame tap called from the `TeamSpeak` audio loop.
     /// Zero allocations when zero browser listeners are connected.
     pub fn publish_opus_frame(&self, frame: &[u8]) {

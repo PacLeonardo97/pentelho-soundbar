@@ -149,4 +149,33 @@ describe("Now Playing WebSocket event reconciliation", () => {
     expect(client.getQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying)?.active).toBe(true);
     expect(client.getQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying)?.sessionId).toBe("sess-2");
   });
+
+  it("resynchronizes authoritatively on now_playing.snapshot after WebSocket reconnect", () => {
+    const active = makeSnapshot({
+      sessionId: "sess-before-disconnect",
+      title: "Track Before Disconnect",
+      updatedAt: "2026-12-17T02:10:00.000Z",
+    });
+    applyPlaybackMessage(client, JSON.stringify({ type: "now_playing.started", payload: active }));
+    expect(client.getQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying)?.active).toBe(true);
+
+    // Server sends authoritative idle snapshot upon reconnect even if timestamp equals previous.
+    const reconnectIdle = makeSnapshot({
+      active: false,
+      sessionId: null,
+      mediaType: null,
+      state: "idle",
+      title: null,
+      transport: null,
+      positionMs: null,
+      durationMs: null,
+      updatedAt: "2026-12-17T02:10:00.000Z",
+    });
+    applyPlaybackMessage(
+      client,
+      JSON.stringify({ type: "now_playing.snapshot", payload: reconnectIdle }),
+    );
+    expect(client.getQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying)?.active).toBe(false);
+    expect(client.getQueryData<NowPlayingSnapshot>(queryKeys.nowPlaying)?.state).toBe("idle");
+  });
 });

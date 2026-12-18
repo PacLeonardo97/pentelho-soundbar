@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { applyPlaybackMessage } from "./playback-events";
+import { queryKeys } from "./query-keys";
 
 const connections = new WeakMap<QueryClient, { users: number; close: () => void }>();
 export function connectRealtime(client: QueryClient) {
@@ -52,8 +53,12 @@ export function connectRealtime(client: QueryClient) {
     socket.onopen = () => {
       delay = 1000;
       if (connectedOnce)
-        for (const query of client.getQueryCache().findAll({ type: "active" }))
+        for (const query of client.getQueryCache().findAll({ type: "active" })) {
+          // Now Playing is resynchronized authoritatively via the `now_playing.snapshot` WS event.
+          if (query.queryKey[0] === queryKeys.nowPlaying[0]) continue;
           void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+        }
+
       connectedOnce = true;
     };
 

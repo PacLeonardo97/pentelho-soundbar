@@ -9,8 +9,8 @@ use soundbot_server::app::{AppState, build_router};
 use soundbot_server::config::env::Environment;
 use soundbot_server::domain::audio::ogg_opus::OggOpusReader;
 use soundbot_server::domain::now_playing::{
-    AudioSessionMeta, MAX_BROWSER_AUDIO_LISTENERS, NowPlayingMediaType, NowPlayingSnapshot,
-    NowPlayingState, NowPlayingTransport,
+    AudioSessionMeta, MAX_BROWSER_AUDIO_LISTENERS, NowPlayingMediaType, NowPlayingState,
+    NowPlayingTransport,
 };
 use soundbot_server::infrastructure::db::Database;
 use soundbot_server::infrastructure::media::webrtc_publisher::{
@@ -88,7 +88,6 @@ async fn now_playing_endpoints_require_authentication() {
     let (app, _state, _dir) = test_app_with_state();
 
     for (method, uri) in [
-        ("GET", "/api/now-playing"),
         ("GET", "/api/now-playing/stream"),
         ("POST", "/api/now-playing/video/offer"),
         ("POST", "/api/now-playing/video/answer"),
@@ -118,10 +117,12 @@ async fn now_playing_endpoints_require_authentication() {
 }
 
 #[tokio::test]
-async fn now_playing_idle_snapshot_and_no_volume_or_mute_endpoints() {
-    let (app, _state, _dir) = test_app_with_state();
+async fn now_playing_http_polling_route_removed_and_no_volume_or_mute_endpoints() {
+    let (app, state, _dir) = test_app_with_state();
     let cookie = login_cookie(&app).await;
 
+    // Initial state is served exclusively via WebSocket (`now_playing.snapshot`);
+    // legacy HTTP polling route GET /api/now-playing must no longer exist.
     let res = app
         .clone()
         .oneshot(
@@ -133,10 +134,9 @@ async fn now_playing_idle_snapshot_and_no_volume_or_mute_endpoints() {
         )
         .await
         .expect("snapshot");
-    assert_eq!(res.status(), StatusCode::OK);
-    let snap: NowPlayingSnapshot =
-        serde_json::from_slice(&res.into_body().collect().await.expect("body").to_bytes())
-            .expect("json");
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let snap = state.now_playing.snapshot();
     assert!(!snap.active);
     assert_eq!(snap.state, NowPlayingState::Idle);
     assert!(snap.session_id.is_none());
@@ -240,28 +240,13 @@ async fn now_playing_audio_stream_valid_ogg_opus_multi_listener_and_mid_stream_j
     assert_eq!(res2.status(), StatusCode::OK);
     assert_eq!(state.now_playing.audio_listener_count(), 2);
 
-    // Snapshot reflects live listener count accurately.
-    let snap_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/now-playing")
-                .header(header::COOKIE, &cookie)
-                .body(Body::empty())
-                .expect("snap req"),
-        )
-        .await
-        .expect("snap res");
-    let snap: NowPlayingSnapshot = serde_json::from_slice(
-        &snap_res
-            .into_body()
-            .collect()
-            .await
-            .expect("body")
-            .to_bytes(),
-    )
-    .expect("json");
+    // Authoritative service snapshot (pushed over WebSocket) reflects live listeners & position.
+    state
+        .now_playing
+        .update_audio_position(12_340, Some(355_000));
+    let snap = state.now_playing.snapshot();
     assert_eq!(snap.listeners, 2);
+    assert_eq!(snap.position_ms, Some(12_340));
 
     let frame4 = vec![0xf8, 0xff, 0xfe, 0x04];
     let frame5 = vec![0xf8, 0xff, 0xfe, 0x05];
@@ -981,17 +966,25 @@ async fn video_broadcast_runs_without_teamspeak_and_survives_teamspeak_stream_st
         )
         .await
         .expect("offer res");
-    assert_eq!(offer_res.status(), StatusCode::OK);
-    let offer_json: serde_json::Value = serde_json::from_slice(
-        &offer_res
-            .into_body()
-            .collect()
-            .await
-            .expect("offer body")
-            .to_bytes(),
-    )
-    .expect("offer json");
+    let status = offer_res.status();
+    let offer_bytes = offer_res
+        .into_body()
+        .collect()
+        .await
+        .expect("offer body")
+        .to_bytes();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "offer failed with body: {}",
+        String::from_utf8_lossy(&offer_bytes)
+    );
+    let offer_json: serde_json::Value = serde_json::from_slice(&offer_bytes).expect("offer json");
     assert!(offer_json["sdp"].as_str().unwrap_or("").contains("m=video"));
+    assert!(
+        offer_json["iceServers"].is_array(),
+        "video offer must include iceServers array"
+    );
     let viewer_id = offer_json["viewerId"].as_str().expect("viewerId");
 
     // TeamSpeak StreamStopped notification must NEVER kill the global video session.

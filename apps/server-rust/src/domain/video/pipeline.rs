@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::adaptation::{Adaptation, REPLACEMENT_INTERVAL};
 use streamforge_rs::ffmpeg::mixed_av::{
     MixedAvConfig, MixedAvInput, MixedAvOutcome, MixedAvPacket, MixedAvSession,
 };
 use streamforge_rs::ffmpeg::opus_stream::GainFn;
+use streamforge_rs::webrtc::{adaptation::Action, feedback::FeedbackEvent};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::player::{
@@ -72,8 +74,11 @@ pub(super) async fn spawn_pipeline(
     let (tx, rx) = mpsc::channel(32);
     let volume = Arc::new(AtomicU8::new(state.video_player.status().volume));
     let position = Arc::new(AtomicU64::new(0_f64.to_bits()));
+    let feedback = publisher.subscribe_feedback()?;
+    let feedback_epoch = publisher.feedback_membership().0;
     let mut runtime = Runtime {
         state,
+        ffmpeg: crate::infrastructure::streamforge_media::video()?.clone(),
         publisher,
         stop,
         media,
@@ -81,11 +86,17 @@ pub(super) async fn spawn_pipeline(
         volume,
         position,
         offset: 0.0,
+        video_bitrate_kbps: VIDEO_DEFAULT_BITRATE_KBPS,
+        adaptation: Adaptation::new()
+            .map_err(crate::infrastructure::streamforge_media::media_error)?,
+        feedback,
+        feedback_epoch,
+        last_replacement: Instant::now(),
         segment: None,
         continuity: Arc::new(Mutex::new(VideoRtpContinuity::new(VIDEO_DEFAULT_FPS))),
     };
     runtime.launch().await?;
-    tokio::spawn(async move {
+    crate::infrastructure::observability::spawn_supervised_task("video-pipeline", async move {
         runtime.run(rx).await;
     });
     Ok(PipelineHandle { tx })
@@ -93,6 +104,7 @@ pub(super) async fn spawn_pipeline(
 
 struct Runtime {
     state: AppState,
+    ffmpeg: streamforge_rs::ffmpeg::Ffmpeg,
     publisher: Arc<WebRtcPublisher>,
     stop: Arc<AtomicBool>,
     media: BroadcastMediaSource,
@@ -100,6 +112,11 @@ struct Runtime {
     volume: Arc<AtomicU8>,
     position: Arc<AtomicU64>,
     offset: f64,
+    video_bitrate_kbps: u32,
+    adaptation: Adaptation,
+    feedback: broadcast::Receiver<FeedbackEvent>,
+    feedback_epoch: u64,
+    last_replacement: Instant,
     segment: Option<Segment>,
     continuity: Arc<Mutex<VideoRtpContinuity>>,
 }
@@ -109,9 +126,88 @@ impl Runtime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .segment();
+        self.discard_feedback();
+        self.last_replacement = Instant::now();
         self.segment = Some(Segment::start(self).await?);
         Ok(())
     }
+    fn discard_feedback(&mut self) {
+        // The publisher retains 64 scalar events. Never create a forwarding queue.
+        for _ in 0..512 {
+            if matches!(
+                self.feedback.try_recv(),
+                Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed)
+            ) {
+                break;
+            }
+        }
+    }
+
+    async fn adapt(&mut self) -> AppResult<()> {
+        let (epoch, active) = self.publisher.feedback_membership();
+        if epoch != self.feedback_epoch {
+            self.feedback_epoch = epoch;
+            self.adaptation =
+                Adaptation::new().map_err(crate::infrastructure::streamforge_media::media_error)?;
+            self.discard_feedback();
+            return Ok(());
+        }
+        if self.segment.is_none() || self.last_replacement.elapsed() < REPLACEMENT_INTERVAL {
+            self.discard_feedback();
+            return Ok(());
+        }
+        for _ in 0..64 {
+            let event = match self.feedback.try_recv() {
+                Ok(event) => event,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    self.adaptation = Adaptation::new()
+                        .map_err(crate::infrastructure::streamforge_media::media_error)?;
+                    self.discard_feedback();
+                    break;
+                }
+                Err(_) => break,
+            };
+            let Ok(action) = self.adaptation.observe(
+                &event,
+                Instant::now(),
+                self.video_bitrate_kbps * 1000,
+                &active,
+            ) else {
+                tracing::debug!(target: "soundbot::video::adaptation", "Rejected invalid video feedback observation");
+                continue;
+            };
+            if let Some(action) = action {
+                self.offset = f64::from_bits(self.position.load(Ordering::SeqCst));
+                self.close_segment().await;
+                if self.stop.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                let previous_bitrate = self.video_bitrate_kbps;
+                if let Action::Bitrate(bits) = action {
+                    self.video_bitrate_kbps = bits / 1000;
+                }
+                self.last_replacement = Instant::now();
+                if let Err(error) = self.launch().await {
+                    self.video_bitrate_kbps = previous_bitrate;
+                    tracing::warn!(target: "soundbot::video::adaptation", %error, "Encoder adaptation failed; restoring previous configuration");
+                    if !self.stop.load(Ordering::SeqCst) {
+                        self.launch().await?;
+                    }
+                    return Ok(());
+                }
+                self.discard_feedback();
+                tracing::info!(
+                    target: "soundbot::video::adaptation",
+                    ?action,
+                    bitrate_kbps = self.video_bitrate_kbps,
+                    "Applied receiver-feedback encoder replacement; remote rendering unverified"
+                );
+                break;
+            }
+        }
+        Ok(())
+    }
+
     async fn close_segment(&mut self) {
         if let Some(segment) = self.segment.take() {
             segment.close().await;
@@ -153,10 +249,46 @@ impl Runtime {
             _ => Ok(()),
         }
     }
+    fn emit_progress(&self) {
+        let status = self.state.video_player.status();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let pos_ms = if status.position.is_finite() && status.position >= 0.0 {
+            (status.position * 1000.0).round() as u64
+        } else {
+            0
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let dur_ms = status
+            .duration
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map(|d| (d * 1000.0).round() as u64);
+        self.state.now_playing.update_video_position(pos_ms, dur_ms);
+        let video_id = status.current_video.as_ref().map(|v| v.id.as_str());
+        self.state.broadcast(
+            "video:progress",
+            serde_json::json!({
+                "videoId": video_id,
+                "position": status.position,
+                "duration": status.duration,
+            }),
+        );
+        if let BroadcastMediaSource::TorrentStream(ref stream) = self.media {
+            let metrics = stream.metrics();
+            self.state
+                .video_player
+                .update_torrent_metrics(Some(metrics.clone()));
+            if let Some(vid) = video_id {
+                broadcast_torrent_metrics(&self.state, vid, &metrics);
+            }
+        }
+    }
+
     async fn run(&mut self, mut rx: mpsc::Receiver<Request>) {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_progress = Instant::now();
+        let mut feedback_tick = tokio::time::interval(Duration::from_millis(250));
+        feedback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let error = loop {
             tokio::select! {
                 biased;
@@ -181,6 +313,10 @@ impl Runtime {
                         break failure;
                     }
                 }
+                _ = feedback_tick.tick() => {
+                    if self.stop.load(Ordering::SeqCst) { break None; }
+                    if let Err(error) = self.adapt().await { break Some(error.to_string()); }
+                }
                 packet = async {
                     match self.segment.as_mut() {
                         Some(seg) => seg.session.recv_packet().await,
@@ -196,23 +332,7 @@ impl Runtime {
                     self.state.video_player.progress(f64::from_bits(self.position.load(Ordering::SeqCst)));
                     if last_progress.elapsed() >= Duration::from_millis(500) {
                         last_progress = Instant::now();
-                        let status = self.state.video_player.status();
-                        let video_id = status.current_video.as_ref().map(|v| v.id.as_str());
-                        self.state.broadcast(
-                            "video:progress",
-                            serde_json::json!({
-                                "videoId": video_id,
-                                "position": status.position,
-                                "duration": status.duration,
-                            }),
-                        );
-                        if let BroadcastMediaSource::TorrentStream(ref stream) = self.media {
-                            let metrics = stream.metrics();
-                            self.state.video_player.update_torrent_metrics(Some(metrics.clone()));
-                            if let Some(vid) = video_id {
-                                broadcast_torrent_metrics(&self.state, vid, &metrics);
-                            }
-                        }
+                        self.emit_progress();
                     }
                     if let Some(segment) = self.segment.as_mut() {
                         match segment.outcome() {
@@ -332,7 +452,7 @@ impl Segment {
             width: VIDEO_DEFAULT_WIDTH,
             height: VIDEO_DEFAULT_HEIGHT,
             fps: VIDEO_DEFAULT_FPS,
-            video_bitrate_kbps: VIDEO_DEFAULT_BITRATE_KBPS,
+            video_bitrate_kbps: runtime.video_bitrate_kbps,
             audio_bitrate_kbps: 96,
             threads,
             seek_secs: runtime.offset,
@@ -344,14 +464,21 @@ impl Segment {
         let gain: GainFn =
             Arc::new(move || f32::from(volume_ref.load(Ordering::SeqCst).min(100)) / 100.0);
 
-        let ffmpeg = crate::infrastructure::streamforge_media::video()?;
-        let mut session = ffmpeg
+        let mut session = runtime
+            .ffmpeg
             .spawn_mixed_av_rtp(input, config, gain)
             .await
             .map_err(crate::infrastructure::streamforge_media::media_error)?;
 
         let mut downloader_tasks = Vec::new();
-        let downloader = start_downloader(&runtime.media, &mut session, &mut downloader_tasks)?;
+        let downloader = match start_downloader(&runtime.media, &mut session, &mut downloader_tasks)
+        {
+            Ok(downloader) => downloader,
+            Err(error) => {
+                session.shutdown().await;
+                return Err(error);
+            }
+        };
 
         Ok(Self {
             session,
@@ -447,3 +574,7 @@ fn start_downloader(
     };
     Ok(downloader)
 }
+
+#[cfg(test)]
+#[path = "pipeline_tests.rs"]
+mod tests;

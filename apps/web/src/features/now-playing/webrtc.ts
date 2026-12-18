@@ -17,7 +17,7 @@ interface WebRtcViewerOptions {
   video: HTMLVideoElement;
   onState: (state: WebRtcConnectionState, message?: string) => void;
   request?: WebRtcRequest;
-  createPeerConnection?: () => RTCPeerConnection;
+  createPeerConnection?: (configuration?: RTCConfiguration) => RTCPeerConnection;
   iceGatherTimeoutMs?: number;
 }
 
@@ -25,6 +25,7 @@ interface OfferResponse {
   sessionId: string;
   viewerId: string;
   sdp: string;
+  iceServers: RTCIceServer[];
 }
 
 interface IceCandidatePayload {
@@ -50,6 +51,32 @@ export function buildDisconnectViewerPath(template: string, viewerId: string): s
   return normalizeApiPath(template.replace("{viewerId}", encodeURIComponent(viewerId)));
 }
 
+function parseIceServers(value: unknown): RTCIceServer[] {
+  if (!Array.isArray(value)) return [];
+
+  const servers: RTCIceServer[] = [];
+
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+
+    const raw = item as { urls?: unknown; username?: unknown; credential?: unknown };
+    const urls = Array.isArray(raw.urls)
+      ? raw.urls.filter((u): u is string => typeof u === "string" && u.trim().length > 0)
+      : typeof raw.urls === "string" && raw.urls.trim().length > 0
+        ? [raw.urls.trim()]
+        : [];
+    if (urls.length === 0) continue;
+
+    const server: RTCIceServer = { urls };
+    if (typeof raw.username === "string" && raw.username.length > 0) server.username = raw.username;
+    if (typeof raw.credential === "string" && raw.credential.length > 0)
+      server.credential = raw.credential;
+    servers.push(server);
+  }
+
+  return servers;
+}
+
 function parseOffer(value: unknown): OfferResponse {
   if (!value || typeof value !== "object") throw new Error("Oferta WebRTC inválida.");
 
@@ -59,7 +86,9 @@ function parseOffer(value: unknown): OfferResponse {
   const sdp = "sdp" in value && typeof value.sdp === "string" ? value.sdp : "";
   if (!sessionId || !viewerId || !sdp) throw new Error("Oferta WebRTC incompleta.");
 
-  return { sessionId, viewerId, sdp };
+  const iceServers = "iceServers" in value ? parseIceServers(value.iceServers) : [];
+
+  return { sessionId, viewerId, sdp, iceServers };
 }
 
 function waitForIceGathering(peer: RTCPeerConnection, timeoutMs: number): Promise<void> {
@@ -103,7 +132,7 @@ export function createWebRtcViewer({
   video,
   onState,
   request = api,
-  createPeerConnection = () => new RTCPeerConnection(),
+  createPeerConnection = (configuration) => new RTCPeerConnection(configuration),
   iceGatherTimeoutMs = 400,
 }: WebRtcViewerOptions) {
   const abort = new AbortController();
@@ -111,9 +140,18 @@ export function createWebRtcViewer({
   let peer: RTCPeerConnection | undefined;
   let activeViewerId: string | null = null;
   let answerSubmitted = false;
+  let autoplayBlocked = false;
   const pendingIce: IceCandidatePayload[] = [];
   let disconnectSent = false;
   let closed = false;
+
+  const onVideoPlaying = () => {
+    if (closed) return;
+    autoplayBlocked = false;
+    onState("connected");
+  };
+
+  video.addEventListener?.("playing", onVideoPlaying);
 
   const sendRemoteDisconnect = (viewerId: string) => {
     if (disconnectSent) return;
@@ -139,6 +177,7 @@ export function createWebRtcViewer({
     closed = true;
     abort.abort();
     pendingIce.length = 0;
+    video.removeEventListener?.("playing", onVideoPlaying);
     if (peer) {
       peer.onicecandidate = null;
       peer.ontrack = null;
@@ -160,6 +199,7 @@ export function createWebRtcViewer({
   const fail = (error: unknown) => {
     if (closed || abort.signal.aborted) return;
     if (error instanceof DOMException && error.name === "NotAllowedError") {
+      autoplayBlocked = true;
       onState(
         "blocked",
         "O navegador bloqueou a reprodução automática. Clique em continuar para ouvir.",
@@ -194,7 +234,9 @@ export function createWebRtcViewer({
       }
 
       activeViewerId = offer.viewerId;
-      peer = createPeerConnection();
+      peer = createPeerConnection(
+        offer.iceServers.length > 0 ? { iceServers: offer.iceServers } : undefined,
+      );
       peer.ontrack = (event) => {
         if (closed) return;
         attachTrack(video, remoteStream, event);
@@ -220,9 +262,12 @@ export function createWebRtcViewer({
 
         const conn = peer.connectionState;
         const ice = peer.iceConnectionState;
-        if (conn === "connected" || ice === "connected" || ice === "completed")
-          onState("connected");
-        else if (conn === "disconnected" || ice === "disconnected") onState("reconnecting");
+        if (conn === "connected" || ice === "connected" || ice === "completed") {
+          if (!autoplayBlocked) {
+            if (video.srcObject && video.paused) void video.play().catch(fail);
+            onState("connected");
+          }
+        } else if (conn === "disconnected" || ice === "disconnected") onState("reconnecting");
         else if (conn === "failed" || ice === "failed")
           onState("error", "A conexão WebRTC falhou.");
       };

@@ -26,12 +26,13 @@ use super::*;
 use crate::{app::build_router, config::env::Environment, infrastructure::db::Database};
 
 #[derive(Default)]
-struct Capture {
+pub(in crate::domain::video) struct Capture {
+    pub video_track: Option<Arc<dyn TrackRemote>>,
     connection: Option<RTCPeerConnectionState>,
     audio: Vec<Packet>,
-    video: Vec<Packet>,
+    pub video: Vec<Packet>,
 }
-type Captured = Arc<StdMutex<Capture>>;
+pub(in crate::domain::video) type Captured = Arc<StdMutex<Capture>>;
 
 fn test_state(path: &Path) -> AppState {
     let vars = HashMap::from([
@@ -101,6 +102,9 @@ impl PeerConnectionEventHandler for CaptureEvents {
         let capture = Arc::clone(&self.capture);
         tokio::spawn(async move {
             let kind = track.kind().await;
+            if kind == RtpCodecKind::Video {
+                capture.lock().expect("capture").video_track = Some(track.clone());
+            }
             while let Some(event) = track.poll().await {
                 if let TrackRemoteEvent::OnRtpPacket(packet) = event {
                     let mut captured = capture.lock().expect("capture");
@@ -115,7 +119,10 @@ impl PeerConnectionEventHandler for CaptureEvents {
     }
 }
 
-async fn viewer(publisher: &WebRtcPublisher, capture: Captured) -> Arc<dyn RTCPeerConnection> {
+pub(in crate::domain::video) async fn viewer(
+    publisher: &WebRtcPublisher,
+    capture: Captured,
+) -> Arc<dyn RTCPeerConnection> {
     let mut media = MediaEngine::default();
     media.register_default_codecs().expect("codecs");
     let (gathered, mut gather) = tokio::sync::mpsc::channel(1);
