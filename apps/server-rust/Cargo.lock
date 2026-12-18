@@ -4766,6 +4766,8 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "streamforge-librqbit"
 version = "9.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de1c95bbe5e065a981fcbb1dff368c408e591cf39ab0fad60ffe9b7601e33405"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4829,6 +4831,8 @@ dependencies = [
 [[package]]
 name = "streamforge-librqbit-core"
 version = "9.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e98e853b8756af34d94a893cae66e139860cdc5fc04c0923a5798a2d90aa44"
 dependencies = [
  "tokio",
  "tokio-util",
@@ -4837,6 +4841,8 @@ dependencies = [
 [[package]]
 name = "streamforge-librqbit-dht"
 version = "9.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87cef140758c6df8d54cf3bc9dba6479c037da69e3cbe1c6712e272258d89a71"
 dependencies = [
  "anyhow",
  "backon",
@@ -4867,6 +4873,8 @@ dependencies = [
 [[package]]
 name = "streamforge-librqbit-tracker-comms"
 version = "9.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75c193b5b6c636636c2fab5285a91d02fbee6b498656f8ecfc29357a96dc3655"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4895,6 +4903,8 @@ dependencies = [
 [[package]]
 name = "streamforge-librqbit-utp"
 version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7eabdf941f86b65e45a7ed8f5cb844aaff197adec9f80acaff164e13726cf1a5"
 dependencies = [
  "bitvec",
  "dontfrag",
@@ -4915,7 +4925,9 @@ dependencies = [
 
 [[package]]
 name = "streamforge-rs"
-version = "0.2.0"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00e7a92e104e9e2dce3488fd245515c9be2bbcd41a7b329a3901d4102515112d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5024,7 +5036,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
