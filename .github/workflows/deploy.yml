@@ -17,6 +17,7 @@ permissions:
   contents: read
   packages: write
   actions: read
+  pull-requests: read
 
 concurrency:
   group: deploy-raspberry-pi
@@ -30,7 +31,12 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     steps:
+      - name: Checkout authorization helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify caller and current revision
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,7 +55,7 @@ jobs:
             exit 0
           fi
 
-          test "$CALLER_WORKFLOW" = "$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main"
+          test "$CALLER_WORKFLOW" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@refs/heads/main"
 
           case "$GITHUB_EVENT_NAME" in
             push|workflow_dispatch) ;;
@@ -58,13 +64,14 @@ jobs:
 
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           test "$current" = "$GITHUB_SHA"
+          python3 -B scripts/authorize-production.py
 
   build:
     needs: authorize-deploy
     name: Build ${{ matrix.service }} (${{ matrix.arch }})
     if: >-
       ${{ needs.authorize-deploy.result == 'success' &&
-          github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository) }}
+          github.workflow_ref == format('{0}/.github/workflows/cd.yml@refs/heads/main', github.repository) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -457,8 +464,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Run retention regression tests
-        run: python3 -B -m unittest discover -s scripts/tests -p 'test_ghcr_retention.py' -v
       - name: Plan/apply paired retention
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

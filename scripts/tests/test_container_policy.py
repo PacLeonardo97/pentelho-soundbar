@@ -60,6 +60,28 @@ class ContainerPolicyTests(unittest.TestCase):
         self.assertIn("- containers", gate)
         self.assertIn("CONTAINERS_RESULT", gate)
 
+    def test_ci_cd_are_independent(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        cd = (ROOT / ".github/workflows/cd.yml").read_text()
+        deploy = (ROOT / ".github/workflows/deploy.yml").read_text()
+
+        self.assertNotIn("  push:", ci)
+        self.assertNotIn("deploy-production:", ci)
+        self.assertNotIn("deploy.yml", ci)
+        self.assertIn("pull_request:", ci)
+        self.assertIn("name: Quality Gate", ci)
+        self.assertIn("validated-source-", ci)
+
+        self.assertIn("  push:", cd)
+        self.assertIn("- main", cd)
+        self.assertNotIn("pull_request:", cd)
+        self.assertIn("deploy.yml", cd)
+        self.assertNotIn("ci.yml", cd)
+
+        self.assertIn("scripts/authorize-production.py", deploy)
+        self.assertNotIn("test_ghcr_retention.py", deploy)
+        self.assertNotIn("workflows/ci.yml@refs/heads/main", deploy)
+
     def test_frontend_uses_runtime_base_without_node_dependencies(self):
         dockerfile = (ROOT / "apps/web/Dockerfile").read_text()
         runtime = dockerfile.split("AS runtime", 1)[1]

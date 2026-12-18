@@ -91,6 +91,7 @@ run_containers() {
     bash "$tools" exec python python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_ghcr_retention.py' -v
     bash "$tools" exec python python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_image_*.py' -v
     bash "$tools" exec python python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_container_*.py' -v
+    bash "$tools" exec python python3 -B -m unittest discover -s "$repo_root/scripts/tests" -p 'test_authorize_production.py' -v
     echo "==> [containers] Docker build-context exclusions"
     bash "$tools" exec python python3 -B "$repo_root/scripts/test-docker-contexts.py"
     if ! command -v shellcheck >/dev/null 2>&1; then

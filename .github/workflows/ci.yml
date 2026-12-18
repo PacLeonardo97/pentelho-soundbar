@@ -1,8 +1,5 @@
 name: CI - Quality Checks
 "on":
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
@@ -113,6 +110,21 @@ jobs:
           fi
 
           exit "$failed"
+      - name: Checkout validated revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record validated source tree
+        shell: bash
+        run: |
+          python3 -B -c 'import json, os, subprocess; print(json.dumps({"tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(), "sha": os.environ["GITHUB_SHA"], "ref": os.environ["GITHUB_REF"], "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}))' > "$RUNNER_TEMP/validated-source.json"
+      - name: Publish validated source identity
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-source-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validated-source.json
+          if-no-files-found: error
+          retention-days: 30
   quality-dashboard:
     name: Quality Dashboard
     needs:
@@ -123,19 +135,8 @@ jobs:
     name: Quality artifacts
     needs:
       - quality-gate
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'merge_group' ||
+      github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci-artifacts.yml
-  deploy-production:
-    name: Deploy approved main revision
-    needs:
-      - quality-gate
-      - artifacts
-    if:
-      ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      }}
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-    uses: ./.github/workflows/deploy.yml
-    secrets: inherit
