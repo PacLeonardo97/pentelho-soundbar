@@ -51,14 +51,73 @@ class ContainerPolicyTests(unittest.TestCase):
         self.assertLess(workflow.index("--wait-timeout 180"), workflow.index("--tag production"))
         self.assertIn("compression-level=9,force-compression=true", workflow)
         self.assertIn("--tag latest", workflow)
-        self.assertIn("--expected-sha", workflow)
-        self.assertIn("--dry-run", workflow)
+        retention = (
+            ROOT / ".github/workflows/ghcr-retention.yml"
+        ).read_text()
+        self.assertIn("--expected-sha", retention)
+        self.assertIn("--dry-run", retention)
+        self.assertIn("ghcr-retention.yml", workflow)
 
     def test_ci_requires_container_policy_in_quality_gate(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("  quality-gate:", 1)[1]
         self.assertIn("- containers", gate)
         self.assertIn("CONTAINERS_RESULT", gate)
+
+    def test_maintenance_is_separate_from_deployment(self):
+        workflows = ROOT / ".github/workflows"
+        deploy = (workflows / "deploy.yml").read_text()
+        maintenance = (
+            workflows / "maintenance-ghcr.yml"
+        ).read_text()
+        retention = (
+            workflows / "ghcr-retention.yml"
+        ).read_text()
+
+        self.assertNotIn("  workflow_dispatch:", deploy)
+        self.assertNotIn("inputs.retention_only", deploy)
+        self.assertNotIn("inputs.retention_dry_run", deploy)
+
+        self.assertIn("  workflow_dispatch:", maintenance)
+        self.assertIn("default: true", maintenance)
+        self.assertIn("group: deploy-raspberry-pi", maintenance)
+        self.assertIn("group: deploy-raspberry-pi", deploy)
+        self.assertIn("cancel-in-progress: false", maintenance)
+
+        self.assertIn("  workflow_call:", retention)
+        self.assertNotIn("  workflow_dispatch:", retention)
+        self.assertNotIn("concurrency:", retention)
+        self.assertIn("Unauthorized retention caller", retention)
+        self.assertIn("--expected-sha", retention)
+        self.assertIn("--dry-run", retention)
+
+        self.assertIn("ghcr-retention.yml", maintenance)
+        self.assertIn("ghcr-retention.yml", deploy)
+        self.assertNotIn("deploy.yml", maintenance)
+        self.assertNotIn("docker/build-push-action", maintenance)
+        self.assertNotIn("appleboy/ssh-action", maintenance)
+
+    def test_ci_cd_are_independent(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        cd = (ROOT / ".github/workflows/cd.yml").read_text()
+        deploy = (ROOT / ".github/workflows/deploy.yml").read_text()
+
+        self.assertNotIn("  push:", ci)
+        self.assertNotIn("deploy-production:", ci)
+        self.assertNotIn("deploy.yml", ci)
+        self.assertIn("pull_request:", ci)
+        self.assertIn("name: Quality Gate", ci)
+        self.assertIn("validated-source-", ci)
+
+        self.assertIn("  push:", cd)
+        self.assertIn("- main", cd)
+        self.assertNotIn("pull_request:", cd)
+        self.assertIn("deploy.yml", cd)
+        self.assertNotIn("ci.yml", cd)
+
+        self.assertIn("scripts/authorize-production.py", deploy)
+        self.assertNotIn("test_ghcr_retention.py", deploy)
+        self.assertNotIn("workflows/ci.yml@refs/heads/main", deploy)
 
     def test_frontend_uses_runtime_base_without_node_dependencies(self):
         dockerfile = (ROOT / "apps/web/Dockerfile").read_text()

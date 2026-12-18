@@ -111,6 +111,16 @@ class ReportManifestTests(unittest.TestCase):
             self.invoke("create", sha="invalid")
         )
 
+    def test_accept_pull_request(self):
+        ref = "refs/pull/123/merge"
+        self.assert_success(self.invoke("create", ref=ref))
+        self.assert_success(self.invoke(ref=ref))
+
+    def test_accept_merge_queue(self):
+        ref = "refs/heads/gh-readonly-queue/main/pr-123"
+        self.assert_success(self.invoke("create", ref=ref))
+        self.assert_success(self.invoke(ref=ref))
+
     def test_reject_feature_branch(self):
         self.assert_failure(
             self.invoke(

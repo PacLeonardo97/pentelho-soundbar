@@ -21,8 +21,12 @@ def identity(args):
     if not re.fullmatch(r"[0-9a-f]{40}", args.sha):
         raise ValueError("Invalid commit SHA")
 
-    if args.ref != "refs/heads/main":
-        raise ValueError("Only main is authorized")
+    if not (
+        args.ref == "refs/heads/main"
+        or re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", args.ref)
+        or re.fullmatch(r"refs/heads/gh-readonly-queue/main/.+", args.ref)
+    ):
+        raise ValueError("Unauthorized quality report ref")
 
     if not re.fullmatch(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
