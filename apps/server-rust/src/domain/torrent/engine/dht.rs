@@ -1,11 +1,116 @@
-//! DHT persistence, bootstrap and session lifecycle.
+//! SQLite-backed DHT contact persistence adapter and bootstrap metrics.
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use streamforge_rs::CancellationToken;
+use streamforge_rs::torrent::dht::{Config as DhtConfig, Contacts, NodePolicy};
+use streamforge_rs::torrent::dht_store::{Snapshot, Store, StoreFuture};
+
 use super::{
-    AppError, AppResult, Arc, DHT_BOOTSTRAP_NODES, DHT_MAX_BOOTSTRAP_SQLITE_NODES,
-    DHT_MAX_NODE_AGE_DAYS, DHT_MAX_NODE_FAILURES, DHT_MAX_PERSISTED_NODES, DhtMetrics, DhtNodeRow,
-    DhtSessionConfig, Duration, HashSet, Session, SessionOptions, TorrentEngine, is_valid_dht_node,
+    AppResult, DHT_BOOTSTRAP_NODES, DHT_MAX_BOOTSTRAP_SQLITE_NODES, DHT_MAX_NODE_AGE_DAYS,
+    DHT_MAX_NODE_FAILURES, DHT_MAX_PERSISTED_NODES, DhtMetrics, DhtNodeRepository, DhtNodeRow,
+    TorrentEngine, is_valid_dht_node,
 };
 
+/// SQLite-backed implementation of Streamforge's generic `dht_store::Store` trait.
+/// Persists only validated public DHT bootstrap contacts in `dht_nodes` (not routing tables).
+pub struct SqliteDhtStore {
+    repo: DhtNodeRepository,
+}
+
+impl SqliteDhtStore {
+    pub fn new(repo: DhtNodeRepository) -> Self {
+        Self { repo }
+    }
+}
+
+impl Store for SqliteDhtStore {
+    fn load<'a>(&'a self, cancel: &'a CancellationToken) -> StoreFuture<'a, Option<Snapshot>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(streamforge_rs::Error::Cancelled);
+            }
+            let _ = self
+                .repo
+                .prune(DHT_MAX_NODE_AGE_DAYS, DHT_MAX_NODE_FAILURES);
+            let rows = self
+                .repo
+                .list_recent(
+                    DHT_MAX_NODE_AGE_DAYS,
+                    DHT_MAX_NODE_FAILURES,
+                    DHT_MAX_PERSISTED_NODES,
+                )
+                .map_err(|err| streamforge_rs::Error::Provider(err.to_string()))?;
+            let nodes: Vec<SocketAddr> = rows
+                .into_iter()
+                .filter(|row| is_valid_dht_node(&row.host, row.port))
+                .filter_map(|row| {
+                    row.host
+                        .parse()
+                        .ok()
+                        .map(|ip| SocketAddr::new(ip, row.port))
+                })
+                .take(DHT_MAX_BOOTSTRAP_SQLITE_NODES)
+                .collect();
+            if nodes.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(Snapshot { nodes }))
+            }
+        })
+    }
+
+    fn save<'a>(
+        &'a self,
+        snapshot: &'a Snapshot,
+        cancel: &'a CancellationToken,
+    ) -> StoreFuture<'a, ()> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(streamforge_rs::Error::Cancelled);
+            }
+            for addr in snapshot.nodes.iter().take(DHT_MAX_PERSISTED_NODES) {
+                let host = addr.ip().to_string();
+                let port = addr.port();
+                if is_valid_dht_node(&host, port) {
+                    let _ = self.repo.upsert(&host, port, "dht");
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 impl TorrentEngine {
+    /// Builds a Streamforge `Contacts` controller backed by SQLite `dht_nodes`.
+    pub fn build_dht_contacts(&self) -> Option<Arc<Contacts>> {
+        let restored = self.restore_dht_nodes().ok().unwrap_or_default();
+        let bootstrap_nodes: Vec<SocketAddr> = restored
+            .into_iter()
+            .filter_map(|row| {
+                row.host
+                    .parse()
+                    .ok()
+                    .map(|ip| SocketAddr::new(ip, row.port))
+            })
+            .take(DHT_MAX_BOOTSTRAP_SQLITE_NODES)
+            .collect();
+        if bootstrap_nodes.is_empty() {
+            return None;
+        }
+        let store = Arc::new(SqliteDhtStore::new(self.dht_repo.clone()));
+        Contacts::new(
+            store,
+            DhtConfig {
+                bootstrap_nodes,
+                policy: NodePolicy::PublicUnicast,
+                ..DhtConfig::default()
+            },
+        )
+        .ok()
+        .map(Arc::new)
+    }
+
     /// Restores valid public DHT nodes from SQLite (`dht_nodes`), pruning expired/failing nodes.
     pub fn restore_dht_nodes(&self) -> AppResult<Vec<DhtNodeRow>> {
         let discarded = self
@@ -41,7 +146,7 @@ impl TorrentEngine {
     /// Builds the combined DHT bootstrap list: the 4 standard public DHT routers
     /// plus a bounded sample of the freshest persisted SQLite `dht_nodes`.
     pub fn build_bootstrap_addrs(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
+        let mut seen = std::collections::HashSet::new();
         let mut addrs = Vec::new();
 
         for &(host, port) in DHT_BOOTSTRAP_NODES {
@@ -93,78 +198,5 @@ impl TorrentEngine {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
-    }
-
-    /// Lazily initializes the persistent `librqbit::Session` bootstrapped with SQLite `dht_nodes`
-    /// plus the standard public DHT routers.
-    pub async fn ensure_session(&self) -> AppResult<Arc<Session>> {
-        let mut guard = self.session.lock().await;
-        if let Some(ref existing) = *guard {
-            return Ok(Arc::clone(existing));
-        }
-
-        std::fs::create_dir_all(&self.download_dir)?;
-        let bootstrap_addrs = self.build_bootstrap_addrs();
-        tracing::info!(
-            bootstrap_count = bootstrap_addrs.len(),
-            dir = %self.download_dir.display(),
-            "initializing librqbit BitTorrent session with SQLite + standard DHT bootstrap nodes"
-        );
-
-        let opts = SessionOptions {
-            dht: Some(DhtSessionConfig {
-                bootstrap_addrs: Some(bootstrap_addrs),
-                port: None,
-                persistence: None,
-            }),
-            persistence: None,
-            fastresume: false,
-            disable_trackers: false,
-            ..Default::default()
-        };
-
-        let session = Session::new_with_opts(self.download_dir.clone(), opts)
-            .await
-            .map_err(|err| {
-                AppError::service_unavailable(format!("Falha ao iniciar sessão BitTorrent: {err}"))
-            })?;
-
-        *guard = Some(Arc::clone(&session));
-        drop(guard);
-
-        // Periodically sync discovered public DHT routing table nodes back to SQLite `dht_nodes`.
-        let engine_clone = self.clone();
-        let sess_clone = Arc::clone(&session);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                engine_clone.sync_session_dht_to_sqlite(&sess_clone);
-            }
-        });
-
-        Ok(session)
-    }
-
-    /// Copies live public DHT routing table nodes from `librqbit` into SQLite `dht_nodes`.
-    pub fn sync_session_dht_to_sqlite(&self, session: &Session) -> usize {
-        let Some(dht) = session.get_dht() else {
-            return 0;
-        };
-        let addrs: Vec<(String, u16)> = dht.with_routing_tables(|v4, v6| {
-            v4.iter()
-                .chain(v6.iter())
-                .map(|node| {
-                    let addr = node.addr();
-                    (addr.ip().to_string(), addr.port())
-                })
-                .collect()
-        });
-        let mut saved = 0usize;
-        for (ip, port) in addrs.into_iter().take(DHT_MAX_PERSISTED_NODES) {
-            if self.record_dht_node(&ip, port, "dht").unwrap_or(false) {
-                saved += 1;
-            }
-        }
-        saved
     }
 }

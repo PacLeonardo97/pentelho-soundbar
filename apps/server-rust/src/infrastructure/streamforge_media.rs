@@ -8,18 +8,20 @@ use streamforge_rs::{
 };
 
 static AUDIO: OnceLock<Result<Ffmpeg, Error>> = OnceLock::new();
+static AUDIO_LIVE: OnceLock<Result<Ffmpeg, Error>> = OnceLock::new();
 static VIDEO: OnceLock<Result<Ffmpeg, Error>> = OnceLock::new();
 
 fn pool(
     storage: &'static OnceLock<Result<Ffmpeg, Error>>,
     seconds: u64,
+    processes: usize,
 ) -> AppResult<&'static Ffmpeg> {
     storage
         .get_or_init(|| {
             Ffmpeg::new(Config {
                 timeout: Duration::from_secs(seconds),
                 stdout_bytes: 262_144,
-                processes: 2,
+                processes,
                 ..Config::default()
             })
         })
@@ -27,10 +29,13 @@ fn pool(
         .map_err(|_| AppError::internal("Invalid media process policy"))
 }
 pub fn audio() -> AppResult<&'static Ffmpeg> {
-    pool(&AUDIO, 15)
+    pool(&AUDIO, 15, 2)
+}
+pub fn audio_live() -> AppResult<&'static Ffmpeg> {
+    pool(&AUDIO_LIVE, 60, 4)
 }
 pub fn video() -> AppResult<&'static Ffmpeg> {
-    pool(&VIDEO, 20)
+    pool(&VIDEO, 20, 4)
 }
 pub fn media_error(error: Error) -> AppError {
     match error {

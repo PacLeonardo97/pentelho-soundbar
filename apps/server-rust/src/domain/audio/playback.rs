@@ -14,7 +14,6 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::domain::audio::clock::AudioFrameClock;
-use crate::domain::audio::ogg_opus::OggOpusReader;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::repositories::music::MusicRepository;
 use crate::infrastructure::repositories::queue::{
@@ -88,6 +87,7 @@ pub struct PlaybackManager {
     inner: Arc<RwLock<PlaybackInner>>,
     wake: Arc<Notify>,
     stop_flag: Arc<AtomicBool>,
+    stop_notify: Arc<Notify>,
 }
 
 impl PlaybackManager {
@@ -106,6 +106,7 @@ impl PlaybackManager {
             })),
             wake: Arc::new(Notify::new()),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -238,6 +239,7 @@ impl PlaybackManager {
 
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.stop_notify.notify_waiters();
         let mut guard = self
             .inner
             .write()

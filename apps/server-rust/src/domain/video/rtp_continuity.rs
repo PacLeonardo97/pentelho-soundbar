@@ -4,11 +4,10 @@ pub enum RtpTrackKind {
     Video,
 }
 
-/// Preserve `SoundBot`'s initial timestamp offset while delegating track continuity.
+/// Delegates RTP sequence, SSRC, timestamp, VP8 `PictureID`, and initial offset to Streamforge.
 pub struct VideoRtpContinuity {
     video: streamforge_rs::rtp::Continuity,
     audio: streamforge_rs::rtp::Continuity,
-    video_step: u32,
 }
 impl std::fmt::Debug for VideoRtpContinuity {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -25,10 +24,11 @@ impl VideoRtpContinuity {
                 streamforge_rs::rtp::Codec::Vp8,
                 video_step,
             )
-            .expect("positive video timestamp step"),
+            .expect("positive video timestamp step")
+            .with_initial_timestamp_offset(video_step),
             audio: streamforge_rs::rtp::Continuity::new(streamforge_rs::rtp::Codec::Opus, 960)
-                .expect("positive audio timestamp step"),
-            video_step,
+                .expect("positive audio timestamp step")
+                .with_initial_timestamp_offset(960),
         }
     }
     pub fn segment(&mut self) {
@@ -37,17 +37,14 @@ impl VideoRtpContinuity {
     }
     pub fn rewrite_packet(&mut self, kind: RtpTrackKind, input: &[u8]) -> Vec<u8> {
         let mut packet = input.to_vec();
-        let (track, step) = match kind {
-            RtpTrackKind::Audio => (&mut self.audio, 960),
-            RtpTrackKind::Video => (&mut self.video, self.video_step),
+        let track = match kind {
+            RtpTrackKind::Audio => &mut self.audio,
+            RtpTrackKind::Video => &mut self.video,
         };
         if let Err(error) = track.rewrite(&mut packet) {
             tracing::warn!(%error, "Rejected malformed RTP packet before publication");
             return Vec::new();
         }
-        let timestamp =
-            u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]).wrapping_add(step);
-        packet[4..8].copy_from_slice(&timestamp.to_be_bytes());
         packet
     }
 }

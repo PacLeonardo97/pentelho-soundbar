@@ -271,6 +271,29 @@ impl MediaPrefetchService {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_music_pipe_for_test(&self, item_id: &str, pipe: PrefetchedPipe) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(PreparedEntry {
+            item_id: item_id.to_owned(),
+            kind: "music".to_owned(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            telemetry: PrefetchRuntimeTelemetry {
+                provider: "test".to_owned(),
+                buffered_bytes: Arc::new(AtomicU64::new(0)),
+                target_bytes: None,
+                resolution: None,
+                fps: None,
+                status: Arc::new(RwLock::new("buffering")),
+                torrent: Arc::new(RwLock::new(None)),
+            },
+            payload: PreparedPayload::MusicPipe(Some(pipe)),
+        });
+    }
+
     /// Claims a prefetched video media source if it matches `video_key` (`video.id` or canonical URL)
     /// and is already ready.
     pub async fn take_video_media(&self, video_key: &str) -> Option<PrefetchedVideoMedia> {
