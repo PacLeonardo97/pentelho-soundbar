@@ -852,4 +852,4 @@ mod capability_selection_tests {
 
 #[cfg(test)]
 #[path = "player_tests.rs"]
-mod playback_control_tests;
+pub(super) mod playback_control_tests;
