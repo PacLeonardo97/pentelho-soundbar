@@ -12,7 +12,7 @@ def api(endpoint):
     return json.loads(
         subprocess.check_output(
             ["gh", "api", endpoint],
-            text=True,
+            text=True, timeout=30,
         )
     )
 
@@ -41,7 +41,7 @@ def read_evidence(repository, artifact_id):
             "gh",
             "api",
             f"repos/{repository}/actions/artifacts/{artifact_id}/zip",
-        ]
+        ], timeout=30
     )
 
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
@@ -51,6 +51,38 @@ def read_evidence(repository, artifact_id):
             raise ValueError("Invalid evidence size")
 
         return json.loads(bundle.read(info))
+
+
+def authorize_revalidation(repository, sha, tree, run_id):
+    """Only a new manual CI run on this exact main commit can replace lost evidence."""
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", run_id):
+        raise RuntimeError("Invalid revalidation run ID")
+    prefix = f"repos/{repository}"
+    workflow = api(f"{prefix}/actions/workflows/ci.yml")
+    run = api(f"{prefix}/actions/runs/{run_id}")
+    if not (run.get("workflow_id") == workflow["id"]
+            and run.get("path") == ".github/workflows/ci.yml"
+            and run.get("event") == "workflow_dispatch"
+            and run.get("head_branch") == "main"
+            and run.get("head_sha") == sha
+            and run.get("head_repository", {}).get("full_name") == repository
+            and run.get("status") == "completed"):
+        raise RuntimeError("Revalidation must be trusted CI for this exact main revision")
+    attempt = run["run_attempt"]
+    jobs = paginated(f"{prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+    if not any(job["name"] == "Quality Gate" and job["conclusion"] == "success" for job in jobs):
+        raise RuntimeError("Revalidation Quality Gate did not succeed")
+    for artifact in paginated(f"{prefix}/actions/runs/{run_id}/artifacts", "artifacts"):
+        if artifact["expired"] or artifact["name"] != f"validated-source-{attempt}":
+            continue
+        evidence = read_evidence(repository, artifact["id"])
+        expected = {"sha": sha, "tree": tree, "ref": "refs/heads/main", "run_id": int(run_id), "run_attempt": attempt}
+        if all(evidence.get(k) == v for k, v in expected.items()):
+            if api(f"{prefix}/git/commits/{sha}")["tree"]["sha"] != tree:
+                raise RuntimeError("Revalidated Git tree differs")
+            print(f"Authorized revalidation CI run: {run_id}; source tree: {tree}")
+            return
+    raise RuntimeError("Fresh CI evidence missing, expired or invalid")
 
 
 def main():
@@ -79,6 +111,11 @@ def main():
 
     if not pull_requests:
         raise RuntimeError("No merged pull request for revision")
+
+    revalidation = os.environ.get("PRODUCTION_VALIDATION_RUN_ID", "")
+    if revalidation:
+        authorize_revalidation(repository, sha, tree, revalidation)
+        return
 
     for pr in pull_requests:
         number = pr["number"]

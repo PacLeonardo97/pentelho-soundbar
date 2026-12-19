@@ -231,9 +231,9 @@ mantidas. Manifests sem tags só são candidatos após 24 horas, sem referência
 manifests preservados. Divergências entre os serviços, inventário incompleto,
 retagging concorrente ou erros de API bloqueiam a limpeza.
 
-Para revisar sem publicar nem fazer deploy, execute o workflow manualmente com
-`retention_only=true` e `retention_dry_run=true`. O artefato JSON mostra os candidatos;
-o padrão do script também é dry-run. Para aplicação manual, o commit selecionado
+Para revisar sem publicar nem fazer deploy, execute o workflow separado
+`Maintenance - GHCR Retention` (`maintenance-ghcr.yml`) com `dry_run=true`. O artefato JSON
+mostra os candidatos; o padrão do script também é dry-run. Para aplicação manual, o commit selecionado
 no disparo precisa coincidir com `latest` e `production`; desmarque dry-run somente
 após revisar o plano. Publicação, deploy e limpeza compartilham a mesma exclusão de
 concorrência. O token do workflow precisa de acesso administrativo aos dois pacotes
@@ -305,3 +305,49 @@ do FFmpeg não são encaminhados após reescrita RTP; os reports WebRTC pertence
 ao publisher. Jitter RR permanece em ticks do clock da track; RTT, banda efetiva,
 drift remoto e renderização no TeamSpeak exigem validação própria. Substituições
 podem introduzir uma pausa de recodificação, inclusive em fontes YouTube/torrent.
+
+### Resiliência e recuperação do CD
+
+O push na main executa somente o CD. O CI e seu Quality Gate continuam separados,
+com evidência do Git tree validado e vínculo ao PR integrado. Se o artefato de CI
+expirar, execute manualmente `CI - Quality Checks` na **mesma main/commit** e aguarde
+o Quality Gate e a evidência. Depois execute `CD - Production` na main usando
+`validation_run_id` com o ID dessa nova execução. Um commit direto sem PR integrado,
+outro tree, workflow, branch, repositório ou artefato inválido continua bloqueado.
+
+O deploy exige `PI_SSH_KNOWN_HOSTS` no ambiente de produção com a chave pública do
+host verificada por canal confiável; não usa descoberta automática/aceitação de
+host keys. Os demais secrets SSH/ZeroTier/GHCR existentes são preservados. O host
+precisa de Python 3, Docker e Compose com suporte a `--wait`; nada é instalado
+implicitamente. Credenciais temporárias são removidas ao terminar. Não são criados
+arquivos de logs locais.
+
+Antes de alterar containers, o CD captura os digests e revisões **realmente em
+execução**, confirma os health checks e protege o par com a tag `rollback` no GHCR.
+As tags `recovery-latest` e `recovery-production` preservam as âncoras antes da
+promoção; uma reexecução repara uma promoção parcial verificável antes de tentar
+novamente. O GHCR não oferece transação atômica entre pacotes: tags podem divergir
+transitoriamente durante a promoção; consumidores do CD usam somente o par de
+digests verificado, nunca um par `latest` observado parcialmente. Retenção e deploy
+compartilham a exclusão existente e preservam essas referências e seus manifests.
+
+O host mantém `.cd-deployment-state.json` (estado restrito, não log) e um lock no
+diretório Compose. Pull ocorre antes de qualquer substituição. Falha de deploy ou
+health check restaura **ambos** os digests anteriores e valida os dois serviços.
+Rollback falho ou conexão perdida sem confirmação permanece sinalizado como falha
+ou estado não verificado; o journal permite recuperar uma tentativa interrompida.
+Não há `down -v`, prune, remoção de órfãos ou recriação de serviços fora do par.
+
+O CD compara os blobs de migração, schema, SQL e inicialização do banco entre as
+revisões antiga/nova. Mudanças bloqueiam o deploy automático e exigem manutenção
+controlada com análise de compatibilidade. O rollback automático não restaura
+cópias antigas do SQLite nem descarta escritas feitas durante a tentativa; volumes
+e dados permanecem no lugar. Mudanças semânticas de dados continuam exigindo revisão
+no PR, mesmo quando não alteram o schema.
+
+O Step Summary consolida autorização, builds/publicação, ZeroTier/SSH, imagens,
+tempos, health checks e rollback, inclusive em falhas. Uma notificação GitHub é
+publicada no PR integrado, com revisão, duração, rollback e link da execução. O
+marcador por execução/tentativa permite atualizar a mesma notificação sem duplicá-la;
+falha de notificação não altera o resultado original do deploy. Entrega por email
+segue as preferências de notificações dos participantes no GitHub.
