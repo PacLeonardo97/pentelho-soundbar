@@ -48,7 +48,7 @@ class ContainerPolicyTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("needs: [authorize-deploy, publish, deploy]", workflow)
         self.assertIn("needs.deploy.result == 'success'", workflow)
-        self.assertLess(workflow.index("--wait-timeout 180"), workflow.index("--tag production"))
+        self.assertLess(workflow.index("scripts/cd-ssh.py"), workflow.index("--tag production"))
         self.assertIn("compression-level=9,force-compression=true", workflow)
         self.assertIn("--tag latest", workflow)
         retention = (

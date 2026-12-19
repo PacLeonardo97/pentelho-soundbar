@@ -66,6 +66,7 @@ class HttpClient:
                         raise SafetyError("Registry/API response exceeds the safe metadata limit")
                     return body, dict(response.headers)
             except urllib.error.HTTPError as error:
+                error.close()
                 limited = error.code == 429 or (error.code == 403 and error.headers.get("X-RateLimit-Remaining") == "0")
                 if attempt < 3 and (limited or error.code in {500, 502, 503, 504}):
                     retry = error.headers.get("Retry-After", "")

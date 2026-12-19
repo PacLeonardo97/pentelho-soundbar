@@ -5,16 +5,24 @@ name: CD - Production
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      validation_run_id:
+        description: Fresh manual CI run on the same main commit (only when original evidence expired)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
   packages: write
   actions: read
-  pull-requests: read
+  pull-requests: write
 
 jobs:
   deploy-production:
     name: Deploy approved main revision
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/deploy.yml
+    with:
+      validation_run_id: ${{ inputs.validation_run_id || '' }}
     secrets: inherit

@@ -184,6 +184,19 @@ class RetentionTests(unittest.TestCase):
             retention.execute(self.packages, inventories, report)
         self.assertEqual(self.client.deleted, [])
 
+    def test_cd_recovery_anchors_protect_previous_pair_and_its_multiarch_children(self):
+        for tag in ("rollback", "recovery-latest", "recovery-production"):
+            with self.subTest(tag=tag):
+                self.setUp()
+                for i, package in enumerate(self.packages):
+                    version = self.client.versions[package.path][self.roots[i][0]]
+                    self.client.versions[package.path][version.digest] = retention.Version(version.id, version.digest, version.tags | {tag}, version.created)
+                report = self.plan()
+                for i, result in enumerate(report["packages"]):
+                    deleted = {value["digest"] for value in result["delete"]}
+                    self.assertNotIn(self.roots[i][0], deleted)
+                    self.assertNotIn(self.children[i][0], deleted)
+
     def test_apply_deletes_only_planned_versions_in_parent_first_order(self):
         inventories = self.inventories()
         report = retention.plan_pair(self.packages, inventories, now=NOW, apply=True, expected_sha=self.commits[-1])
