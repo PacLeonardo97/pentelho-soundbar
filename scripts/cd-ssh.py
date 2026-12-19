@@ -2,6 +2,7 @@
 """Bounded SSH transport and pre-deploy guards; never print credentials or raw SSH output."""
 import base64
 import importlib.util
+import functools
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import uuid
 
 
 def load(name):
@@ -23,14 +25,34 @@ def api(endpoint):
     return json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30, stderr=subprocess.DEVNULL))
 
 
+@functools.lru_cache(maxsize=2048)
+def source_blob(repository, digest):
+    value = api(f"repos/{repository}/git/blobs/{digest}")
+    if value.get("encoding") != "base64" or value.get("size", 0) > 2 * 1024 * 1024:
+        raise RuntimeError("database_source_unverifiable")
+    return base64.b64decode(value["content"].replace("\n", ""), validate=True).decode("utf-8")
+
+
 def database_contract(repository, revision):
     commit = api(f"repos/{repository}/git/commits/{revision}")
     tree = api(f"repos/{repository}/git/trees/{commit['tree']['sha']}?recursive=1")
-    if tree.get("truncated"):
+    if tree.get("truncated") or len(tree.get("tree", [])) > 20000:
         raise RuntimeError("database_contract_tree_truncated")
-    def relevant(path):
-        return path.startswith("apps/server-rust/") and (path.endswith((".sql", "/db.rs")) or "migration" in path.lower() or "schema" in path.lower())
-    return {entry["path"]: entry["sha"] for entry in tree["tree"] if relevant(entry["path"])}
+    contract = {}
+    startup = {"apps/server-rust/src/main.rs", "apps/server-rust/src/lib.rs", "apps/server-rust/src/app/mod.rs"}
+    controls = {"cd-ssh.py", "deploy-production.py", "cd-report.py", "authorize-production.py", "promote-image-pair.py", "ghcr-retention.py"}
+    pattern = re.compile(r"sqlite|rusqlite|sqlalchemy|diesel|sea_orm|django\.db|CREATE\s+(?:TABLE|INDEX|TRIGGER)|ALTER\s+TABLE|DROP\s+(?:TABLE|INDEX)|execute_batch|pragma_update|schema_migrations|sqlx::migrate|refinery|migrat|\bDatabase::|\bConnection::|\.execute\s*\(", re.IGNORECASE)
+    for entry in tree["tree"]:
+        path = Path(entry["path"])
+        if entry.get("type") != "blob" or any(part in {"tests", "docs", ".github", ".agents"} for part in path.parts) or path.name.startswith("test_") or path.stem.endswith("_tests"):
+            continue
+        if path.parent.as_posix() == "scripts" and path.name in controls:
+            continue  # CD control-plane code is never application initialization.
+        named = str(path) in startup or path.name == "build.rs" or path.suffix == ".sql" or (str(path).startswith("apps/server-rust/") and ("migration" in str(path).lower() or "schema" in str(path).lower())) or path.name in {"db.rs", "Cargo.toml", "Cargo.lock", "Dockerfile", "docker-compose.yml", "compose.yml", "compose.yaml", "docker-compose.yaml"}
+        textual = not path.suffix or path.suffix in {".rs", ".py", ".sh", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".txt", ".ddl", ".cfg", ".conf"}
+        if named or (textual and pattern.search(source_blob(repository, entry["sha"]))):
+            contract[str(path)] = entry["sha"]
+    return contract
 
 
 def compatible(repository, previous, desired):
@@ -94,6 +116,9 @@ class Ssh:
             raise RuntimeError("invalid_remote_report")
         try:
             report = json.loads(result.stdout)
+            allowed = {"snapshot", "success", "already_current", "deploy_not_started", "deploy_failed", "rollback_failed", "preflight_failed", "deployment_state_unverified"}
+            if not isinstance(report, dict) or report.get("result") not in allowed:
+                raise RuntimeError("invalid_remote_report")
             successful = report.get("result") in {"snapshot", "success", "already_current"}
             if result.returncode not in {0, 20, 30} or successful != (result.returncode == 0):
                 raise RuntimeError("remote_exit_status_mismatch")
@@ -113,11 +138,24 @@ def deploy(ssh, repository, new, report=None):
             raise
         report["stages"][name] = {"result": "success", "seconds": round(time.monotonic() - started, 3)}
         return result
-    snapshot = timed("capture_production_pair", lambda: ssh.execute({"phase": "snapshot", "new": new}))
+    registry = {"user": os.environ["GHCR_USER"], "token": os.environ["GHCR_TOKEN"]}
+    transaction_id = uuid.uuid4().hex
+    snapshot = timed("capture_production_pair", lambda: ssh.execute({"phase": "snapshot", "new": new, "registry": registry}))
     if snapshot["result"] != "snapshot":
         return snapshot
     previous = snapshot["previous"]
+    if any(not value.get("revision") for value in previous.values()):
+        promotion = load("promote-image-pair")
+        indexes = [promotion.inspect(previous[service]["image"], subprocess.run, require_index=True) for service in ("teamspeak-soundbot-server", "teamspeak-soundbot-web")]
+        revision = indexes[0].get("annotations", {}).get("org.opencontainers.image.revision", "")
+        promotion.verifier.verify(indexes, revision)
+        previous = {service: dict(value) for service, value in previous.items()}
+        for service in previous:
+            if previous[service].get("revision") not in {None, revision}:
+                raise RuntimeError("running_revision_metadata_conflict")
+            previous[service]["revision"] = revision
     report["previous"] = previous
+    report["previous_preserved"] = snapshot.get("previous_preserved", True)
     revision = next(iter(previous.values()))["revision"]
     timed("database_compatibility", lambda: compatible(repository, revision, next(iter(new.values()))["revision"]))
     if previous != new:
@@ -126,27 +164,31 @@ def deploy(ssh, repository, new, report=None):
         promotion.verifier.verify(pair, revision)
         timed("protect_rollback_images", lambda: promotion.protect_pair(repository, pair, "rollback"))
     try:
-        response = timed("remote_apply", lambda: ssh.execute({"phase": "apply", "new": new, "expected_previous": previous, "registry": {"user": os.environ["GHCR_USER"], "token": os.environ["GHCR_TOKEN"]}}))
+        response = timed("remote_apply", lambda: ssh.execute({"phase": "apply", "new": new, "expected_previous": previous, "transaction_id": transaction_id, "registry": registry}))
         if response["result"] not in {"success", "already_current"}:
             report["stages"]["remote_apply"]["result"] = "failure"
         return {"previous": previous, "new": new, **response}
     except (RuntimeError, OSError, subprocess.SubprocessError):
         # Lost acknowledgement is not proof of either success or rollback.
         try:
-            recovered = ssh.execute({"phase": "snapshot", "new": new})
+            recovered = ssh.execute({"phase": "snapshot", "new": new, "registry": registry})
             if recovered["result"] == "snapshot" and recovered["previous"] == new:
                 return {**recovered, "previous": previous, "result": "success", "acknowledgement_recovered": True}
             if recovered["result"] == "snapshot" and recovered["previous"] == previous:
-                return {**recovered, "result": "deploy_failed", "rollback": "success"}
+                journal = recovered.get("transaction", {})
+                confirmed = recovered.get("recovered_interruption") or (journal.get("transaction_id") == transaction_id and journal.get("phase") == "rolled_back" and journal.get("rollback_executed") is True)
+                if confirmed:
+                    return {**recovered, "result": "deploy_failed", "rollback": "success", "rollback_executed": True, "previous_preserved": True}
+                return {**recovered, "result": "previous_preserved", "rollback": "not_needed", "rollback_executed": False, "previous_preserved": True, "deployment_started": None}
         except (RuntimeError, OSError, subprocess.SubprocessError):
             pass
-        return {"result": "deployment_state_unverified", "rollback": "unverified", "previous": previous, "new": new, "stages": {}}
+        return {"result": "deployment_state_unverified", "rollback": "unverified", "rollback_executed": False, "previous_preserved": None, "deployment_started": None, "previous": previous, "new": new, "stages": {}}
 
 
 
 def main():
     started = time.monotonic()
-    report = {"result": "preflight_failed", "rollback": "not_needed", "stages": {}}
+    report = {"result": "deploy_not_started", "rollback": "not_needed", "deployment_started": False, "rollback_executed": False, "previous_preserved": None, "stages": {}}
     stage = "connectivity"
     try:
         repository, revision = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]

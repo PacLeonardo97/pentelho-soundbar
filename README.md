@@ -351,3 +351,31 @@ publicada no PR integrado, com revisão, duração, rollback e link da execuçã
 marcador por execução/tentativa permite atualizar a mesma notificação sem duplicá-la;
 falha de notificação não altera o resultado original do deploy. Entrega por email
 segue as preferências de notificações dos participantes no GitHub.
+
+Na recuperação, o CD tenta primeiro as imagens locais. Se alguma não estiver em
+cache, baixa somente a referência GHCR `@sha256` registrada no journal e verifica
+a revisão antes do Compose. Isso também vale para deploy interrompido; o snapshot
+de recuperação recebe credenciais temporárias, sem exigir login de rede quando
+as imagens já estão em cache. Falha no download mantém o estado pendente e não
+é apresentada como rollback confirmado.
+
+O relatório diferencia `deploy_not_started`, `previous_preserved`, rollback
+executado/validado e `deployment_state_unverified`. Depois de perder SSH, encontrar
+a versão antiga saudável prova apenas que ela está preservada. Confirmação de
+rollback exige recuperação observada ou recibo do mesmo identificador de transação;
+um recibo de uma tentativa anterior não serve como confirmação.
+
+O primeiro deploy reconhece o formato anterior de containers com tags de SHA
+completo, mesmo sem label OCI de revisão no container. A associação é verificada
+contra o índice GHCR imutável antes de qualquer mudança. Imagens sem digest ou sem
+proveniência verificável continuam bloqueadas; não há inferência por `latest`.
+A detecção de compatibilidade também inspeciona o conteúdo de fontes e scripts
+para operações SQL/SQLite fora dos nomes convencionais, além de startup, manifests
+e SQL externo. É uma proteção conservadora, não uma prova de compatibilidade
+semântica; mudanças ambíguas ou ilegíveis exigem manutenção controlada.
+
+Para containers legados sem label e com referência `latest`, o bootstrap usa o
+RepoDigest da imagem realmente executada e resolve a revisão pelo índice GHCR
+**desse digest**, nunca pela posição atual da tag. O par só é autorizado após
+verificação de uma revisão comum. A fase de aplicação verifica novamente que os
+digests em execução ainda são os capturados antes de usar essa identidade.

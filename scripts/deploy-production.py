@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Remote, project-scoped deployment transaction. Stdlib only; stdout is a safe report."""
 import fcntl
+import base64
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ def inspect(container):
     return json.loads(docker("inspect", container))[0]
 
 
-def running_pair(project):
+def running_pair(project, verified=None, allow_unknown=False):
     pair = {}
     for service in SERVICES:
         ids = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={project}", "--filter", f"label=com.docker.compose.service={service}").splitlines()
@@ -48,11 +49,20 @@ def running_pair(project):
             if len(set(candidates)) != 1:
                 raise DeployError("running_image_digest_unverifiable")
             image = candidates[0]
-        revision = container["Config"].get("Labels", {}).get("org.opencontainers.image.revision", "")
+        revision = (container["Config"].get("Labels") or {}).get("org.opencontainers.image.revision", "")
+        original = container["Config"]["Image"]
+        hint = original.rsplit(":", 1)[-1] if "@" not in original else ""
+        if SHA.fullmatch(hint) and SHA.fullmatch(revision) and hint != revision:
+            raise DeployError("running_image_revision_conflict")
         if not SHA.fullmatch(revision):
-            raise DeployError("running_image_revision_unverifiable")
+            revision = hint if SHA.fullmatch(hint) else None
+            expected = (verified or {}).get(service, {})
+            if revision is None and expected.get("image") == image and SHA.fullmatch(expected.get("revision") or ""):
+                revision = expected["revision"]
+            if revision is None and not allow_unknown:
+                raise DeployError("running_image_revision_unverifiable")
         pair[service] = {"image": image, "revision": revision}
-    if len({entry["revision"] for entry in pair.values()}) != 1:
+    if len({entry["revision"] for entry in pair.values() if entry["revision"] is not None}) > 1:
         raise DeployError("running_pair_revisions_differ")
     return pair
 
@@ -105,12 +115,14 @@ def validate_pair(pair):
         raise DeployError("pair_revisions_differ")
 
 
-def transaction(config, *, phase):
+def transaction(config, *, phase, report=None):
     if phase not in {"snapshot", "apply"}:
         raise DeployError("invalid_deployment_phase")
     validate_pair(config["new"])
     started = time.monotonic()
-    report = {"result": "preflight_failed", "rollback": "not_needed", "stages": {}, "previous": {}, "new": config["new"]}
+    report = report if report is not None else {}
+    report.update(result="deploy_not_started", rollback="not_needed", deployment_started=False,
+                  rollback_executed=False, previous_preserved=None, stages={}, previous={}, new=config["new"])
     folder, project, compose_files = discover()
     state_path = folder / ".cd-deployment-state.json"
     override = folder / ".cd-images.json"
@@ -124,8 +136,31 @@ def transaction(config, *, phase):
         atomic(override, {"services": {service: {"image": pair[service]["image"]} for service in SERVICES}})
 
 
+    def ensure_images(pair):
+        validate_pair(pair)
+        for value in pair.values():
+            reference = value["image"]
+            try:
+                local = docker("image", "inspect", reference)
+            except DeployError:
+                # Only an exact, previously verified GHCR digest may be fetched.
+                docker("pull", reference, timeout=240)
+                local = docker("image", "inspect", reference)
+            labels = json.loads(local)[0]["Config"].get("Labels") or {}
+            revision = labels.get("org.opencontainers.image.revision", "")
+            if SHA.fullmatch(revision) and revision != value["revision"]:
+                raise DeployError("recovery_image_revision_mismatch")
+
+    def restore(pair, prefix):
+        stage(prefix + "_images", lambda: ensure_images(pair))
+        write_pair(pair)
+        report["rollback_executed"] = True
+        stage(prefix, lambda: compose("up", "-d", "--no-build", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180", *SERVICES))
+        stage(prefix + "_health", lambda: health(pair))
+        report.update(rollback="success", previous_preserved=True)
+
     def health(pair):
-        actual = running_pair(project)
+        actual = running_pair(project, verified=pair, allow_unknown=phase == "snapshot")
         if actual != pair:
             raise DeployError("running_pair_does_not_match_digest")
         for service in SERVICES:
@@ -155,18 +190,20 @@ def transaction(config, *, phase):
             old = pending["previous"]
             report["previous"] = old
             try:
-                write_pair(old)
-                stage("interruption_rollback", lambda: compose("up", "-d", "--no-build", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180", *SERVICES))
-                stage("interruption_health", lambda: health(old))
+                report["deployment_started"] = True
+                restore(old, "interruption_rollback")
             except (DeployError, OSError, ValueError, KeyError, TypeError, IndexError):
                 report.update(result="rollback_failed", rollback="failure", seconds=round(time.monotonic() - started, 3))
                 return report
-            pending["phase"] = "rolled_back"
+            pending.update(phase="rolled_back", rollback_executed=True)
             atomic(state_path, pending)
             report["recovered_interruption"] = True
-        old = stage("snapshot", lambda: running_pair(project))
+        if pending:
+            report["transaction"] = {key: pending.get(key) for key in ("transaction_id", "phase", "rollback_executed")}
+        old = stage("snapshot", lambda: running_pair(project, verified=config.get("expected_previous"), allow_unknown=phase == "snapshot"))
         report["previous"] = old
         stage("previous_health", lambda: health(old))
+        report["previous_preserved"] = True
         if phase == "snapshot":
             report["result"] = "snapshot"
         else:
@@ -182,22 +219,27 @@ def transaction(config, *, phase):
                     labels = json.loads(docker("image", "inspect", new[service]["image"]))[0]["Config"].get("Labels", {})
                     if labels.get("org.opencontainers.image.revision") != new[service]["revision"]:
                         raise DeployError("pulled_image_revision_mismatch")
-                state = {"phase": "applying", "previous": old, "new": new}
+                state = {"phase": "applying", "previous": old, "new": new, "transaction_id": config.get("transaction_id"), "rollback_executed": False}
                 atomic(state_path, state)
                 try:
                     write_pair(new)
+                    report.update(deployment_started=True, previous_preserved=None)
                     stage("deploy", lambda: compose("up", "-d", "--no-build", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180", *SERVICES))
                     stage("health", lambda: health(new))
+                    report["previous_preserved"] = False
                     state["phase"] = "healthy"
                     stage("state_commit", lambda: atomic(state_path, state))
                 except (DeployError, OSError, ValueError, KeyError, TypeError, IndexError):
                     report["result"] = "deploy_failed"
                     try:
-                        write_pair(old)
-                        stage("rollback", lambda: compose("up", "-d", "--no-build", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180", *SERVICES))
-                        stage("rollback_health", lambda: health(old))
-                        report["rollback"] = "success"
-                        state["phase"] = "rolled_back"
+                        if report["deployment_started"]:
+                            restore(old, "rollback")
+                            state.update(phase="rolled_back", rollback_executed=True)
+                        else:
+                            write_pair(old)
+                            health(old)
+                            report.update(result="deploy_not_started", previous_preserved=True)
+                            state["phase"] = "preserved"
                         atomic(state_path, state)
                     except (DeployError, OSError, ValueError, KeyError, TypeError, IndexError):
                         report["rollback"] = "failure"
@@ -214,21 +256,38 @@ def main():
     phase = config.pop("phase")
     credentials = config.pop("registry", None)
     import tempfile
+    report = {"result": "deploy_not_started", "rollback": "not_needed", "deployment_started": False, "rollback_executed": False, "previous_preserved": None, "new": config.get("new", {}), "stages": {}}
+    handlers = {}
+    original_docker_config = os.environ.get("DOCKER_CONFIG")
     try:
         with tempfile.TemporaryDirectory(prefix="soundbar-docker-") as directory:
             os.environ["DOCKER_CONFIG"] = directory
             if credentials:
-                docker("login", "ghcr.io", "--username", credentials["user"], "--password-stdin", data=credentials["token"])
+                # Let Docker authenticate only when a pull is actually needed.
+                # Cached rollback must still work while the registry is offline.
+                auth = base64.b64encode((credentials["user"] + ":" + credentials["token"]).encode()).decode()
+                atomic(Path(directory) / "config.json", {"auths": {"ghcr.io": {"auth": auth}}})
             credentials = None
             def interrupted(signum, _frame):
                 for item in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
                     signal.signal(item, signal.SIG_IGN)
                 raise DeployError("deployment_interrupted")
             for item in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                previous_handler = signal.getsignal(item)
                 signal.signal(item, interrupted)
-            report = transaction(config, phase=phase)
+                handlers[item] = previous_handler
+            report = transaction(config, phase=phase, report=report)
     except (DeployError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
-        report = {"reason": str(error) if isinstance(error, DeployError) else "invalid_deployment_state", "result": "preflight_failed", "rollback": "not_needed", "new": config.get("new", {}), "stages": {}}
+        report["reason"] = str(error) if isinstance(error, DeployError) else "invalid_deployment_state"
+        if report.get("deployment_started") and report.get("result") == "deploy_not_started":
+            report.update(result="deployment_state_unverified", rollback="unverified", previous_preserved=None)
+    finally:
+        for item, handler in handlers.items():
+            signal.signal(item, handler)
+        if original_docker_config is None:
+            os.environ.pop("DOCKER_CONFIG", None)
+        else:
+            os.environ["DOCKER_CONFIG"] = original_docker_config
     print(json.dumps(report))
     return 0 if report["result"] in {"snapshot", "success", "already_current"} else (30 if report["rollback"] == "failure" else 20)
 

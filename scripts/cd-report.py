@@ -53,6 +53,7 @@ def render(repository, sha, url, needs, report, jobs):
             entry = report.get(key, {}).get(service, {})
             cells.append(f"{safe(entry.get('revision', 'unavailable'))} / `{safe(entry.get('image', 'unavailable'))}`")
         lines.append(f"| {service} | {' | '.join(cells)} |")
+    lines += ["", f"Deployment started: {safe(report.get('deployment_started', 'unavailable'))}; rollback executed: {safe(report.get('rollback_executed', 'unavailable'))}; previous version preserved: {safe(report.get('previous_preserved', 'unavailable'))}."]
     lines += ["", f"Remote result: {safe(report.get('result', 'not_started'))}; duration: {safe(report.get('seconds', 'unavailable'))} s."]
     return result, "\n".join(lines) + "\n"
 

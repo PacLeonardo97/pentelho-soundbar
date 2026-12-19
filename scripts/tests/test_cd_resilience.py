@@ -242,7 +242,7 @@ class RemoteDeployTests(unittest.TestCase):
         with patch.dict(os.environ, {'CD_CONFIG': json.dumps({'phase': 'snapshot', 'new': self.docker.new, 'registry': {'user': 'user', 'token': 'fixture-secret-token'}})}), patch.object(remote, 'docker', side_effect=remote.DeployError('docker_operation_failed')), patch('sys.stdout', new_callable=io.StringIO) as output:
             self.assertNotEqual(remote.main(), 0)
             self.assertNotIn('fixture-secret-token', output.getvalue())
-            self.assertEqual(json.loads(output.getvalue())['result'], 'preflight_failed')
+            self.assertEqual(json.loads(output.getvalue())['result'], 'deploy_not_started')
 
 
 class TransportTests(unittest.TestCase):
@@ -284,7 +284,7 @@ class TransportTests(unittest.TestCase):
     def test_lost_acknowledgement_verifies_remote_state_instead_of_claiming_success(self):
         old, new = pair(OLD, ('1', '2')), pair(NEW, ('3', '4'))
         from unittest.mock import Mock
-        for recovered, expected in ((new, 'success'), (old, 'deploy_failed')):
+        for recovered, expected in ((new, 'success'), (old, 'previous_preserved')):
             ssh = Mock()
             ssh.execute.side_effect = [{'result': 'snapshot', 'previous': old}, RuntimeError('disconnected'), {'result': 'snapshot', 'previous': recovered}]
             promotion = Mock()

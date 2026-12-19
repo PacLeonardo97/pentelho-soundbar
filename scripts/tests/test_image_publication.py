@@ -36,8 +36,10 @@ class FakeDocker:
                 value = next(v for v in self.new + self.old if v["digest"] == digest)
                 return subprocess.CompletedProcess(args, 0, json.dumps(value), "")
             reference = args[4]
-            index = 0 if "-backend:" in reference else 1
-            if ":recovery-" in reference or reference.endswith(":rollback"):
+            index = 0 if "-backend:" in reference or "-backend@" in reference else 1
+            if "@" in reference:
+                value = next(v for v in self.new + self.old if v["digest"] == reference.split("@", 1)[1])
+            elif ":recovery-" in reference or reference.endswith(":rollback"):
                 value = self.anchors.get(reference)
                 if value is None:
                     return subprocess.CompletedProcess(args, 1, "", "manifest unknown")

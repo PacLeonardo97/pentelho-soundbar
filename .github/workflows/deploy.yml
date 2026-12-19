@@ -12,7 +12,7 @@ permissions:
   contents: read
   packages: write
   actions: read
-  pull-requests: read
+  pull-requests: write
 
 concurrency:
   group: deploy-raspberry-pi
@@ -55,6 +55,11 @@ jobs:
           python3 -B scripts/authorize-production.py
 
   build:
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      pull-requests: read
     needs: authorize-deploy
     name: Build ${{ matrix.service }} (${{ matrix.arch }})
     if: >-
@@ -142,6 +147,11 @@ jobs:
           retention-days: 2
 
   publish:
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      pull-requests: read
     outputs:
       backend: ${{ steps.pair.outputs.backend }}
       frontend: ${{ steps.pair.outputs.frontend }}
@@ -225,6 +235,11 @@ jobs:
           retention-days: 30
 
   deploy:
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      pull-requests: read
     name: Deploy to Raspberry Pi
     needs: publish
     runs-on: ubuntu-24.04
