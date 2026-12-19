@@ -2,6 +2,11 @@ name: Deploy Raspberry Pi
 
 on:
   workflow_call:
+    inputs:
+      validation_run_id:
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -31,6 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CALLER_WORKFLOW: ${{ github.workflow_ref }}
+          PRODUCTION_VALIDATION_RUN_ID: ${{ inputs.validation_run_id }}
         run: |
           set -euo pipefail
 
@@ -136,6 +142,10 @@ jobs:
           retention-days: 2
 
   publish:
+    outputs:
+      backend: ${{ steps.pair.outputs.backend }}
+      frontend: ${{ steps.pair.outputs.frontend }}
+      report: ${{ steps.pair.outputs.report }}
     name: Publish matching multiarch pair
     needs: build
     runs-on: ubuntu-24.04
@@ -178,6 +188,7 @@ jobs:
           echo "Current main revision verified: $GITHUB_SHA"
 
       - name: Assemble both SHAs before promoting latest
+        id: pair
         env:
           DIGEST_DIR: ${{ runner.temp }}/digests
         run: |
@@ -216,216 +227,55 @@ jobs:
   deploy:
     name: Deploy to Raspberry Pi
     needs: publish
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     environment: prod
-
+    outputs:
+      report: ${{ steps.ssh.outputs.report }}
+      registry_report: ${{ steps.production.outputs.report }}
     steps:
-      - name: Normalize image names
-        run: |
-          echo "BACKEND_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-backend:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FRONTEND_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-frontend:${GITHUB_SHA}" >> "$GITHUB_ENV"
-
+      - name: Checkout deployment helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Connect to ZeroTier
         uses: zerotier/github-action@v1.0.1
         with:
           network_id: ${{ secrets.ZEROTIER_NETWORK_ID }}
           auth_token: ${{ secrets.ZEROTIER_CENTRAL_TOKEN }}
-
-      - name: Diagnose ZeroTier connectivity
-        shell: bash
-        env:
-          PI_HOST: ${{ secrets.PI_HOST }}
-        run: |
-          echo "===== ZEROTIER STATUS ====="
-          sudo zerotier-cli info
-          sudo zerotier-cli listnetworks
-          sudo zerotier-cli peers
-
-          echo "===== NETWORK INTERFACES ====="
-          ip -br addr
-
-          echo "===== ROUTING TABLE ====="
-          ip route
-
-          echo "===== ROUTE TO RASPBERRY PI ====="
-          ip route get "$PI_HOST" || true
-
-          echo "===== PING RASPBERRY PI ====="
-          ping -c 4 -W 2 "$PI_HOST" || true
-
-          echo "===== NEIGHBOR TABLE ====="
-          ip neigh
-
-          echo "===== SSH PORT ====="
-          nc -vz -w 5 "$PI_HOST" 22 || true
-
-      - name: Wait for Raspberry Pi SSH connectivity
-        shell: bash
-        env:
-          PI_HOST: ${{ secrets.PI_HOST }}
-        run: |
-          set -uo pipefail
-
-          echo "ZeroTier status:"
-          sudo zerotier-cli info
-          sudo zerotier-cli listnetworks
-          sudo zerotier-cli peers
-
-          echo "Route to Raspberry Pi:"
-          ip route get "$PI_HOST" || true
-
-          delays=(0 5 10 15)
-
-          for i in "${!delays[@]}"; do
-            attempt=$((i + 1))
-            delay=${delays[$i]}
-
-            if (( delay > 0 )); then
-              sleep "$delay"
-            fi
-
-            echo "SSH attempt ${attempt}/4"
-
-            if timeout 5 bash -c 'echo > /dev/tcp/"$1"/22' _ "$PI_HOST"; then
-              echo "SSH port is reachable."
-              exit 0
-            fi
-
-            echo "::warning::SSH attempt ${attempt}/4 failed."
-          done
-
-          echo "::error::Raspberry Pi SSH is unreachable."
-          exit 1
-
       - name: Verify current main before remote deployment
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
           test "$GITHUB_REPOSITORY" = "PacLeonardo97/pentelho-soundbar"
           test "$GITHUB_REF" = "refs/heads/main"
-
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-
-          if [[ "$current" != "$GITHUB_SHA" ]]; then
-            echo "::error::Deployment revision is no longer current"
-            echo "Approved SHA: $GITHUB_SHA"
-            echo "Current SHA: $current"
-            exit 1
-          fi
-
-          echo "Current main revision verified: $GITHUB_SHA"
-
-      - name: Deploy services on Raspberry Pi
-        uses: appleboy/ssh-action@v1.0.3
-        env:
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
-          FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
-        with:
-          host: ${{ secrets.PI_HOST }}
-          username: ${{ secrets.PI_USER }}
-          key: ${{ secrets.PI_SSH_KEY }}
-          passphrase: ${{ secrets.PI_SSH_PASSPHRASE }}
-          envs: GHCR_USER,GHCR_TOKEN,BACKEND_IMAGE,FRONTEND_IMAGE
-          command_timeout: 15m
-
-          script: |
-            set -eu
-
-            service=teamspeak-soundbot-server
-
-            container=$(docker ps -aq \
-              --filter "label=com.docker.compose.service=$service")
-
-            if [ -z "$container" ] || [ "$(printf '%s\n' "$container" | wc -l)" -ne 1 ]; then
-              echo "Expected exactly one existing backend container." >&2
-              exit 1
-            fi
-
-            deploy_dir=$(docker inspect \
-              --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' \
-              "$container")
-
-            project=$(docker inspect \
-              --format '{{ index .Config.Labels "com.docker.compose.project" }}' \
-              "$container")
-
-            test -n "$deploy_dir"
-            test -n "$project"
-
-            cd "$deploy_dir"
-
-            compose_file=""
-
-            for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
-              if [ -f "$file" ]; then
-                compose_file="$file"
-                break
-              fi
-            done
-
-            if [ -z "$compose_file" ]; then
-              echo "Docker Compose configuration not found." >&2
-              exit 1
-            fi
-
-            DOCKER_CONFIG=$(mktemp -d)
-            export DOCKER_CONFIG
-
-            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-
-            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io \
-              --username "$GHCR_USER" \
-              --password-stdin
-
-            unset GHCR_TOKEN
-
-            cat > compose.deploy.yml <<EOF
-            services:
-              teamspeak-soundbot-server:
-                image: ${BACKEND_IMAGE}
-              teamspeak-soundbot-web:
-                image: ${FRONTEND_IMAGE}
-            EOF
-
-            compose() {
-              docker compose \
-                --project-name "$project" \
-                -f "$compose_file" \
-                -f compose.deploy.yml \
-                "$@"
-            }
-
-            echo "Pulling backend and frontend images..."
-            compose pull \
-              teamspeak-soundbot-server \
-              teamspeak-soundbot-web
-
-            echo "Deploying services..."
-            compose up -d \
-              --no-build \
-              --remove-orphans \
-              --wait \
-              --wait-timeout 180
-
-            compose ps
-
-            echo "Deployment completed successfully."
-
-      - name: Checkout publication helpers
-        uses: actions/checkout@v4
-      - name: Set up Docker Buildx for production reference
+          test "$current" = "$GITHUB_SHA"
+      - name: Set up Docker Buildx for recovery references
         uses: docker/setup-buildx-action@v3
-      - name: Log in to GHCR for production reference
+      - name: Log in to GHCR for recovery references
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Snapshot, protect and deploy immutable pair with automatic rollback
+        id: ssh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BACKEND_IMAGE: ${{ needs.publish.outputs.backend }}
+          FRONTEND_IMAGE: ${{ needs.publish.outputs.frontend }}
+          PI_HOST: ${{ secrets.PI_HOST }}
+          PI_USER: ${{ secrets.PI_USER }}
+          PI_SSH_KEY: ${{ secrets.PI_SSH_KEY }}
+          PI_SSH_PASSPHRASE: ${{ secrets.PI_SSH_PASSPHRASE }}
+          PI_SSH_KNOWN_HOSTS: ${{ secrets.PI_SSH_KNOWN_HOSTS }}
+        run: python3 -B scripts/cd-ssh.py
       - name: Protect successfully deployed pair
+        id: production
         run: |
           python3 -B scripts/promote-image-pair.py --repository "$GITHUB_REPOSITORY" \
             --sha "$GITHUB_SHA" --tag production
@@ -441,3 +291,34 @@ jobs:
     uses: ./.github/workflows/ghcr-retention.yml
     with:
       dry_run: false
+
+  report:
+    name: Deployment summary and notification
+    needs: [authorize-deploy, build, publish, deploy, retention]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Checkout reporting helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Always consolidate operation results
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CALLER_WORKFLOW: ${{ github.workflow_ref }}
+          CD_NEEDS: ${{ toJSON(needs) }}
+          CD_REPORT: ${{ needs.deploy.outputs.report }}
+          PUBLICATION_REPORT: ${{ needs.publish.outputs.report }}
+          REGISTRY_REPORT: ${{ needs.deploy.outputs.registry_report }}
+        run: |
+          if [ -f scripts/cd-report.py ]; then
+            python3 -B scripts/cd-report.py
+          else
+            printf '%s\n' '# Production deployment' 'Reporting checkout failed; see job results.' "$CD_NEEDS" >> "$GITHUB_STEP_SUMMARY"
+          fi
