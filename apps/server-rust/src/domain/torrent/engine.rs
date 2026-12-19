@@ -11,7 +11,7 @@ use streamforge_rs::CancellationToken;
 use streamforge_rs::torrent::http::{Bridge, BridgeEndpoint, Config as BridgeConfig, TorrentFile};
 use streamforge_rs::torrent::policy::NetworkPolicy;
 use streamforge_rs::torrent::{
-    Config as StreamforgeTorrentConfig, Engine as StreamforgeEngine, EngineResources,
+    Config as StreamforgeTorrentConfig, Engine as StreamforgeEngine, EngineResources, OpenOptions,
     ProgressiveConfig, SwarmState, Torrent as StreamforgeTorrent,
 };
 use tokio::sync::Mutex;
@@ -95,6 +95,13 @@ pub struct DhtMetrics {
     pub discovered_nodes: usize,
     pub discarded_nodes: usize,
     pub available_nodes: usize,
+    pub configured_routers: usize,
+    pub responsive_nodes: usize,
+    pub questionable_nodes: usize,
+    pub bad_nodes: usize,
+    pub routing_table_v4: usize,
+    pub routing_table_v6: usize,
+    pub outstanding_requests: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -295,15 +302,18 @@ impl TorrentEngine {
         Ok(engine)
     }
 
-    /// Builds a bounded Streamforge progressive engine honoring the active destination policy
-    /// and SQLite DHT bootstrap contacts when public discovery is enabled.
+    /// Builds a bounded Streamforge progressive engine honoring the active destination policy,
+    /// per-stage timeouts, and SQLite DHT bootstrap contacts when public discovery is enabled.
     fn build_progressive_engine(&self, timeout: Duration) -> AppResult<StreamforgeEngine> {
-        let engine = StreamforgeEngine::new_progressive(
+        let mut engine = StreamforgeEngine::new_progressive(
             StreamforgeTorrentConfig {
                 memory_bytes: PROGRESSIVE_MEMORY_BYTES,
                 piece_bytes: PROGRESSIVE_MAX_PIECE_BYTES,
                 sessions: PROGRESSIVE_MAX_SESSIONS,
                 timeout,
+                bootstrap_timeout: Some(Duration::from_secs(20)),
+                metadata_timeout: Some(timeout),
+                read_timeout: Some(Duration::from_secs(45)),
                 public_discovery: self.public_discovery,
                 ..StreamforgeTorrentConfig::default()
             },
@@ -317,32 +327,30 @@ impl TorrentEngine {
         .with_destination_policy(Arc::clone(&self.policy))
         .map_err(crate::infrastructure::streamforge_media::media_error)?;
 
-        if self.public_discovery
-            && let Some(contacts) = self.build_dht_contacts()
-            && let Ok(with_dht) = engine.with_dht_contacts(contacts)
-        {
-            return Ok(with_dht);
+        if self.public_discovery {
+            let contacts = self.build_dht_contacts()?;
+            engine = engine
+                .with_dht_contacts(contacts)
+                .map_err(crate::infrastructure::streamforge_media::media_error)?;
         }
 
-        // Rebuild cleanly if `with_dht_contacts` was not applied (consumed `self` on Err).
-        StreamforgeEngine::new_progressive(
-            StreamforgeTorrentConfig {
-                memory_bytes: PROGRESSIVE_MEMORY_BYTES,
-                piece_bytes: PROGRESSIVE_MAX_PIECE_BYTES,
-                sessions: PROGRESSIVE_MAX_SESSIONS,
-                timeout,
-                public_discovery: self.public_discovery,
-                ..StreamforgeTorrentConfig::default()
-            },
-            ProgressiveConfig {
-                read_ahead_bytes: PROGRESSIVE_READ_AHEAD_BYTES,
-                max_inflight_pieces: NonZeroUsize::new(PROGRESSIVE_MAX_INFLIGHT_PIECES)
-                    .expect("PROGRESSIVE_MAX_INFLIGHT_PIECES is non-zero"),
-            },
-        )
-        .map_err(crate::infrastructure::streamforge_media::media_error)?
-        .with_destination_policy(Arc::clone(&self.policy))
-        .map_err(crate::infrastructure::streamforge_media::media_error)
+        Ok(engine)
+    }
+
+    /// Gracefully stops the shared Streamforge engine and persists final responsive DHT contacts.
+    pub async fn shutdown(&self) {
+        let engine = {
+            self.shared_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
+        if let Some(engine) = engine {
+            let cancel = CancellationToken::new();
+            if let Err(err) = engine.shutdown(&cancel).await {
+                tracing::warn!(error = %err, "failed to persist DHT contacts during torrent engine shutdown");
+            }
+        }
     }
 
     /// Opportunistic offline magnet registration (used in fast unit tests & offline fallback).
@@ -512,14 +520,23 @@ impl TorrentEngine {
 
         let cancel = CancellationToken::new();
         let canonical = parsed.canonical_uri();
-        match tokio::time::timeout(
+        let open_opts = OpenOptions::new()
+            .with_initial_peers(initial_peers)
+            .with_metadata_timeout(timeout);
+        let outcome = tokio::time::timeout(
             timeout,
-            engine.open_magnet(&canonical, initial_peers, &cancel),
+            engine.open_magnet_with_options(&canonical, open_opts, &cancel),
         )
-        .await
-        {
+        .await;
+        self.sync_dht_metrics(engine.dht_metrics().await);
+        match outcome {
             Ok(Ok(torrent)) => {
-                let _ = torrent.checkpoint_dht(&cancel).await;
+                if self.public_discovery
+                    && let Err(err) = torrent.checkpoint_dht(&cancel).await
+                {
+                    tracing::warn!(error = %err, "failed to checkpoint responsive DHT contacts after magnet resolution");
+                }
+                let discovery = torrent.discovery_metrics();
                 let torrent = Arc::new(torrent);
                 let response = self.build_resolution_from_torrent(
                     raw_magnet,
@@ -536,12 +553,20 @@ impl TorrentEngine {
                 tracing::info!(
                     info_hash = %parsed.info_hash,
                     files = response.files.meta.total,
+                    peers_live = discovery.peers_live,
+                    dht_responsive = discovery.dht.responsive_nodes,
+                    bootstrap_ms = discovery.bootstrap_ms,
+                    metadata_ms = discovery.metadata_ms,
                     "resolved live torrent metadata via Streamforge progressive engine"
                 );
                 Ok(response)
             }
             Ok(Err(err)) => {
-                tracing::warn!(error = %err, "live torrent metadata lookup failed; using declared metadata");
+                tracing::warn!(
+                    info_hash = %parsed.info_hash,
+                    reason = %describe_torrent_error(&err),
+                    "live torrent metadata lookup failed; using declared metadata"
+                );
                 self.resolve_opportunistic(raw_magnet, pagination)
             }
             Err(_) => {
@@ -700,21 +725,28 @@ impl TorrentEngine {
             let engine = self.shared_progressive_engine()?;
             let cancel = CancellationToken::new();
             let canonical = parsed.canonical_uri();
-            let opened = tokio::time::timeout(
+            let open_opts = OpenOptions::new()
+                .with_initial_peers(initial_peers)
+                .with_metadata_timeout(Duration::from_secs(45));
+            let opened_result = tokio::time::timeout(
                 Duration::from_secs(45),
-                engine.open_magnet(&canonical, initial_peers, &cancel),
+                engine.open_magnet_with_options(&canonical, open_opts, &cancel),
             )
-            .await
-            .map_err(|_| {
-                cancel.cancel();
-                AppError::service_unavailable(
-                    "Tempo limite excedido aguardando metadados/peers do torrent",
-                )
-            })?
-            .map_err(|err| {
-                AppError::service_unavailable(format!("Falha ao abrir torrent: {err}"))
-            })?;
-            let _ = opened.checkpoint_dht(&cancel).await;
+            .await;
+            self.sync_dht_metrics(engine.dht_metrics().await);
+            let opened = opened_result
+                .map_err(|_| {
+                    cancel.cancel();
+                    AppError::service_unavailable(
+                        "Tempo limite excedido aguardando peers/metadados do torrent (verifique se há seeds ativos ou conectividade DHT/tracker)",
+                    )
+                })?
+                .map_err(|err| AppError::service_unavailable(describe_torrent_error(&err)))?;
+            if self.public_discovery
+                && let Err(err) = opened.checkpoint_dht(&cancel).await
+            {
+                tracing::warn!(error = %err, "failed to checkpoint responsive DHT contacts after opening stream");
+            }
             let opened = Arc::new(opened);
             self.managed
                 .lock()
@@ -775,6 +807,25 @@ impl TorrentEngine {
         let shift = if attempt > 3 { 3 } else { attempt };
         let ms = TORRENT_INACTIVITY_WATCHDOG_MS << shift;
         if ms > 120_000 { 120_000 } else { ms }
+    }
+}
+
+fn describe_torrent_error(err: &streamforge_rs::Error) -> String {
+    match err {
+        streamforge_rs::Error::Timeout => {
+            "Tempo limite excedido na descoberta de peers ou metadados do torrent".to_owned()
+        }
+        streamforge_rs::Error::Cancelled => "Operação de torrent cancelada".to_owned(),
+        streamforge_rs::Error::Invalid(reason) if reason.contains("policy") => {
+            "Destino bloqueado pela política de rede de torrent".to_owned()
+        }
+        streamforge_rs::Error::Invalid(reason) if reason.contains("private") => {
+            "Torrent privado não é permitido em modo de descoberta pública".to_owned()
+        }
+        streamforge_rs::Error::Exhausted(_) => {
+            "Limite de sessões, peers ou memória de torrent atingido".to_owned()
+        }
+        _ => "Falha ao conectar aos peers do torrent".to_owned(),
     }
 }
 
