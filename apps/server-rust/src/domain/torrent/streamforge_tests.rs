@@ -218,4 +218,8 @@ async fn sqlite_dht_adapter_preserves_four_public_routers_and_tracks_responsive_
     assert_eq!(m.available_nodes, 11);
     assert_eq!(m.questionable_nodes, 9);
     assert_eq!(m.bad_nodes, 2);
+
+    // Graceful shutdown clears shared engine cleanly without error.
+    engine.shutdown().await;
+    assert!(engine.engine_resources().is_none());
 }

@@ -337,8 +337,62 @@ impl TorrentEngine {
         Ok(engine)
     }
 
-    /// Gracefully stops the shared Streamforge engine and persists final responsive DHT contacts.
+    /// Removes and shuts down an idle managed torrent by `info_hash` when no active
+    /// `TorrentHttpStream` holds a reference. Returns `true` if removed.
+    pub async fn remove_managed(&self, info_hash: &str) -> bool {
+        let removed = {
+            let mut guard = self.managed.lock().await;
+            if guard
+                .get(info_hash)
+                .is_some_and(|t| Arc::strong_count(t) == 1)
+            {
+                guard.remove(info_hash)
+            } else {
+                None
+            }
+        };
+        if let Some(torrent) = removed {
+            if let Ok(owned) = Arc::try_unwrap(torrent) {
+                owned.shutdown().await;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Evicts one idle cached torrent when `managed` reaches `PROGRESSIVE_MAX_SESSIONS`
+    /// so new torrent resolutions/streams are never blocked by stale cached entries.
+    async fn evict_idle_managed_if_full(&self) {
+        let victim = {
+            let mut guard = self.managed.lock().await;
+            if guard.len() < PROGRESSIVE_MAX_SESSIONS {
+                return;
+            }
+            let key = guard
+                .iter()
+                .find(|(_, torrent)| Arc::strong_count(torrent) == 1)
+                .map(|(k, _)| k.clone());
+            key.and_then(|k| guard.remove(&k))
+        };
+        if let Some(torrent) = victim
+            && let Ok(owned) = Arc::try_unwrap(torrent)
+        {
+            owned.shutdown().await;
+        }
+    }
+
+    /// Gracefully shuts down all managed torrents and the shared Streamforge engine,
+    /// persisting final responsive DHT contacts to SQLite.
     pub async fn shutdown(&self) {
+        let drained: Vec<Arc<StreamforgeTorrent>> = {
+            let mut guard = self.managed.lock().await;
+            guard.drain().map(|(_, t)| t).collect()
+        };
+        for torrent in drained {
+            if let Ok(owned) = Arc::try_unwrap(torrent) {
+                owned.shutdown().await;
+            }
+        }
         let engine = {
             self.shared_engine
                 .lock()
@@ -349,6 +403,9 @@ impl TorrentEngine {
             let cancel = CancellationToken::new();
             if let Err(err) = engine.shutdown(&cancel).await {
                 tracing::warn!(error = %err, "failed to persist DHT contacts during torrent engine shutdown");
+            }
+            if let Some(cleanup_err) = engine.last_cleanup_error() {
+                tracing::warn!(error = %cleanup_err, "torrent engine reported cleanup error during shutdown");
             }
         }
     }
@@ -518,17 +575,24 @@ impl TorrentEngine {
             }
         };
 
+        self.evict_idle_managed_if_full().await;
         let cancel = CancellationToken::new();
         let canonical = parsed.canonical_uri();
         let open_opts = OpenOptions::new()
             .with_initial_peers(initial_peers)
             .with_metadata_timeout(timeout);
+        // Allow Streamforge to complete its internal bounded DHT recovery and
+        // cleanup without premature outer Future cancellation.
+        let outer_deadline = timeout.saturating_add(Duration::from_secs(20));
         let outcome = tokio::time::timeout(
-            timeout,
+            outer_deadline,
             engine.open_magnet_with_options(&canonical, open_opts, &cancel),
         )
         .await;
         self.sync_dht_metrics(engine.dht_metrics().await);
+        if let Some(dht_err) = engine.last_dht_error() {
+            tracing::warn!(info_hash = %parsed.info_hash, error = %dht_err, "Streamforge recorded non-fatal DHT error");
+        }
         match outcome {
             Ok(Ok(torrent)) => {
                 if self.public_discovery
@@ -562,9 +626,11 @@ impl TorrentEngine {
                 Ok(response)
             }
             Ok(Err(err)) => {
+                let recovery_attempts = engine.recovery_attempts().await;
                 tracing::warn!(
                     info_hash = %parsed.info_hash,
                     reason = %describe_torrent_error(&err),
+                    recovery_attempts,
                     "live torrent metadata lookup failed; using declared metadata"
                 );
                 self.resolve_opportunistic(raw_magnet, pagination)
@@ -573,7 +639,7 @@ impl TorrentEngine {
                 cancel.cancel();
                 tracing::info!(
                     info_hash = %parsed.info_hash,
-                    "live torrent metadata timed out; registering with declared metadata"
+                    "live torrent metadata hit outer safety deadline; registering with declared metadata"
                 );
                 self.resolve_opportunistic(raw_magnet, pagination)
             }
@@ -722,14 +788,16 @@ impl TorrentEngine {
         let torrent: Arc<StreamforgeTorrent> = if let Some(t) = existing {
             t
         } else {
+            self.evict_idle_managed_if_full().await;
             let engine = self.shared_progressive_engine()?;
             let cancel = CancellationToken::new();
             let canonical = parsed.canonical_uri();
+            let metadata_deadline = Duration::from_secs(45);
             let open_opts = OpenOptions::new()
                 .with_initial_peers(initial_peers)
-                .with_metadata_timeout(Duration::from_secs(45));
+                .with_metadata_timeout(metadata_deadline);
             let opened_result = tokio::time::timeout(
-                Duration::from_secs(45),
+                metadata_deadline.saturating_add(Duration::from_secs(20)),
                 engine.open_magnet_with_options(&canonical, open_opts, &cancel),
             )
             .await;

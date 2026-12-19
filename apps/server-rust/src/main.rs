@@ -96,6 +96,7 @@ async fn run_server() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+    state.torrent.shutdown().await;
     let _ = state.teamspeak.disconnect().await;
     tracing::info!("soundbot-server (Rust) shut down cleanly");
     Ok(())
