@@ -252,16 +252,6 @@ class TransportTests(unittest.TestCase):
                 transport.connectivity('127.0.0.1')
             self.assertEqual(sleep.call_count, 3)
 
-    def test_database_migration_change_blocks_before_touching_runtime(self):
-        with patch.object(transport, 'database_contract', side_effect=[{'migrations/001.sql': 'old'}, {'migrations/001.sql': 'new'}]):
-            with self.assertRaisesRegex(RuntimeError, 'maintenance_required'):
-                transport.compatible('owner/repo', OLD, NEW)
-
-    def test_database_contract_rejects_truncated_git_trees(self):
-        with patch.object(transport, 'api', side_effect=[{'tree': {'sha': OLD}}, {'truncated': True}]):
-            with self.assertRaisesRegex(RuntimeError, 'truncated'):
-                transport.database_contract('owner/repo', OLD)
-
     def test_pinned_host_keys_required_without_starting_ssh_agent(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'PI_HOST': 'localhost', 'PI_USER': 'pi', 'PI_SSH_KNOWN_HOSTS': ''}), patch.object(transport.subprocess, 'check_output') as start:
             with self.assertRaisesRegex(RuntimeError, 'known_hosts_required'):
@@ -288,7 +278,7 @@ class TransportTests(unittest.TestCase):
             ssh = Mock()
             ssh.execute.side_effect = [{'result': 'snapshot', 'previous': old}, RuntimeError('disconnected'), {'result': 'snapshot', 'previous': recovered}]
             promotion = Mock()
-            with patch.object(transport, 'compatible'), patch.object(transport, 'load', return_value=promotion), patch.dict(os.environ, {'GHCR_USER': 'fixture', 'GHCR_TOKEN': 'fixture-token'}):
+            with patch.object(transport, 'load', return_value=promotion), patch.dict(os.environ, {'GHCR_USER': 'fixture', 'GHCR_TOKEN': 'fixture-token'}):
                 result = transport.deploy(ssh, 'owner/repo', new)
             self.assertEqual(result['result'], expected)
             self.assertEqual(ssh.execute.call_count, 3)

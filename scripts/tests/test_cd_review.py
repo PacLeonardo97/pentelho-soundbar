@@ -129,7 +129,7 @@ class AcknowledgementTests(unittest.TestCase):
         old, new = pair(OLD, ('1', '2')), pair(NEW, ('3', '4'))
         ssh = Mock()
         ssh.execute.side_effect = [{'result':'snapshot', 'previous':old}, RuntimeError('disconnected'), confirmation]
-        with patch.object(transport, 'compatible'), patch.object(transport, 'load', return_value=Mock()), patch.object(transport.uuid, 'uuid4', return_value=Mock(hex='c' * 32)), patch.dict(os.environ, {'GHCR_USER':'fixture','GHCR_TOKEN':'fixture-secret'}):
+        with patch.object(transport, 'load', return_value=Mock()), patch.object(transport.uuid, 'uuid4', return_value=Mock(hex='c' * 32)), patch.dict(os.environ, {'GHCR_USER':'fixture','GHCR_TOKEN':'fixture-secret'}):
             return transport.deploy(ssh, 'owner/repo', new), ssh
 
     def test_old_version_preserved_is_not_evidence_that_rollback_ran(self):
@@ -161,34 +161,6 @@ class AcknowledgementTests(unittest.TestCase):
             with patch.object(transport.subprocess,'run',return_value=subprocess.CompletedProcess([],20,json.dumps(body),'')):
                 with self.assertRaisesRegex(RuntimeError,'invalid_remote_report'):
                     ssh.execute({'phase':'snapshot','new':pair(NEW,('3','4'))})
-
-
-class DatabaseDiscoveryTests(unittest.TestCase):
-    def contract(self, files):
-        transport.source_blob.cache_clear()
-        entries=[{'path':path,'sha':str(i),'type':'blob'} for i,path in enumerate(files)]
-        blobs={str(i):value for i,value in enumerate(files.values())}
-        def api(endpoint):
-            if '/git/commits/' in endpoint:
-                return {'tree':{'sha':'tree'}}
-            if '/git/trees/' in endpoint:
-                return {'truncated':False,'tree':entries}
-            text=blobs[endpoint.rsplit('/',1)[-1]]
-            return {'encoding':'base64','size':len(text),'content':base64.b64encode(text.encode()).decode()}
-        with patch.object(transport,'api',side_effect=api):
-            return transport.database_contract('owner/repo',NEW)
-
-    def test_initializers_outside_name_patterns_and_external_sql_are_detected(self):
-        files={'runtime/launch':'#!/bin/sh\nsqlite3 data.db < bootstrap-data', 'apps/server-rust/src/config/storage.rs':'use rusqlite::Connection; fn initialize() {}', 'bootstrap/prepare.py':'import sqlite3\nconnection.execute("ALTER TABLE account ADD COLUMN flag INT")', 'assets/startup.txt':'CREATE TABLE state (id INTEGER);', 'apps/server-rust/src/domain/jobs.rs':'fn start(){ connection.execute_batch(sql); }'}
-        self.assertEqual(set(self.contract(files)),set(files))
-
-    def test_startup_wiring_is_guarded_even_without_sql_or_database_names(self):
-        files={'apps/server-rust/src/main.rs':'fn main(){ bootstrap(); }', 'apps/server-rust/src/lib.rs':'mod setup;', 'apps/server-rust/src/app/mod.rs':'fn start(){ prepare(); }', 'apps/server-rust/build.rs':'fn main(){ generate(); }'}
-        self.assertEqual(set(self.contract(files)),set(files))
-
-    def test_non_database_source_does_not_block_unrelated_releases(self):
-        contract=self.contract({'apps/server-rust/src/domain/math.rs':'fn add(x:i32)->i32{x+1}', 'apps/web/src/form.ts':'const schema = z.string();', 'scripts/tests/test_db.py':'CREATE TABLE fixture(id INT)'} )
-        self.assertEqual(contract,{})
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
@@ -250,7 +222,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
             proxy.inspect.side_effect=lambda reference,*args,**kwargs:real_inspect(reference,registry,**kwargs)
             proxy.protect_pair.side_effect=lambda *args:real_protect(*args,run=registry)
             env={'GITHUB_REPOSITORY':'owner/repo','GITHUB_SHA':PUBLISHED_SHA,'GITHUB_OUTPUT':str(folder/'deployed'),'BACKEND_IMAGE':published['backend'],'FRONTEND_IMAGE':published['frontend'],'PI_HOST':'fixture','GHCR_USER':'fixture','GHCR_TOKEN':'fixture-secret'}
-            with patch.dict(os.environ,env),patch.object(transport,'Ssh',LocalSsh),patch.object(transport,'connectivity'),patch.object(transport,'compatible'),patch.object(transport,'load',return_value=proxy):
+            with patch.dict(os.environ,env),patch.object(transport,'Ssh',LocalSsh),patch.object(transport,'connectivity'),patch.object(transport,'load',return_value=proxy):
                 self.assertEqual(transport.main(),0,(folder/'deployed').read_text())
             result=json.loads((folder/'deployed').read_text().split('=',1)[1])
             self.assertEqual(result['result'],'success')

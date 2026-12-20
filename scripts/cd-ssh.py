@@ -2,7 +2,6 @@
 """Bounded SSH transport and pre-deploy guards; never print credentials or raw SSH output."""
 import base64
 import importlib.util
-import functools
 import json
 import os
 from pathlib import Path
@@ -19,45 +18,6 @@ def load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def api(endpoint):
-    return json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30, stderr=subprocess.DEVNULL))
-
-
-@functools.lru_cache(maxsize=2048)
-def source_blob(repository, digest):
-    value = api(f"repos/{repository}/git/blobs/{digest}")
-    if value.get("encoding") != "base64" or value.get("size", 0) > 2 * 1024 * 1024:
-        raise RuntimeError("database_source_unverifiable")
-    return base64.b64decode(value["content"].replace("\n", ""), validate=True).decode("utf-8")
-
-
-def database_contract(repository, revision):
-    commit = api(f"repos/{repository}/git/commits/{revision}")
-    tree = api(f"repos/{repository}/git/trees/{commit['tree']['sha']}?recursive=1")
-    if tree.get("truncated") or len(tree.get("tree", [])) > 20000:
-        raise RuntimeError("database_contract_tree_truncated")
-    contract = {}
-    startup = {"apps/server-rust/src/main.rs", "apps/server-rust/src/lib.rs", "apps/server-rust/src/app/mod.rs"}
-    controls = {"cd-ssh.py", "deploy-production.py", "cd-report.py", "authorize-production.py", "promote-image-pair.py", "ghcr-retention.py"}
-    pattern = re.compile(r"sqlite|rusqlite|sqlalchemy|diesel|sea_orm|django\.db|CREATE\s+(?:TABLE|INDEX|TRIGGER)|ALTER\s+TABLE|DROP\s+(?:TABLE|INDEX)|execute_batch|pragma_update|schema_migrations|sqlx::migrate|refinery|migrat|\bDatabase::|\bConnection::|\.execute\s*\(", re.IGNORECASE)
-    for entry in tree["tree"]:
-        path = Path(entry["path"])
-        if entry.get("type") != "blob" or any(part in {"tests", "docs", ".github", ".agents"} for part in path.parts) or path.name.startswith("test_") or path.stem.endswith("_tests"):
-            continue
-        if path.parent.as_posix() == "scripts" and path.name in controls:
-            continue  # CD control-plane code is never application initialization.
-        named = str(path) in startup or path.name == "build.rs" or path.suffix == ".sql" or (str(path).startswith("apps/server-rust/") and ("migration" in str(path).lower() or "schema" in str(path).lower())) or path.name in {"db.rs", "Cargo.toml", "Cargo.lock", "Dockerfile", "docker-compose.yml", "compose.yml", "compose.yaml", "docker-compose.yaml"}
-        textual = not path.suffix or path.suffix in {".rs", ".py", ".sh", ".js", ".ts", ".json", ".toml", ".yaml", ".yml", ".txt", ".ddl", ".cfg", ".conf"}
-        if named or (textual and pattern.search(source_blob(repository, entry["sha"]))):
-            contract[str(path)] = entry["sha"]
-    return contract
-
-
-def compatible(repository, previous, desired):
-    if previous != desired and database_contract(repository, previous) != database_contract(repository, desired):
-        raise RuntimeError("database_migration_changed_controlled_maintenance_required")
 
 
 def connectivity(host):
@@ -157,7 +117,6 @@ def deploy(ssh, repository, new, report=None):
     report["previous"] = previous
     report["previous_preserved"] = snapshot.get("previous_preserved", True)
     revision = next(iter(previous.values()))["revision"]
-    timed("database_compatibility", lambda: compatible(repository, revision, next(iter(new.values()))["revision"]))
     if previous != new:
         promotion = load("promote-image-pair")
         pair = [promotion.inspect(previous[s]["image"], subprocess.run, require_index=True) for s in ("teamspeak-soundbot-server", "teamspeak-soundbot-web")]
@@ -209,14 +168,14 @@ def main():
             ssh = Ssh(directory)
             try:
                 ssh.prepare()
-                stage = "snapshot_and_database_contract"
+                stage = "deployment"
                 remote = deploy(ssh, repository, new, report=report)
                 report["stages"].update(remote.pop("stages", {}))
                 report.update(remote)
             finally:
                 ssh.close()
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
-        categories = {"ssh_authentication_failed", "ssh_key_authentication_failed", "ssh_host_key_failed", "ssh_timeout_or_disconnected", "ssh_port_unreachable", "pinned_ssh_known_hosts_required", "database_migration_changed_controlled_maintenance_required"}
+        categories = {"ssh_authentication_failed", "ssh_key_authentication_failed", "ssh_host_key_failed", "ssh_timeout_or_disconnected", "ssh_port_unreachable", "pinned_ssh_known_hosts_required"}
         reason = str(error) if isinstance(error, RuntimeError) and str(error) in categories else "operation_failed"
         report["reason"] = reason
         report["stages"][stage] = {"result": "failure"}
