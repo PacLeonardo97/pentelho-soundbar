@@ -4925,9 +4925,9 @@ dependencies = [
 
 [[package]]
 name = "streamforge-rs"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00e7a92e104e9e2dce3488fd245515c9be2bbcd41a7b329a3901d4102515112d"
+checksum = "2c9346c1edfb5e720b0bb9139240ee7b1718fd92ad887e6a042607cdca51c281"
 dependencies = [
  "anyhow",
  "async-trait",
