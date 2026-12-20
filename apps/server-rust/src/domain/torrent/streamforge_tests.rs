@@ -160,3 +160,66 @@ async fn soundbar_torrent_engine_serves_progressive_ranges_and_enforces_destinat
 
     seed.stop().await;
 }
+
+#[tokio::test]
+async fn sqlite_dht_adapter_preserves_four_public_routers_and_tracks_responsive_metrics() {
+    use streamforge_rs::CancellationToken;
+    use streamforge_rs::torrent::dht::{DEFAULT_BOOTSTRAP_ROUTERS, DhtDiscoverySnapshot};
+
+    let db = Database::open_in_memory().expect("db");
+    let engine = TorrentEngine::new(db);
+    let cancel = CancellationToken::new();
+
+    // Even with an empty SQLite dht_nodes table, public contacts always resolve the 4 standard routers.
+    let contacts = engine
+        .build_dht_contacts()
+        .expect("empty SQLite still builds DHT contacts");
+    let plan = contacts
+        .resolve_bootstrap(true, &[], &cancel)
+        .await
+        .expect("empty SQLite public bootstrap");
+    assert_eq!(plan.configured_routers, 4);
+    for router in DEFAULT_BOOTSTRAP_ROUTERS {
+        assert!(plan.addrs.contains(&router.to_owned()));
+    }
+
+    // Adding a persisted SQLite node combines it with the 4 standard routers without replacing them.
+    assert!(engine.record_dht_node("8.8.8.8", 6881, "dht").unwrap());
+    let plan = contacts
+        .resolve_bootstrap(true, &[], &cancel)
+        .await
+        .expect("combined SQLite public bootstrap");
+    assert_eq!(plan.configured_routers, 4);
+    assert_eq!(plan.restored_contacts, 1);
+    assert!(plan.addrs.contains(&"8.8.8.8:6881".to_owned()));
+    for router in DEFAULT_BOOTSTRAP_ROUTERS {
+        assert!(plan.addrs.contains(&router.to_owned()));
+    }
+
+    // Observability differentiates known routing-table nodes from genuinely responsive nodes.
+    engine.sync_dht_metrics(DhtDiscoverySnapshot {
+        configured_routers: 4,
+        additional_contacts: 0,
+        restored_contacts: 1,
+        discarded_contacts: 2,
+        routing_table_v4: 18,
+        routing_table_v6: 4,
+        responsive_nodes: 11,
+        questionable_nodes: 9,
+        bad_nodes: 2,
+        outstanding_requests: 3,
+    });
+    let m = engine.dht_metrics();
+    assert_eq!(m.configured_routers, 4);
+    assert_eq!(m.restored_nodes, 1);
+    assert_eq!(m.discarded_nodes, 2);
+    assert_eq!(m.known_nodes, 22);
+    assert_eq!(m.responsive_nodes, 11);
+    assert_eq!(m.available_nodes, 11);
+    assert_eq!(m.questionable_nodes, 9);
+    assert_eq!(m.bad_nodes, 2);
+
+    // Graceful shutdown clears shared engine cleanly without error.
+    engine.shutdown().await;
+    assert!(engine.engine_resources().is_none());
+}
