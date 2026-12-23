@@ -49,7 +49,7 @@ function activeBadge(videoStatus?: VideoStatus, audioCurrent?: QueueItem | null)
     return `${label} · VÍDEO`;
   }
 
-  if (audioCurrent) return `TOCANDO AGORA · ${audioCurrent.musicId ? "MÚSICA" : "SOUNDBOARD"}`;
+  if (audioCurrent) return `TOCANDO AGORA · ${audioCurrent.musicId ? "MÚSICA" : "SONS"}`;
 
   return "TOCANDO AGORA";
 }

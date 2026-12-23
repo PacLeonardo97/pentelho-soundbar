@@ -21,7 +21,7 @@ function ProcessingState({ video }: { video: VideoItem }) {
         ? `Metadados: ${video.processingStatus}`
         : ""}
       {video.thumbnailStatus && video.thumbnailStatus !== "ready"
-        ? `${video.processingStatus !== "ready" ? " · " : ""}Thumbnail: ${video.thumbnailStatus}`
+        ? `${video.processingStatus !== "ready" ? " · " : ""}Miniatura: ${video.thumbnailStatus}`
         : ""}
     </p>
   );
@@ -83,7 +83,10 @@ export function VideoLibrary() {
         {model.library.isPending ? (
           <div className="grid gap-4 sm:grid-cols-2">
             {[0, 1, 2, 3].map((item) => (
-              <div key={item} className="aspect-[4/3] animate-pulse rounded-xl bg-slate-800" />
+              <div
+                key={item}
+                className="aspect-[4/3] motion-safe:animate-pulse rounded-xl bg-slate-800"
+              />
             ))}
           </div>
         ) : !data?.data.length ? (
@@ -103,7 +106,7 @@ export function VideoLibrary() {
                       {videoTime(video.duration)} · {videoResolution(video)} ·{" "}
                       {video.fps ? `${video.fps} FPS` : "FPS indisponível"}
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 text-xs text-slate-400">
                       {videoSize(video.sizeBytes)} ·{" "}
                       {video.createdAt
                         ? new Date(video.createdAt).toLocaleDateString("pt-BR")

@@ -18,7 +18,7 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
         {(input) => (
           <input.TextArea
             id="torrent-magnet"
-            label="Magnet Link"
+            label="Link de torrent (Magnet)"
             required
             maxLength={8192}
             placeholder="magnet:?xt=urn:btih:…"
@@ -43,14 +43,14 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
             </StatusBadge>
           </div>
           <span className="tabular-nums">
-            Info hash: {model.metadata.infoHash.slice(0, 12)}… · Total:{" "}
+            Identificador: {model.metadata.infoHash.slice(0, 12)}… · Total:{" "}
             {model.metadata.totalBytes > 0 ? videoSize(model.metadata.totalBytes) : "Desconhecido"}{" "}
-            · Peers na resolução: {model.metadata.peers}
+            · Fontes encontradas: {model.metadata.peers}
           </span>
           {model.metadata.declaredOnly && (
             <p className="text-sky-300">
               {model.metadata.notice ??
-                "Metadados completos pendentes do swarm. Você já pode adicionar à fila; os metadados e o arquivo de vídeo serão resolvidos automaticamente ao iniciar a reprodução."}
+                "Os detalhes completos do arquivo ainda estão sendo carregados da rede. Você já pode adicionar à fila; o vídeo será preparado automaticamente ao iniciar."}
             </p>
           )}
           {!model.valid && (

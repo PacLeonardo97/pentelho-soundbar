@@ -64,7 +64,7 @@ function AudioMetadata({
   audioCurrent: QueueItem;
   audioPaused?: boolean;
 }) {
-  const kind = audioCurrent.musicId ? "MÚSICA" : "SOUNDBOARD";
+  const kind = audioCurrent.musicId ? "MÚSICA" : "SONS";
 
   return (
     <div className="grid min-w-0 content-center gap-2">
@@ -134,7 +134,7 @@ function PlayerSummary({
     <>
       {status?.simulation && (
         <div className={cx("mb-4 rounded-lg border px-3 py-2 text-xs", videoTone.simulation)}>
-          Modo de preview: os controles usam dados isolados de desenvolvimento.
+          Modo de demonstração: os controles usam dados isolados de desenvolvimento.
         </div>
       )}
       <div className="grid gap-4 rounded-xl border border-[#344763] bg-[#1c2940] p-4 sm:grid-cols-[150px_minmax(0,1fr)]">
@@ -145,7 +145,7 @@ function PlayerSummary({
             {audioCurrent.musicId ? <ListMusic size={34} /> : <AudioLines size={34} />}
           </div>
         ) : (
-          <div className="grid aspect-video place-items-center rounded-lg bg-[#253657] text-sm text-slate-500">
+          <div className="grid aspect-video place-items-center rounded-lg bg-[#253657] text-sm text-slate-400">
             Sem mídia
           </div>
         )}
@@ -381,7 +381,7 @@ function VideoStreamStats({ status }: { status: VideoStatus }) {
       <span>{status.resolution || "Resolução padrão"}</span>
       <span>{status.fps} FPS</span>
       <span>{status.bitrateKbps} kbps</span>
-      <span>{status.seekable ? "Seek habilitado" : "Fluxo contínuo"}</span>
+      <span>{status.seekable ? "Avanço livre" : "Fluxo contínuo"}</span>
       {status.duration && status.duration > 0 ? (
         <span>Duração: {videoTime(status.duration)}</span>
       ) : null}
@@ -398,8 +398,8 @@ export function VideoPlayer() {
     <Panel aria-labelledby="video-player-title">
       <SectionHeading
         id="video-player-title"
-        title="Player atual"
-        description="Controle remoto da transmissão ativa no TeamSpeak 6."
+        title="Reprodução atual"
+        description="Controle a transmissão ativa no TeamSpeak 6."
       >
         <span
           className={cx(

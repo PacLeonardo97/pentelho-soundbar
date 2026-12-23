@@ -142,6 +142,7 @@ test("manages sounds without transmitting a local preview", async ({ page }) => 
   });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await expect(second.getByLabel("Fim (ms)")).not.toHaveValue("1600");
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await cdp.detach();
   await second.getByLabel("Fim (ms)").fill("1100");
   await second.getByLabel("Nome do som").fill("Segundo");

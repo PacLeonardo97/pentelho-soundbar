@@ -11,10 +11,7 @@ import { PageHeader } from "../../components/ui";
 export function Music() {
   return (
     <div className="grid gap-4 pb-7 sm:gap-6">
-      <PageHeader
-        title="Music Player"
-        description="Encontre músicas e controle o som do seu canal."
-      />
+      <PageHeader title="Música" description="Encontre músicas e controle o som do seu canal." />
       <MusicNotice />
       <MusicSearch />
       <div className="grid items-start gap-4 sm:gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.9fr)]">
