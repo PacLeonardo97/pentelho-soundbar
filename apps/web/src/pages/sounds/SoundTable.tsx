@@ -18,7 +18,7 @@ function SoundVolume({ sound }: { sound: Sound }) {
   };
 
   return (
-    <div className="min-w-24">
+    <div className="min-w-24 flex gap-2">
       <Slider
         aria-label={`Volume de ${sound.name}`}
         value={draft ?? sound.volume}
