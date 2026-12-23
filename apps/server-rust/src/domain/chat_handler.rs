@@ -59,7 +59,7 @@ pub fn spawn_teamspeak_event_dispatcher(state: AppState) {
                 } => {
                     let reply = handle_chat_message(
                         &state,
-                        invoker_id,
+                        ChatOrigin::TeamSpeak(invoker_id),
                         &invoker_uid,
                         &invoker_name,
                         &message,
@@ -107,10 +107,46 @@ pub fn dispatch_sound_event(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum ChatOrigin {
+    TeamSpeak(u64),
+    Discord { can_manage_playback: bool },
+}
+
+/// Dispatches a command from an authenticated Discord guild message.
+///
+/// The adapter must first check the caller's channel permissions and resolve
+/// voice membership. Connection commands are handled by that adapter.
+pub async fn handle_discord_chat_message(
+    state: &AppState,
+    guild_id: std::num::NonZeroU64,
+    user_id: std::num::NonZeroU64,
+    name: &str,
+    message: &str,
+    can_manage_playback: bool,
+) -> crate::shared::error::AppResult<Option<String>> {
+    let prefix = state.settings.application().prefix;
+    if parse_chat_command(message, &prefix).is_none() {
+        return Ok(None);
+    }
+    crate::infrastructure::repositories::discord::record_guild(&state.db, guild_id)?;
+    let identity = format!("discord:{guild_id}:{user_id}");
+    Ok(handle_chat_message(
+        state,
+        ChatOrigin::Discord {
+            can_manage_playback,
+        },
+        &identity,
+        name,
+        message,
+    )
+    .await)
+}
+
 #[allow(clippy::too_many_lines)]
 async fn handle_chat_message(
     state: &AppState,
-    invoker_id: u64,
+    origin: ChatOrigin,
     sender_uid: &str,
     invoker_name: &str,
     message: &str,
@@ -119,6 +155,28 @@ async fn handle_chat_message(
     let parsed = parse_chat_command(message, &app_cfg.prefix)?;
     let repo = SoundboardRepository::new(state.db.clone());
     let arg_text = parsed.args.join(" ");
+
+    let discord = matches!(origin, ChatOrigin::Discord { .. });
+    if matches!(
+        origin,
+        ChatOrigin::Discord {
+            can_manage_playback: false
+        }
+    ) && matches!(
+        parsed.command.as_str(),
+        "stop"
+            | "pause"
+            | "resume"
+            | "skip"
+            | "previous"
+            | "shuffle"
+            | "repeat"
+            | "seek"
+            | "volume"
+            | "clearqueue"
+    ) {
+        return Some("Você não tem permissão para controlar a reprodução.".to_owned());
+    }
 
     match parsed.command.as_str() {
         "help" => {
@@ -158,11 +216,34 @@ async fn handle_chat_message(
                     None,
                     sender_uid.to_owned(),
                     Some(invoker_name.to_owned()),
-                    "teamspeak".to_owned(),
+                    if discord { "api" } else { "teamspeak" }.to_owned(),
                 ) {
                     Ok(_) => Some(format!("Adicionado à fila: {}", sound.name)),
                     Err(err) => Some(format!("Erro ao reproduzir: {err}")),
                 }
+            } else if discord {
+                let settings = state.voice.repo().get_settings().unwrap_or_default();
+                let params =
+                    crate::infrastructure::repositories::voice_triggers::VoiceActionParameters {
+                        query: Some(arg_text),
+                        ..Default::default()
+                    };
+                Some(
+                    match crate::domain::voice::actions::ActionDispatcher::dispatch(
+                        state,
+                        "music.play",
+                        &params,
+                        &settings,
+                        sender_uid,
+                        Some(invoker_name.to_owned()),
+                    )
+                    .await
+                    {
+                        Ok(_) => "Música adicionada à fila.".to_owned(),
+                        Err(_) => "Não consegui adicionar essa música. Confira o nome ou o link."
+                            .to_owned(),
+                    },
+                )
             } else {
                 Some(format!("Som não encontrado: {arg_text}"))
             }
@@ -253,6 +334,9 @@ async fn handle_chat_message(
             Some(format!("Volume ajustado para {updated}%."))
         }
         "join" => {
+            let ChatOrigin::TeamSpeak(invoker_id) = origin else {
+                return None;
+            };
             let user_cid = state
                 .teamspeak
                 .users()
@@ -271,6 +355,9 @@ async fn handle_chat_message(
             }
         }
         "leave" => {
+            if discord {
+                return None;
+            }
             let default_ch = app_cfg.channel;
             let ignored = state.settings.auto_channel().ignored_channels;
             let home = crate::domain::auto_channel::resolve_home_channel(
@@ -335,6 +422,9 @@ async fn handle_chat_message(
             }
         }
         "status" => {
+            if discord {
+                return None;
+            }
             let bot = state.teamspeak.status();
             let pb = state.playback.status();
             Some(format!(
@@ -357,6 +447,16 @@ async fn handle_chat_message(
                 .into_iter()
                 .find(|c| c.enabled != 0 && c.trigger.eq_ignore_ascii_case(custom_trigger))?;
 
+            if cmd.permission == "admin"
+                && matches!(
+                    origin,
+                    ChatOrigin::Discord {
+                        can_manage_playback: false
+                    }
+                )
+            {
+                return Some("Você não tem permissão para executar esse comando.".to_owned());
+            }
             if let Err(err) =
                 state
                     .playback
@@ -369,7 +469,7 @@ async fn handle_chat_message(
                 Some(cmd.id),
                 sender_uid.to_owned(),
                 Some(invoker_name.to_owned()),
-                "chat".to_owned(),
+                if discord { "api" } else { "chat" }.to_owned(),
             ) {
                 Ok(_) => None,
                 Err(err) => Some(format!("Erro ao executar comando: {err}")),

@@ -12,9 +12,15 @@ const MIGRATION_002: &str = include_str!("../../migrations/002_voice_engine.sql"
 const MIGRATION_003: &str = include_str!("../../migrations/003_voice_commercial_tts.sql");
 const MIGRATION_004: &str = include_str!("../../migrations/004_voice_native_kws.sql");
 
+const MIGRATION_005: &str = include_str!("../../migrations/005_discord_guilds.sql");
+
 /// Incremental migrations after the consolidated v2 baseline.
-const INCREMENTAL_MIGRATIONS: &[(i64, &str)] =
-    &[(2, MIGRATION_002), (3, MIGRATION_003), (4, MIGRATION_004)];
+const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[
+    (2, MIGRATION_002),
+    (3, MIGRATION_003),
+    (4, MIGRATION_004),
+    (5, MIGRATION_005),
+];
 
 #[derive(Debug, Clone)]
 pub struct Database {
