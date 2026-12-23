@@ -564,5 +564,35 @@ test.describe("Layout, accessibility, clear language, and end-to-end journeys", 
     expect(modelOverlapCheck.overflowX).toBeLessThanOrEqual(2);
     await page.locator("#voice-panel-models ul > li").first().scrollIntoViewIfNeeded();
     await captureEvidence(page, "07-voice-models-mobile-400.png");
+
+    // Mobile 393x852 on /voice-triggers?tab=providers: zero card overflow past parent panel
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.goto("/voice-triggers?tab=providers");
+    await expect(page.getByRole("heading", { name: "Serviços de voz" })).toBeVisible();
+
+    const providerOverflowCheck = await page.evaluate(() => {
+      const panel = document.querySelector(
+        '#voice-panel-providers section[aria-labelledby="voice-engine-providers-title"]',
+      );
+      const panelRect = panel?.getBoundingClientRect();
+      const cards = [...document.querySelectorAll("#voice-panel-providers h4")].map(
+        (heading) => heading.parentElement,
+      );
+      const overflowing = cards.filter((card) => {
+        if (!card || !panelRect) return false;
+
+        return card.getBoundingClientRect().right > panelRect.right + 1;
+      });
+
+      return {
+        cardCount: cards.length,
+        overflowingCount: overflowing.length,
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    expect(providerOverflowCheck.cardCount).toBeGreaterThan(0);
+    expect(providerOverflowCheck.overflowingCount).toBe(0);
+    expect(providerOverflowCheck.overflowX).toBeLessThanOrEqual(2);
+    await captureEvidence(page, "08-voice-providers-mobile-393.png");
   });
 });

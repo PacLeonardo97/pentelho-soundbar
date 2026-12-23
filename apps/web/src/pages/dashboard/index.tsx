@@ -43,8 +43,8 @@ export function Dashboard() {
         <Card title="Comandos" value={commands.data?.length ?? 0} />
       </div>
       <AutoChannelStatus />
-      <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
-        <div className="grid gap-4">
+      <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+        <div>
           <Panel>
             <SectionHeading title="Reprodução" />
             <p className={muted}>{nowPlaying}</p>

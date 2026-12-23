@@ -116,7 +116,7 @@ export function VoiceEngineProviders() {
         ) : !data?.length ? (
           <p className="text-sm text-slate-400">Carregando serviços de voz…</p>
         ) : (
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-2">
             {categoryOrder.map((category) => {
               const items = data
                 .filter((p) => p.category === category)
@@ -136,7 +136,10 @@ export function VoiceEngineProviders() {
               if (items.length === 0) return null;
 
               return (
-                <div key={category} className={cx(surface.inset, "max-h-fit p-4")}>
+                <div
+                  key={category}
+                  className={cx(surface.inset, "min-w-0 max-h-fit overflow-hidden p-4")}
+                >
                   <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
                     {categoryTitle[category]}
                   </h4>
@@ -164,48 +167,52 @@ export function VoiceEngineProviders() {
                       return (
                         <li
                           key={`${item.category}-${item.providerId}`}
-                          className="py-3 first:pt-0 last:pb-0"
+                          className="min-w-0 py-3 first:pt-0 last:pb-0"
                         >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Cpu size={15} className="shrink-0 text-indigo-300" />
-                            <strong className="min-w-0 flex-1 truncate text-sm text-slate-100">
-                              {item.displayName}
-                            </strong>
-                            {item.capabilities.commercialOptIn && (
-                              <StatusBadge
-                                tone="warning"
-                                size="sm"
-                                icon={<ShieldAlert size={11} />}
-                              >
-                                Opt-in
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                            <div className="flex min-w-0 flex-1 items-start gap-2">
+                              <Cpu size={15} className="mt-0.5 shrink-0 text-indigo-300" />
+                              <strong className="min-w-0 flex-1 break-words text-sm text-slate-100">
+                                {item.displayName}
+                              </strong>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2 pl-6 sm:pl-0">
+                              {item.capabilities.commercialOptIn && (
+                                <StatusBadge
+                                  tone="warning"
+                                  size="sm"
+                                  icon={<ShieldAlert size={11} />}
+                                >
+                                  Opt-in
+                                </StatusBadge>
+                              )}
+                              <StatusBadge tone={badge.tone} pulse={badge.pulse}>
+                                {badge.label}
                               </StatusBadge>
-                            )}
-                            <StatusBadge tone={badge.tone} pulse={badge.pulse}>
-                              {badge.label}
-                            </StatusBadge>
-                            <Button
-                              variant="subtle"
-                              icon
-                              aria-label={`Configurar ${item.displayName}`}
-                              title={`Ativar ou configurar ${item.displayName}`}
-                              onClick={() => setEditing(item)}
-                            >
-                              <Pencil size={14} />
-                            </Button>
+                              <Button
+                                variant="subtle"
+                                icon
+                                aria-label={`Configurar ${item.displayName}`}
+                                title={`Ativar ou configurar ${item.displayName}`}
+                                onClick={() => setEditing(item)}
+                              >
+                                <Pencil size={14} />
+                              </Button>
+                            </div>
                           </div>
-                          <div className="mt-1.5 pl-6 text-xs text-slate-400">
+                          <div className="mt-1.5 min-w-0 break-words pl-6 text-xs text-slate-400">
                             <span>{item.capabilities.offline ? "Offline" : "Remoto HTTPS"}</span>
                             {item.latencyMs !== null && (
                               <span className="ml-2 tabular-nums">· {item.latencyMs} ms</span>
                             )}
                             {item.detail && (
-                              <p className="mt-1 text-slate-400 mb-2">{item.detail}</p>
+                              <p className="mt-1 mb-2 break-words text-slate-400">{item.detail}</p>
                             )}
                             {item.diagnostic ? (
                               <VoiceDiagnosticAlert diagnostic={item.diagnostic} />
                             ) : (
                               item.lastError && (
-                                <p className="mt-1 text-rose-300">{item.lastError}</p>
+                                <p className="mt-1 break-words text-rose-300">{item.lastError}</p>
                               )
                             )}
                           </div>
