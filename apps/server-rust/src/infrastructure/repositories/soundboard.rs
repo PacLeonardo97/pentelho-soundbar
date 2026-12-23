@@ -57,12 +57,6 @@ pub struct NewCommand {
     pub permission: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SoundDependencies {
-    pub commands: i64,
-    pub events: i64,
-}
-
 #[derive(Debug, Clone)]
 pub struct SoundboardRepository {
     db: Database,
@@ -139,25 +133,65 @@ impl SoundboardRepository {
         self.get_sound(id)
     }
 
-    pub fn count_sound_dependencies(&self, id: i64) -> AppResult<SoundDependencies> {
-        self.db.with_conn(|conn| {
-            let commands: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM commands WHERE sound_id = ?1",
-                params![id],
-                |row| row.get(0),
-            )?;
-            let events: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM event_triggers WHERE sound_id = ?1",
-                params![id],
-                |row| row.get(0),
-            )?;
-            Ok(SoundDependencies { commands, events })
-        })
-    }
+    pub fn delete_sound_file(&self, id: i64, root: &std::path::Path) -> AppResult<()> {
+        use crate::shared::security::assert_scoped_path;
+        use std::{fs, io::ErrorKind};
 
-    pub fn delete_sound(&self, id: i64) -> AppResult<()> {
-        self.db.with_conn(|conn| {
-            conn.execute("DELETE FROM sounds WHERE id = ?1", params![id])?;
+        self.db.with_app_conn(|conn| {
+            let transaction = conn.unchecked_transaction()?;
+            let filename: String = transaction
+                .query_row("SELECT file_path FROM sounds WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()?
+                .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
+            let dependencies: i64 = transaction.query_row(
+                "SELECT (SELECT COUNT(*) FROM commands WHERE sound_id = ?1)
+                          + (SELECT COUNT(*) FROM event_triggers WHERE sound_id = ?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if dependencies > 0 {
+                return Err(AppError::conflict(
+                    "Som possui comandos ou eventos associados",
+                ));
+            }
+
+            let original = root.join(filename);
+            assert_scoped_path(root, &original)?;
+            let staged = root.join(format!(".sound-delete-{id}"));
+            assert_scoped_path(root, &staged)?;
+            transaction.execute("DELETE FROM sounds WHERE id = ?1", [id])?;
+
+            let staged_exists = match fs::symlink_metadata(&staged) {
+                Ok(meta) if meta.is_file() => true,
+                Ok(_) => return Err(AppError::conflict("Arquivo de recuperação inválido")),
+                Err(error) if error.kind() == ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            let has_file = match fs::symlink_metadata(&original) {
+                Ok(meta) if meta.is_file() && !staged_exists => {
+                    fs::rename(&original, &staged)?;
+                    true
+                }
+                Ok(_) => {
+                    return Err(AppError::conflict(
+                        "Arquivo do som ou estado de recuperação inválido",
+                    ));
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => staged_exists,
+                Err(error) => return Err(error.into()),
+            };
+
+            if let Err(error) = transaction.commit() {
+                if has_file {
+                    fs::rename(&staged, &original)?;
+                }
+                return Err(error.into());
+            }
+            if has_file {
+                fs::remove_file(&staged)?;
+            }
             Ok(())
         })
     }

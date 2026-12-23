@@ -108,9 +108,20 @@ pub async fn get_sound(
     Ok(Json(sound))
 }
 
+#[derive(ToSchema)]
+#[allow(dead_code)] // Multipart is streamed by the handler; this type describes the OpenAPI body.
+struct UploadSoundBody {
+    #[schema(value_type = String, format = Binary)]
+    file: Vec<u8>,
+    name: Option<String>,
+    #[schema(minimum = 0, maximum = 100, default = 50)]
+    volume: Option<i64>,
+}
+
 #[utoipa::path(
     post,
     path = "/api/sounds",
+    request_body(content = UploadSoundBody, content_type = "multipart/form-data"),
     responses(
         (status = 200, body = Sound),
         (status = 400, body = crate::shared::error::ErrorBody),
@@ -121,22 +132,6 @@ pub async fn upload_sound(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> AppResult<Json<Sound>> {
-    let field = multipart
-        .next_field()
-        .await
-        .map_err(|err| AppError::bad_request(format!("Falha no upload: {err}")))?
-        .ok_or_else(|| AppError::bad_request("Arquivo obrigatório"))?;
-
-    let raw_name = field.file_name().unwrap_or("").to_owned();
-    let original_name: String = raw_name
-        .chars()
-        .filter(|c| (*c as u32) > 31 && *c != '/' && *c != '\\')
-        .take(100)
-        .collect();
-    if original_name.is_empty() {
-        return Err(AppError::bad_request("Nome de arquivo inválido"));
-    }
-
     let op = state.settings.operational();
     let max_bytes = u64::from(op.max_upload_size_mb) * 1_048_576;
     let sounds_dir = &state.env.storage.sounds_dir;
@@ -145,32 +140,69 @@ pub async fn upload_sound(
     let file_id = Uuid::new_v4();
     let temp_path = sounds_dir.join(format!("{file_id}.upload"));
     assert_scoped_path(sounds_dir, &temp_path)?;
-
-    let write_res = write_multipart_to_file(field, &temp_path, max_bytes).await;
-    if let Err(err) = write_res {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err(err);
+    let mut cleanup = UploadCleanup(None);
+    let mut original_name = None;
+    let mut name = None;
+    let mut volume = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::bad_request(format!("Falha no upload: {err}")))?
+    {
+        match field.name() {
+            Some("file") if original_name.is_none() => {
+                let filename: String = field
+                    .file_name()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
+                    .take(100)
+                    .collect();
+                if filename.trim().is_empty() {
+                    return Err(AppError::bad_request("Nome de arquivo inválido"));
+                }
+                write_multipart_to_file(field, &temp_path, max_bytes, &mut cleanup).await?;
+                original_name = Some(filename);
+            }
+            Some("name") if name.is_none() => {
+                let value = read_upload_text(field, 100).await?;
+                if value.trim().is_empty() {
+                    return Err(AppError::bad_request("Nome do som inválido"));
+                }
+                name = Some(value.trim().to_owned());
+            }
+            Some("volume") if volume.is_none() => {
+                volume = Some(
+                    read_upload_text(field, 3)
+                        .await?
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|value| (0..=100).contains(value))
+                        .ok_or_else(|| AppError::bad_request("Volume deve estar entre 0 e 100"))?,
+                );
+            }
+            _ => {
+                return Err(AppError::bad_request(
+                    "Campo de upload inválido ou repetido",
+                ));
+            }
+        }
     }
 
-    let audio = match inspect_audio(&temp_path, op.max_audio_duration_seconds).await {
-        Ok(info) => info,
-        Err(err) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(err);
-        }
-    };
-
+    let original_name =
+        original_name.ok_or_else(|| AppError::bad_request("Arquivo obrigatório"))?;
+    let display_name = name.unwrap_or_else(|| strip_extension(&original_name));
+    let audio = inspect_audio(&temp_path, op.max_audio_duration_seconds).await?;
+    let meta = tokio::fs::metadata(&temp_path).await?;
+    let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
     let stored = format!("{file_id}.{}", audio.extension);
     let final_path = sounds_dir.join(&stored);
     assert_scoped_path(sounds_dir, &final_path)?;
-    tokio::fs::rename(&temp_path, &final_path).await?;
-
-    let meta = tokio::fs::metadata(&final_path).await?;
-    let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-    let display_name = strip_extension(&original_name);
+    std::fs::rename(&temp_path, &final_path)?;
+    cleanup.0 = Some(final_path);
 
     let repo = SoundboardRepository::new(state.db.clone());
-    let created = match repo.insert_sound(&NewSound {
+    let created = repo.insert_sound(&NewSound {
         name: display_name,
         original_filename: original_name,
         stored_filename: stored.clone(),
@@ -178,14 +210,9 @@ pub async fn upload_sound(
         mime_type: audio.mime_type.to_owned(),
         size_bytes,
         duration_ms: audio.duration_ms,
-        volume: 50,
-    }) {
-        Ok(row) => row,
-        Err(err) => {
-            let _ = tokio::fs::remove_file(&final_path).await;
-            return Err(err);
-        }
-    };
+        volume: volume.unwrap_or(50),
+    })?;
+    cleanup.0 = None;
 
     if let Ok(val) = serde_json::to_value(&created) {
         state.broadcast("sound.created", val);
@@ -193,16 +220,49 @@ pub async fn upload_sound(
     Ok(Json(created))
 }
 
+struct UploadCleanup(Option<std::path::PathBuf>);
+
+impl Drop for UploadCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take()
+            && let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!(kind = ?error.kind(), "Falha ao limpar arquivo de upload");
+        }
+    }
+}
+
+async fn read_upload_text(
+    mut field: axum::extract::multipart::Field<'_>,
+    limit: usize,
+) -> AppResult<String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|_| AppError::bad_request("Campo de upload inválido"))?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err(AppError::bad_request("Campo de upload excede o limite"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| AppError::bad_request("Campo de upload inválido"))
+}
+
 async fn write_multipart_to_file(
     mut field: axum::extract::multipart::Field<'_>,
     dest: &std::path::Path,
     max_bytes: u64,
+    cleanup: &mut UploadCleanup,
 ) -> AppResult<()> {
-    let mut file = tokio::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dest)
-        .await?;
+        .open(dest)?;
+    cleanup.0 = Some(dest.to_owned());
+    let mut file = tokio::fs::File::from_std(file);
     let mut written: u64 = 0;
 
     while let Some(chunk) = field
@@ -279,21 +339,7 @@ pub async fn delete_sound(
 ) -> AppResult<Json<OkResponse>> {
     validate_positive_id(id)?;
     let repo = SoundboardRepository::new(state.db.clone());
-    let row = repo
-        .get_sound(id)?
-        .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
-    let deps = repo.count_sound_dependencies(id)?;
-    if deps.commands > 0 || deps.events > 0 {
-        return Err(AppError::conflict(format!(
-            "Som possui {} comandos e {} eventos associados",
-            deps.commands, deps.events
-        )));
-    }
-    let sounds_dir = &state.env.storage.sounds_dir;
-    let full_path = sounds_dir.join(&row.file_path);
-    assert_scoped_path(sounds_dir, &full_path)?;
-    repo.delete_sound(id)?;
-    let _ = tokio::fs::remove_file(&full_path).await;
+    repo.delete_sound_file(id, &state.env.storage.sounds_dir)?;
     state.broadcast("sound.deleted", json!({ "id": id }));
     Ok(Json(OkResponse { ok: true }))
 }

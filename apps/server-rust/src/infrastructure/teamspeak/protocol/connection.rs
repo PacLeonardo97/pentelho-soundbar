@@ -65,6 +65,10 @@ pub struct LiveDirectory {
 #[derive(Debug, Clone)]
 pub enum TsLiveEvent {
     DirectoryUpdated(Vec<TsChannel>),
+    UserPresence {
+        kind: &'static str,
+        user: TsUser,
+    },
     TextMessage {
         invoker_id: u64,
         invoker_uid: String,

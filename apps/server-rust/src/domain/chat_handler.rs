@@ -3,6 +3,7 @@ use tokio::sync::mpsc;
 
 use crate::app::AppState;
 use crate::domain::commands::{help_message, parse_chat_command};
+use crate::infrastructure::repositories::events::EventsRepository;
 use crate::infrastructure::repositories::soundboard::SoundboardRepository;
 use crate::infrastructure::teamspeak::protocol::connection::TsLiveEvent;
 use crate::shared::pagination::Pagination;
@@ -21,6 +22,11 @@ pub fn spawn_teamspeak_event_dispatcher(state: AppState) {
                 TsLiveEvent::DirectoryUpdated(channels) => {
                     if let Ok(val) = serde_json::to_value(&channels) {
                         state.broadcast("teamspeak.channels.updated", val);
+                    }
+                }
+                TsLiveEvent::UserPresence { kind, user } => {
+                    if let Err(error) = dispatch_sound_event(&state, kind, &user) {
+                        tracing::warn!(%error, "Falha ao enfileirar sons de evento");
                     }
                 }
                 TsLiveEvent::Disconnected => {
@@ -71,6 +77,34 @@ pub fn spawn_teamspeak_event_dispatcher(state: AppState) {
             }
         }
     });
+}
+
+pub fn dispatch_sound_event(
+    state: &AppState,
+    kind: &str,
+    user: &crate::infrastructure::teamspeak::client::TsUser,
+) -> crate::shared::error::AppResult<()> {
+    let repository = EventsRepository::new(state.db.clone());
+    for event in repository.list()?.into_iter().filter(|event| {
+        event.enabled != 0
+            && event.event_type == kind
+            && event.target_uid.as_ref().is_none_or(|uid| *uid == user.uid)
+            && event
+                .channel_id
+                .as_ref()
+                .is_none_or(|channel| *channel == user.channel_id)
+    }) {
+        if let Err(error) = state.playback.enqueue_sound(
+            event.sound_id,
+            None,
+            user.uid.clone(),
+            Some(user.name.clone()),
+            "event".to_owned(),
+        ) {
+            tracing::warn!(event_id = event.id, %error, "Falha ao enfileirar som de evento");
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)]

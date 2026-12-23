@@ -734,3 +734,113 @@ async fn soundboard_playback_enqueue_volume_validation_and_command_cooldown() {
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+async fn multipart_metadata_after_file_and_validation_cleanup() {
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_admin(&app).await;
+    let wav = generate_sine_wav(48_000, 250);
+    for volume in ["101", "37"] {
+        let mut body = b"--sounds\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sample.wav\"\r\nContent-Type: audio/wav\r\n\r\n".to_vec();
+        body.extend_from_slice(&wav);
+        body.extend_from_slice(format!(
+            "\r\n--sounds\r\nContent-Disposition: form-data; name=\"volume\"\r\n\r\n{volume}\r\n--sounds\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nMeu som\r\n--sounds--\r\n"
+        ).as_bytes());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/sounds")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=sounds")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        if volume == "101" {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                std::fs::read_dir(&state.env.storage.sounds_dir)
+                    .unwrap()
+                    .count(),
+                0
+            );
+        } else {
+            assert_eq!(response.status(), StatusCode::OK);
+            let repo = SoundboardRepository::new(state.db.clone());
+            let sounds = repo.list_sounds().unwrap();
+            assert_eq!(sounds.len(), 1);
+            assert_eq!(sounds[0].volume, 37);
+            assert_eq!(sounds[0].name, "Meu som");
+        }
+    }
+}
+
+#[tokio::test]
+async fn sound_delete_rejects_directory_and_allows_missing_file() {
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_admin(&app).await;
+    let (id, path) = insert_wav_sound(&state, "broken-path", 50);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let uri = format!("/api/sounds/{id}");
+    let (status, _, _) = send_json(&app, Method::DELETE, &uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let repo = SoundboardRepository::new(state.db.clone());
+    assert!(repo.get_sound(id).unwrap().is_some());
+    assert!(path.is_dir());
+    std::fs::remove_dir(&path).unwrap();
+    let (status, _, _) = send_json(&app, Method::DELETE, &uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(repo.get_sound(id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sound_event_uses_persisted_gain_and_filters_channel() {
+    use soundbot_server::domain::chat_handler::dispatch_sound_event;
+    use soundbot_server::infrastructure::repositories::events::{
+        EventsRepository, NewEventTrigger,
+    };
+    use soundbot_server::infrastructure::teamspeak::client::TsUser;
+
+    let (state, _dir) = test_state();
+    state.playback.set_volume(80);
+    let (sound_id, _) = insert_wav_sound(&state, "event", 25);
+    EventsRepository::new(state.db.clone())
+        .create(&NewEventTrigger {
+            event_type: "user.moved".to_owned(),
+            target_uid: Some("fixture".to_owned()),
+            channel_id: Some("2".to_owned()),
+            sound_id,
+            enabled: true,
+        })
+        .expect("create trigger");
+    let mut user = TsUser {
+        id: 1,
+        uid: "fixture".to_owned(),
+        name: "Fixture".to_owned(),
+        channel_id: "1".to_owned(),
+    };
+    dispatch_sound_event(&state, "user.moved", &user).expect("dispatch");
+    let queue = state.playback.queue_repo();
+    assert!(queue.take_next_audio().unwrap().is_none());
+
+    user.channel_id = "2".to_owned();
+    dispatch_sound_event(&state, "user.moved", &user).expect("dispatch");
+    let record = queue.take_next_audio().unwrap().expect("queued sound");
+    assert_eq!(record.request.source, "event");
+    let audio = resolve_record(&state, &record).expect("resolve");
+    assert!((audio.volume_gain - 0.2).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn sound_delete_resumes_staged_file() {
+    let (state, _dir) = test_state();
+    let (id, path) = insert_wav_sound(&state, "interrupted", 50);
+    let root = &state.env.storage.sounds_dir;
+    let staged = root.join(format!(".sound-delete-{id}"));
+    std::fs::rename(path, &staged).unwrap();
+    let repo = SoundboardRepository::new(state.db.clone());
+    repo.delete_sound_file(id, root).expect("resume deletion");
+    assert!(!staged.exists());
+    assert!(repo.get_sound(id).unwrap().is_none());
+}

@@ -524,19 +524,27 @@ function handle(path: string, method: string, body: MockBody): unknown {
       return db.sounds;
     },
     "POST /sounds": () => {
-      {
-        const files =
-          body instanceof FormData ? body.getAll("file").concat(body.getAll("files")) : [];
-        const created = (files.length ? files : [null]).map((f) => {
-          const name = f instanceof File ? f.name.replace(/\.[^.]+$/, "") : `Som ${db.nextId}`;
-          const s = sound(id(), name, 2000);
-          db.sounds.push(s);
+      if (!(body instanceof FormData)) return fail("Arquivo obrigatório");
 
-          return s;
-        });
+      const file = body.get("file");
+      if (!(file instanceof File)) return fail("Arquivo obrigatório");
 
-        return created.length === 1 ? created[0] : created;
+      const name = String(body.get("name") ?? file.name.replace(/\.[^.]+$/, "")).trim();
+      const volume = Number(body.get("volume") ?? 50);
+      if (
+        !name ||
+        new TextEncoder().encode(name).length > 100 ||
+        !Number.isInteger(volume) ||
+        volume < 0 ||
+        volume > 100
+      ) {
+        return fail("Nome ou volume inválido");
       }
+
+      const created = { ...sound(id(), name, 2000, volume), size_bytes: file.size };
+      db.sounds.push(created);
+
+      return created;
     },
     "PATCH /sounds/:id": () => {
       {

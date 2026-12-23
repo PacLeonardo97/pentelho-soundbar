@@ -13,6 +13,7 @@ import { VoiceEngineTestLab } from "../../src/components/voiceTriggers/VoiceEngi
 import { VoiceModelsSection } from "../../src/components/voiceTriggers/VoiceModelsSection";
 import { VoiceSettings } from "../../src/components/voiceTriggers/VoiceSettings";
 import { applyPlaybackMessage } from "../../src/lib/playback-events";
+import { Sounds } from "../../src/pages/sounds";
 import type { VoiceEngineProviderHealth, VoiceProviderConfig } from "../../src/types/voiceTriggers";
 
 interface ModalConfig {
@@ -45,7 +46,15 @@ const rootElement = document.getElementById("root")!;
 const root: Root = createRoot(rootElement);
 const fixture = new URLSearchParams(window.location.search).get("fixture");
 
-if (fixture === "torrent-form") {
+if (fixture === "sounds") {
+  root.render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <Sounds />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+} else if (fixture === "torrent-form") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });

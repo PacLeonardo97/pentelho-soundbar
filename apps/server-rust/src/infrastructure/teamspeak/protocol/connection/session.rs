@@ -580,18 +580,26 @@ impl SessionState {
                                     dir.own_uid = Some(uid.clone());
                                 }
                             }
-                            dir.users.insert(
-                                clid,
-                                TsUser {
-                                    id: clid,
-                                    uid: row
-                                        .get("client_unique_identifier")
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                    name: row.get("client_nickname").cloned().unwrap_or_default(),
-                                    channel_id: cid,
-                                },
-                            );
+                            let user = TsUser {
+                                id: clid,
+                                uid: row
+                                    .get("client_unique_identifier")
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                name: row.get("client_nickname").cloned().unwrap_or_default(),
+                                channel_id: cid,
+                            };
+                            let is_new = dir.users.insert(clid, user.clone()).is_none();
+                            if is_new
+                                && clid != u64::from(dir.client_id)
+                                && first.get("reasonid").is_some_and(|reason| reason == "0")
+                                && let Some(tx) = &self.events_tx
+                            {
+                                let _ = tx.send(TsLiveEvent::UserPresence {
+                                    kind: "user.joined",
+                                    user,
+                                });
+                            }
                         }
                     }
                     dir.channels.values().cloned().collect()
@@ -607,8 +615,18 @@ impl SessionState {
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     for row in rows {
-                        if let Some(clid) = row.get("clid").and_then(|v| v.parse::<u64>().ok()) {
-                            dir.users.remove(&clid);
+                        if let Some(clid) = row.get("clid").and_then(|v| v.parse::<u64>().ok())
+                            && let Some(user) = dir.users.remove(&clid)
+                            && clid != u64::from(dir.client_id)
+                            && first.get("reasonid").is_some_and(|reason| {
+                                matches!(reason.as_str(), "3" | "5" | "6" | "7" | "8")
+                            })
+                            && let Some(tx) = &self.events_tx
+                        {
+                            let _ = tx.send(TsLiveEvent::UserPresence {
+                                kind: "user.left",
+                                user,
+                            });
                         }
                     }
                     dir.channels.values().cloned().collect()
@@ -630,8 +648,19 @@ impl SessionState {
                             if clid == u64::from(dir.client_id) {
                                 dir.channel_id = Some(ctid.clone());
                             }
-                            if let Some(user) = dir.users.get_mut(&clid) {
+                            let own_client = u64::from(dir.client_id);
+                            if let Some(user) = dir.users.get_mut(&clid)
+                                && user.channel_id != *ctid
+                            {
                                 user.channel_id.clone_from(ctid);
+                                if clid != own_client
+                                    && let Some(tx) = &self.events_tx
+                                {
+                                    let _ = tx.send(TsLiveEvent::UserPresence {
+                                        kind: "user.moved",
+                                        user: user.clone(),
+                                    });
+                                }
                             }
                         }
                     }
