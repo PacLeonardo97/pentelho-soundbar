@@ -67,7 +67,12 @@ export function SoundFormModal({ sound, onClose }: { sound?: Sound; onClose: () 
   const invalid = entries.some((entry) => !entrySchema.safeParse(entry).success);
 
   return (
-    <Modal title={sound ? "Editar som" : "Enviar som"} onClose={onClose} closeDisabled={sending}>
+    <Modal
+      title={sound ? "Editar som" : "Enviar som"}
+      onClose={onClose}
+      closeDisabled={sending}
+      className="max-w-2xl"
+    >
       <form
         className="grid gap-4"
         onSubmit={(event) => {
