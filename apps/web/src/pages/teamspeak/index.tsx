@@ -2,7 +2,7 @@ import type { BotStatus } from "@soundbot/shared";
 
 import { Action } from "../../components/Action";
 import { AutoChannelStatus } from "../../components/autoChannel/AutoChannelStatus";
-import { Button, Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
+import { Alert, Button, Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
 import { useApi } from "../../hooks/useApi";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
 import { cx } from "../../lib/class-names";
@@ -17,7 +17,10 @@ export function TeamSpeak() {
 
   return (
     <>
-      <PageHeader title="TeamSpeak" />
+      <PageHeader
+        title="Conexão ao TeamSpeak"
+        description="Conecte o bot ao seu servidor e veja os canais disponíveis."
+      />
       <div className="grid gap-4">
         <Panel>
           <p className="flex items-center gap-2 text-slate-300">
@@ -26,15 +29,40 @@ export function TeamSpeak() {
             />
             {connected ? "Conectado" : "Desconectado"} · Canal {bot.data?.channelId || "—"}
           </p>
+          {!connected && (
+            <p className="mt-2 text-sm text-slate-300">
+              Selecione Conectar para levar o bot ao canal padrão. Se falhar, confira o endereço e a
+              porta em Configurações.
+            </p>
+          )}
           <div className="mt-5 flex flex-wrap gap-2">
-            <Action label="Conectar" path="/bot/connect" />
+            <Action
+              label="Conectar"
+              path="/bot/connect"
+              errorHint="O bot não conseguiu se conectar. Confira o endereço e a porta do TeamSpeak em Configurações e tente novamente."
+            />
             <Action label="Desconectar" path="/bot/disconnect" variant="secondary" />
-            <Action label="Reconectar" path="/bot/reconnect" variant="secondary" />
+            <Action
+              label="Reconectar"
+              path="/bot/reconnect"
+              variant="secondary"
+              errorHint="O bot não conseguiu voltar ao servidor. Confira se o TeamSpeak está disponível e tente novamente."
+            />
           </div>
         </Panel>
         <AutoChannelStatus />
         <Panel>
           <SectionHeading title="Canais" />
+          {join.error && (
+            <Alert tone="error">
+              O bot não conseguiu entrar no canal. Confira se ele está conectado e tem permissão
+              para entrar.
+              <details>
+                <summary>Detalhes técnicos</summary>
+                {join.error.message}
+              </details>
+            </Alert>
+          )}
           {!channels.data?.length && <Empty>Nenhum canal encontrado.</Empty>}
           <ul className="divide-y divide-[#2c3749]">
             {channels.data?.map((c) => {
@@ -55,10 +83,7 @@ export function TeamSpeak() {
                   <Button
                     variant={bot.data?.channelId === c.id ? "subtle" : "primary"}
                     onClick={async () => {
-                      join.mutate(
-                        { path: "/bot/join", method: "POST", body: { channelId: c.id } },
-                        { onError: (error) => alert(error.message) },
-                      );
+                      join.mutate({ path: "/bot/join", method: "POST", body: { channelId: c.id } });
                     }}
                   >
                     Entrar

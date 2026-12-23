@@ -43,7 +43,7 @@ export function History() {
 
   return (
     <>
-      <PageHeader title="Histórico" />
+      <PageHeader title="Histórico" description="Veja o que foi reproduzido e por quem." />
       <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filtrar histórico">
         {[
           ["", "Todos"],
@@ -68,7 +68,7 @@ export function History() {
         {isPending && <p role="status">Carregando histórico…</p>}
         {error && <Alert>{error.message}</Alert>}
         {!isPending && !error && data.length === 0 && (
-          <Empty>Nenhuma atividade registrada ainda.</Empty>
+          <Empty>O histórico aparece depois que você reproduz uma mídia no canal.</Empty>
         )}
         {groups.map((group) => (
           <section key={group} aria-label={groupLabel(group)} className="mb-6 last:mb-0">

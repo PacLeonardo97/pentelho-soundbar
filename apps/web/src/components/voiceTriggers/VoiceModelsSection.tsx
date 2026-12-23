@@ -124,9 +124,9 @@ export function VoiceModelsSection() {
           {(
             [
               ["all", "Todos"],
-              ["tts", "TTS (Voz / Piper & eSpeak)"],
-              ["stt", "STT (Vosk & Whisper)"],
-              ["kws", "KWS (Wake Word)"],
+              ["tts", "Texto para fala"],
+              ["stt", "Reconhecimento de fala"],
+              ["kws", "Palavra de ativação"],
             ] as const
           ).map(([value, label]) => (
             <Button
@@ -146,7 +146,7 @@ export function VoiceModelsSection() {
             </span>
           )}
           <Button variant="primary" onClick={() => setKwsOpen(true)}>
-            Criar modelo Wake Word
+            Adicionar palavra de ativação
           </Button>
           <Button variant="primary" onClick={() => setModalOpen(true)}>
             <Globe size={16} />
@@ -168,13 +168,15 @@ export function VoiceModelsSection() {
 
       <Panel>
         <SectionHeading
-          title="Modelos offline (KWS, Whisper, Piper & externos)"
-          description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nos seletores de Voice Triggers."
+          title="Modelos de voz instalados no bot"
+          description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nas opções de configuração dos comandos de voz."
         />
         {isPending && !models && <p role="status">Carregando modelos de voz…</p>}
         {error && !models && <Alert>{error.message}</Alert>}
         {!isPending && !error && items.length === 0 && (
-          <Empty>Nenhum modelo encontrado para o filtro selecionado.</Empty>
+          <Empty>
+            Nenhum modelo neste filtro. Escolha outra categoria ou instale um modelo de voz.
+          </Empty>
         )}
 
         <ul className="divide-y divide-[#2c3749]">
@@ -259,26 +261,26 @@ function VoiceModelRow({
 
   return (
     <li className="grid gap-3 py-4 first:pt-0 last:pb-0">
-      <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap sm:items-center">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 flex-1 items-start gap-3.5">
           <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#223252] text-indigo-300">
             {model.kind === "stt" ? <Mic size={19} /> : <Volume2 size={19} />}
           </div>
-          <div className="grid min-w-0 gap-1">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <strong className="break-words text-slate-100">{model.name}</strong>
             <div className="flex flex-wrap items-center gap-2">
-              <strong className="truncate text-slate-100">{model.name}</strong>
               <span className="rounded-full border border-[#30405a] bg-[#162033] px-2.5 py-0.5 text-xs uppercase text-slate-300">
                 {model.provider}
               </span>
               <span className="rounded-full border border-[#30405a] bg-[#162033] px-2.5 py-0.5 text-xs text-slate-400">
                 {model.language}
               </span>
-              <span className="text-xs text-slate-500">{model.sizeLabel}</span>
+              <span className="text-xs text-slate-400">{model.sizeLabel}</span>
               {model.active && <StatusBadge tone="primary">Ativo</StatusBadge>}
               {model.loaded && <StatusBadge tone="success">Carregado em memória</StatusBadge>}
             </div>
-            <p className="text-sm text-slate-400">{model.description}</p>
-            <small className="font-mono text-xs text-slate-500">{model.id}</small>
+            <p className="break-words text-sm text-slate-400">{model.description}</p>
+            <small className="break-all font-mono text-xs text-slate-400">{model.id}</small>
           </div>
         </div>
 
@@ -346,7 +348,7 @@ function VoiceModelActions({
   onCancel: () => void;
 }) {
   return (
-    <div className="flex shrink-0 items-center gap-2">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 pl-14 sm:pl-0">
       <StatusBadge
         tone={modelStatusTone(model, dl)}
         pulse={active}

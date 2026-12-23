@@ -478,7 +478,7 @@ export function FloatingExpandedBody({
 }) {
   const showBanner = Boolean(overlay && (overlay.kind === "error" || (!isVideo && listening)));
   const displayTitle = snapshot.title ?? "Título indisponível";
-  const sourceLabel = isSound ? "Soundboard" : (snapshot.source ?? "Mídia do bot");
+  const sourceLabel = isSound ? "Som" : (snapshot.source ?? "Mídia do bot");
   const requesterSuffix = snapshot.requestedBy ? ` · ${snapshot.requestedBy}` : "";
   const metaLine = `${sourceLabel}${requesterSuffix}`;
 

@@ -39,7 +39,7 @@ export function VoiceStatus() {
             void client.invalidateQueries({ queryKey: ["/voice-triggers/status"], exact: true })
           }
         >
-          <RefreshCw size={17} className={cx(isFetching && "animate-spin")} />
+          <RefreshCw size={17} className={cx(isFetching && "motion-safe:animate-spin")} />
         </Button>
       </SectionHeading>
       {error && !data ? (
@@ -55,7 +55,7 @@ export function VoiceStatus() {
           </div>
           <p className="mt-3 text-sm leading-relaxed text-slate-400">{data.detail}</p>
           {data.lastRecognizedAt && (
-            <p className="mt-3 text-xs text-slate-500">
+            <p className="mt-3 text-xs text-slate-400">
               Último comando:{" "}
               <time className="tabular-nums" dateTime={data.lastRecognizedAt}>
                 {new Date(data.lastRecognizedAt).toLocaleString("pt-BR")}
@@ -78,13 +78,13 @@ export function VoiceProviders() {
     <Panel aria-labelledby="voice-providers-title">
       <SectionHeading
         id="voice-providers-title"
-        title="Providers"
-        description="Disponibilidade e latência informadas pelo serviço."
+        title="Serviços de voz"
+        description="Disponibilidade e tempo de resposta informados pelo servidor."
       />
       {error && !data ? (
-        <Empty>Não foi possível consultar os providers.</Empty>
+        <Empty>Não foi possível consultar os serviços de voz.</Empty>
       ) : !data?.length ? (
-        <Empty>Nenhum provider configurado.</Empty>
+        <Empty>Nenhum serviço de voz configurado.</Empty>
       ) : (
         <ul className="divide-y divide-[#2c3749]">
           {data.map((provider) => (
@@ -97,7 +97,7 @@ export function VoiceProviders() {
                 )}
                 <div className="min-w-0 flex-1">
                   <strong className="block truncate text-sm text-slate-100">{provider.name}</strong>
-                  <span className="text-xs uppercase text-slate-500">{provider.kind}</span>
+                  <span className="text-xs uppercase text-slate-400">{provider.kind}</span>
                 </div>
                 <StatusBadge tone={provider.available ? "success" : "danger"}>
                   {provider.available ? "Disponível" : "Indisponível"}

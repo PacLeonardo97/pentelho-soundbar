@@ -57,10 +57,10 @@ export function KwsModels({ models }: { models: VoiceModelInfo[] }) {
                         tone={isOperational ? "success" : health.isPending ? "info" : "danger"}
                       >
                         {isOperational
-                          ? "KWS operacional"
+                          ? "Palavra de ativação pronta"
                           : health.isPending
-                            ? "Consultando motor KWS"
-                            : "Motor KWS indisponível"}
+                            ? "Verificando palavra de ativação"
+                            : "Detecção da palavra de ativação indisponível"}
                       </StatusBadge>
 
                       {hasInvalidSamples && (
@@ -74,8 +74,8 @@ export function KwsModels({ models }: { models: VoiceModelInfo[] }) {
               }
             >
               <p className="text-sm text-slate-400">
-                KWS nativo · MFCC/DTW · Use o seletor de Wake Word para ativar e o Laboratório &
-                Sessões para testar o reconhecimento.
+                Modelo local (MFCC/DTW). Use o seletor de palavra de ativação para configurar e abra
+                Testes e Sessões para testar o reconhecimento.
               </p>
 
               <Button variant="secondary" onClick={() => setEditing(word)}>

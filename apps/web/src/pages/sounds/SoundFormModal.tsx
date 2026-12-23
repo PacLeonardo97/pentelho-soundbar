@@ -175,7 +175,7 @@ export function SoundFormModal({ sound, onClose }: { sound?: Sound; onClose: () 
           </fieldset>
         ))}
         {invalid && (
-          <Alert tone="error">Informe um nome válido de até 100 bytes para cada som.</Alert>
+          <Alert tone="error">Informe um nome válido de até 100 caracteres para cada som.</Alert>
         )}
         <Button type="submit" disabled={sending || !entries.length || invalid}>
           {sending ? "Salvando…" : sound ? "Salvar alterações" : "Enviar sons"}

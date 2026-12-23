@@ -94,7 +94,7 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
           <div className="truncate text-xs text-slate-400" title={system.cpuModel}>
             {system.cpuCores} núcleos · {system.arch} ({system.os})
           </div>
-          <div className="text-xs tabular-nums text-slate-500">
+          <div className="text-xs tabular-nums text-slate-400">
             Load 1m:{" "}
             {system.loadAverage1m.value !== null
               ? system.loadAverage1m.value.toFixed(2)
@@ -124,7 +124,7 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
             Total: {formatBytes(system.memoryTotalBytes.value)} · Disp.:{" "}
             {formatBytes(system.memoryAvailableBytes.value)}
           </div>
-          <div className="text-xs tabular-nums text-slate-500">
+          <div className="text-xs tabular-nums text-slate-400">
             RSS processo: {formatBytes(system.processRssBytes.value)} · Threads:{" "}
             {system.processThreads.value ?? "—"}
           </div>
@@ -182,7 +182,7 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
               <div className="font-semibold text-slate-100">
                 {formatRate(system.network.rxBytesPerSec.value)}
               </div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-400">
                 Total: {formatBytes(system.network.rxBytesTotal.value)}
               </div>
             </div>
@@ -191,12 +191,12 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
               <div className="font-semibold text-slate-100">
                 {formatRate(system.network.txBytesPerSec.value)}
               </div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-400">
                 Total: {formatBytes(system.network.txBytesTotal.value)}
               </div>
             </div>
           </div>
-          <div className="text-xs text-slate-500">
+          <div className="text-xs text-slate-400">
             {system.network.interfaces.length > 0
               ? `Interfaces: ${system.network.interfaces.join(", ")}`
               : (system.network.rxBytesTotal.note ?? "Sem interfaces monitoradas")}
@@ -225,7 +225,7 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
               <div className="font-semibold text-slate-100">{http.requestsPerSec.toFixed(2)}</div>
             </div>
           </div>
-          <div className="text-xs tabular-nums text-slate-500">
+          <div className="text-xs tabular-nums text-slate-400">
             Em andamento: {http.inFlight} · Erros 4xx: {http.error4xx} · Erros 5xx: {http.error5xx}
           </div>
         </Panel>
@@ -250,7 +250,7 @@ export function ResourceCards({ system, http, websocket }: ResourceCardsProps) {
               <div className="font-semibold text-slate-100">{websocket.messagesSent}</div>
             </div>
           </div>
-          <div className="text-xs tabular-nums text-slate-500">
+          <div className="text-xs tabular-nums text-slate-400">
             Descartes por lag: {websocket.laggedDrops}
           </div>
         </Panel>

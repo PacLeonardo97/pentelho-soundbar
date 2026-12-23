@@ -38,7 +38,7 @@ export function VideoSearch() {
         <div className="min-w-0">
           <model.form.AppField name="provider">
             {(fieldApi) => (
-              <fieldApi.SelectInput label="Provedor" id="video-provider">
+              <fieldApi.SelectInput label="Origem" id="video-provider">
                 <option value="local">Local</option>
                 <option value="youtube">YouTube</option>
               </fieldApi.SelectInput>
@@ -61,7 +61,7 @@ export function VideoSearch() {
           )}
         </div>
       </form>
-      <p className="mt-3 text-xs text-slate-500">
+      <p className="mt-3 text-xs text-slate-400">
         A busca é iniciada automaticamente após uma breve pausa na digitação.
       </p>
     </Panel>

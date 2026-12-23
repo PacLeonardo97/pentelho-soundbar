@@ -206,6 +206,8 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
   test("truncates long title, opens vertical volume popover above trigger, persists drag/volume/minimize across reload, and hides when ended", async ({
     page,
   }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+
     const volumeRequests: string[] = [];
     let currentSnapshot: unknown = idleSnapshot();
     const realtime = await setupAuthenticatedRoutes(page, () => currentSnapshot, volumeRequests);
@@ -261,9 +263,9 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
       if (el) (el as unknown as Record<string, unknown>).__instanceTag = "keep-alive-1";
     });
 
-    await page.getByRole("link", { name: "Soundboard" }).click();
+    await page.getByRole("link", { name: "Sons", exact: true }).click();
     await expect(page).toHaveURL(/\/sounds$/);
-    await page.getByRole("link", { name: "Music Player" }).click();
+    await page.getByRole("link", { name: "Música", exact: true }).click();
     await expect(page).toHaveURL(/\/music$/);
 
     const sameElement = await page.evaluate(() => {
@@ -538,4 +540,99 @@ test.describe("FloatingMediaPlayer global lifecycle and multi-browser isolation"
     expect(voiceTriggerRequests).toContain("/api/voice-triggers");
     expect(realtime.httpNowPlayingRequests).toEqual([]);
   });
+});
+
+test("exposes clear navigation and keyboard focus on a narrow viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => localStorage.setItem("soundbot:sidebar:open", "false"));
+  await setupAuthenticatedRoutes(page, idleSnapshot, []);
+  await page.route(/\/api\/voice-triggers(?:\/engine\/providers|\/models|\/providers)?$/, (route) =>
+    route.fulfill({ json: [] }),
+  );
+  await page.route("**/api/voice-triggers/settings", (route) =>
+    route.fulfill({
+      json: {
+        enabled: false,
+        wakeWord: "pentelho",
+        sttProvider: "whisper",
+        ttsProvider: "piper",
+        language: "pt-BR",
+      },
+    }),
+  );
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
+
+  await page.keyboard.press("Tab");
+
+  const skip = page.getByRole("link", { name: "Ir para o conteúdo" });
+  await expect(skip).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+
+  const open = page.getByRole("button", { name: "Abrir menu lateral" });
+  await open.focus();
+  await page.keyboard.press("Enter");
+
+  const menu = page.getByRole("dialog", { name: "Menu lateral" });
+  const close = menu.getByRole("button", { name: "Fechar menu lateral" });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(menu.getByRole("button", { name: "Sair" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+
+  await open.click();
+  await menu.getByRole("link", { name: "Comandos de voz", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Comandos de voz", exact: true })).toBeVisible();
+  await expect(page.getByRole("main")).toBeFocused();
+
+  const tabs = page.getByRole("tablist", { name: "Seções de comandos de voz" });
+  const overview = tabs.getByRole("tab", { name: "Visão geral e configuração" });
+  await overview.press("ArrowRight");
+  await expect(tabs.getByRole("tab", { name: "Comandos e histórico" })).toBeFocused();
+  await overview.press("Home");
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+
+  await page.setViewportSize({ width: 320, height: 844 });
+
+  const content = page.getByRole("main");
+  await expect
+    .poll(() => content.evaluate((element) => element.scrollWidth <= element.clientWidth))
+    .toBe(true);
+});
+
+test("moves a queued sound using the keyboard and keeps its controls reachable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("soundbot:sidebar:open", "false"));
+  await setupAuthenticatedRoutes(page, idleSnapshot, []);
+
+  let items = [
+    { id: "one", title: "Primeiro som", kind: "sound", durationMs: 5000 },
+    { id: "two", title: "Segundo som", kind: "sound", durationMs: 4000 },
+  ];
+  const moves: string[][] = [];
+
+  await page.route(/\/api\/queue\?/, (route) =>
+    route.fulfill({ json: { data: items, meta: { totalPages: 1 } } }),
+  );
+  await page.route("**/api/queue/reorder", async (route) => {
+    const { ids } = route.request().postDataJSON() as { ids: string[] };
+    moves.push(ids);
+    items = ids.map((id) => items.find((item) => item.id === id)!);
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/sounds");
+
+  const move = page.getByRole("button", { name: "Mover Segundo som para cima" });
+  await move.press("Enter");
+  await expect(move).toHaveAttribute("aria-disabled", "true");
+  await expect(move).toBeFocused();
+
+  const queue = page.getByRole("region", { name: "Fila de reprodução" });
+  await expect(queue.getByRole("article").first()).toContainText("Segundo som");
+  expect(moves).toEqual([["two", "one"]]);
 });

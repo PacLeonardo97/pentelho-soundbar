@@ -139,7 +139,7 @@ export function StructuredLogsPanel({
             title="Atualizar logs"
             aria-label="Atualizar logs"
           >
-            <RefreshCw size={16} className={isFetching ? "animate-spin" : ""} />
+            <RefreshCw size={16} className={isFetching ? "motion-safe:animate-spin" : ""} />
           </Button>
         </div>
       </form>
@@ -167,7 +167,7 @@ export function StructuredLogsPanel({
                 <span className="rounded bg-[#1f2c46] px-1.5 py-0.5 text-[11px] text-slate-300">
                   {entry.category}
                 </span>
-                <span className="tabular-nums text-slate-500">
+                <span className="tabular-nums text-slate-400">
                   {new Date(entry.timestamp).toLocaleString()}
                 </span>
                 {entry.correlationId && (

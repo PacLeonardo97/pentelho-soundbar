@@ -218,7 +218,7 @@ function GeneralSettingsForm({ initial }: { initial: AppSettings }) {
     >
       <SectionHeading
         title="Preferências gerais"
-        description="As alterações são salvas no servidor e aplicadas imediatamente. O arquivo .env mantém apenas credenciais e caminhos de infraestrutura."
+        description="As preferências são aplicadas ao salvar."
       />
 
       <div className="grid gap-6">
@@ -239,13 +239,15 @@ function GeneralSettingsForm({ initial }: { initial: AppSettings }) {
               )}
             </form.AppField>
             <form.AppField name="host">
-              {(input) => <input.TextInput id="setting-host" label="Host do servidor TS" />}
+              {(input) => (
+                <input.TextInput id="setting-host" label="Endereço do servidor TeamSpeak" />
+              )}
             </form.AppField>
             <form.AppField name="port">
               {(input) => (
                 <input.NumberInput
                   id="setting-port"
-                  label="Porta do servidor TS"
+                  label="Porta do TeamSpeak"
                   min={1}
                   max={65535}
                 />
@@ -256,14 +258,14 @@ function GeneralSettingsForm({ initial }: { initial: AppSettings }) {
 
         <div className="border-t border-[#2c3749] pt-6">
           <h3 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">
-            Áudio, Limites e Provedores
+            Volume de reprodução
           </h3>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <form.AppField name="volume">
               {(input) => (
                 <input.NumberInput
                   id="setting-volume"
-                  label="Volume soundboard (%)"
+                  label="Volume dos sons (%)"
                   min={0}
                   max={100}
                 />
@@ -273,17 +275,29 @@ function GeneralSettingsForm({ initial }: { initial: AppSettings }) {
               {(input) => (
                 <input.NumberInput
                   id="setting-music-volume"
-                  label="Volume música/vídeo (%)"
+                  label="Volume de música e vídeo (%)"
                   min={0}
                   max={100}
                 />
               )}
             </form.AppField>
+          </div>
+        </div>
+
+        <details className="rounded-lg border border-slate-600 p-4">
+          <summary className="cursor-pointer font-semibold text-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-300">
+            Configurações avançadas de mídia e voz
+          </summary>
+          <p className="my-3 text-sm text-slate-300">
+            Ajuste os limites de envio e armazenamento, o catálogo de música e a voz das respostas
+            do bot.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <form.AppField name="maxUploadMb">
               {(input) => (
                 <input.NumberInput
                   id="setting-max-upload"
-                  label="Upload máximo (MB)"
+                  label="Tamanho máximo por envio (MB)"
                   min={1}
                   max={2048}
                 />
@@ -313,22 +327,28 @@ function GeneralSettingsForm({ initial }: { initial: AppSettings }) {
               {(input) => (
                 <input.TextInput
                   id="setting-spotify-market"
-                  label="Mercado Spotify (ISO)"
+                  label="País do catálogo Spotify"
                   maxLength={2}
                   placeholder="BR"
                 />
               )}
             </form.AppField>
             <form.AppField name="ttsProvider">
-              {(input) => <input.TextInput id="setting-tts-provider" label="Provedor TTS" />}
+              {(input) => (
+                <input.TextInput id="setting-tts-provider" label="Serviço de texto para fala" />
+              )}
             </form.AppField>
             <form.AppField name="ttsLanguage">
               {(input) => (
-                <input.TextInput id="setting-tts-language" label="Idioma TTS" placeholder="pt-BR" />
+                <input.TextInput
+                  id="setting-tts-language"
+                  label="Idioma das respostas faladas"
+                  placeholder="pt-BR"
+                />
               )}
             </form.AppField>
           </div>
-        </div>
+        </details>
 
         <div className="border-t border-[#2c3749] pt-6">
           <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">

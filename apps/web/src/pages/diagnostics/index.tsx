@@ -99,12 +99,12 @@ function DiagnosticsActionsBar({
         OTLP JSON
       </a>
       <Button variant="secondary" onClick={onRefresh} disabled={isFetching}>
-        <RefreshCw size={15} className={isFetching ? "animate-spin" : ""} />
+        <RefreshCw size={15} className={isFetching ? "motion-safe:animate-spin" : ""} />
         Atualizar
       </Button>
       <Button variant="primary" onClick={onExport} disabled={exporting}>
         <Download size={15} />
-        {exporting ? "Exportando..." : "Exportar sanitizado"}
+        {exporting ? "Exportando…" : "Exportar relatório sem senhas"}
       </Button>
     </div>
   );
@@ -256,7 +256,7 @@ export function Diagnostics() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <PageHeader
           title="Diagnóstico do Sistema"
-          description="Observabilidade global de recursos, subsistemas, filas, rede, workers e logs sanitizados em tempo real."
+          description="Área técnica para acompanhar saúde do servidor, uso de recursos, serviços internos e registros em tempo real."
         />
         <DiagnosticsActionsBar
           isFetching={snapshotQuery.isFetching}
@@ -269,7 +269,8 @@ export function Diagnostics() {
       {exportError && <Alert tone="error">{exportError}</Alert>}
       {snapshotQuery.isError && (
         <Alert tone="error">
-          Falha ao carregar diagnóstico do sistema. Verifique a conexão com o backend.
+          Falha ao carregar diagnóstico do sistema. Verifique a conexão com o servidor e clique em
+          Atualizar.
         </Alert>
       )}
 

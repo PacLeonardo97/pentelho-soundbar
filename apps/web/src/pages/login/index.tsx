@@ -4,6 +4,7 @@ import { z } from "zod";
 import { Alert, Button, Panel } from "../../components/ui";
 import { useAppForm } from "../../forms/form";
 import { api } from "../../lib/api";
+import { sanitizeTechnicalError } from "../../lib/error-display";
 
 export function Login({ done }: { done: () => void }) {
   const mutation = useMutation({
@@ -63,7 +64,15 @@ export function Login({ done }: { done: () => void }) {
         </form>
         {error && (
           <div className="mt-4">
-            <Alert>{error}</Alert>
+            <Alert>
+              Não foi possível entrar no painel. Confira usuário e senha e tente novamente.
+              <details className="mt-1">
+                <summary className="cursor-pointer font-medium">Detalhes técnicos</summary>
+                <p className="mt-1 break-words font-mono text-xs">
+                  {sanitizeTechnicalError(error)}
+                </p>
+              </details>
+            </Alert>
           </div>
         )}
       </Panel>
