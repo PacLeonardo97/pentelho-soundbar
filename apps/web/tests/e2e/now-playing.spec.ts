@@ -602,3 +602,37 @@ test("exposes clear navigation and keyboard focus on a narrow viewport", async (
     .poll(() => content.evaluate((element) => element.scrollWidth <= element.clientWidth))
     .toBe(true);
 });
+
+test("moves a queued sound using the keyboard and keeps its controls reachable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("soundbot:sidebar:open", "false"));
+  await setupAuthenticatedRoutes(page, idleSnapshot, []);
+
+  let items = [
+    { id: "one", title: "Primeiro som", kind: "sound", durationMs: 5000 },
+    { id: "two", title: "Segundo som", kind: "sound", durationMs: 4000 },
+  ];
+  const moves: string[][] = [];
+
+  await page.route(/\/api\/queue\?/, (route) =>
+    route.fulfill({ json: { data: items, meta: { totalPages: 1 } } }),
+  );
+  await page.route("**/api/queue/reorder", async (route) => {
+    const { ids } = route.request().postDataJSON() as { ids: string[] };
+    moves.push(ids);
+    items = ids.map((id) => items.find((item) => item.id === id)!);
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/sounds");
+
+  const move = page.getByRole("button", { name: "Mover Segundo som para cima" });
+  await move.press("Enter");
+  await expect(move).toHaveAttribute("aria-disabled", "true");
+  await expect(move).toBeFocused();
+
+  const queue = page.getByRole("region", { name: "Fila de reprodução" });
+  await expect(queue.getByRole("article").first()).toContainText("Segundo som");
+  expect(moves).toEqual([["two", "one"]]);
+});
