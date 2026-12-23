@@ -218,7 +218,7 @@ def manifest_errors(manifest: dict, debt: dict) -> list[str]:
     for package in sorted(expected - actual):
         errors.append(f"remove stale dependency migration debt: {package}")
     sf = manifest.get("dependencies", {}).get("streamforge-rs", {})
-    if not isinstance(sf, dict) or sf.get("version") != "=0.4.0" or sf.get("default-features") is not False:
+    if not isinstance(sf, dict) or sf.get("version") != "=0.4.1" or sf.get("default-features") is not False:
         errors.append("Streamforge must use an explicit exact version and default-features=false")
     if isinstance(sf, dict) and ("git" in sf or "path" in sf):
         errors.append("published integration must not use mutable Git or machine-local paths")
@@ -288,7 +288,7 @@ def check(root: Path, metadata: bool = False) -> list[str]:
         # consistency; the lock records the exact resolved source identity.
         locked = tomllib.loads((backend / "Cargo.lock").read_text())
         selected = [p for p in locked["package"] if p["name"] == "streamforge-rs"]
-        if len(selected) != 1 or selected[0].get("source") != "registry+https://github.com/rust-lang/crates.io-index" or selected[0]["version"] != "0.4.0":
+        if len(selected) != 1 or selected[0].get("source") != "registry+https://github.com/rust-lang/crates.io-index" or selected[0]["version"] != "0.4.1":
             errors.append("resolved Streamforge source is not the pinned published package")
     return errors
 
