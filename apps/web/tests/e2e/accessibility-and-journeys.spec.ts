@@ -149,7 +149,7 @@ function buildStaticResponses(queueItems: Array<Record<string, unknown>>): Recor
       seekable: false,
       receivedAt: Date.now(),
     },
-    "/diagnostics/snapshot": diagnosticsSnapshot(),
+    "/diagnostics": diagnosticsSnapshot(),
     "/diagnostics/history": { points: [], retentionCap: 120 },
     "/diagnostics/logs": { entries: [], retentionCap: 200 },
     "/voice-triggers/engine/providers": [
@@ -519,5 +519,50 @@ test.describe("Layout, accessibility, clear language, and end-to-end journeys", 
     );
     expect(overflowZoom).toBeLessThanOrEqual(4);
     await captureEvidence(page, "06-videos-zoom-200.png");
+
+    // Mobile 400x684 on /voice-triggers?tab=models: zero overlap between title and actions
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "1";
+    });
+    await page.setViewportSize({ width: 400, height: 684 });
+    await page.goto("/voice-triggers?tab=models");
+    await expect(
+      page.getByRole("heading", { name: "Modelos de voz instalados no bot" }),
+    ).toBeVisible();
+
+    const modelOverlapCheck = await page.evaluate(() => {
+      const items = [...document.querySelectorAll("#voice-panel-models ul > li")];
+      const overlaps: string[] = [];
+
+      for (const item of items) {
+        const title = item.querySelector("strong");
+        const button = item.querySelector("button");
+        if (!title || !button) continue;
+
+        const t = title.getBoundingClientRect();
+        const b = button.getBoundingClientRect();
+        const intersects = !(
+          t.right <= b.left ||
+          t.left >= b.right ||
+          t.bottom <= b.top ||
+          t.top >= b.bottom
+        );
+
+        if (intersects) {
+          overlaps.push(title.textContent ?? "unknown");
+        }
+      }
+
+      return {
+        itemCount: items.length,
+        overlaps,
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    expect(modelOverlapCheck.itemCount).toBeGreaterThan(0);
+    expect(modelOverlapCheck.overlaps).toEqual([]);
+    expect(modelOverlapCheck.overflowX).toBeLessThanOrEqual(2);
+    await page.locator("#voice-panel-models ul > li").first().scrollIntoViewIfNeeded();
+    await captureEvidence(page, "07-voice-models-mobile-400.png");
   });
 });
