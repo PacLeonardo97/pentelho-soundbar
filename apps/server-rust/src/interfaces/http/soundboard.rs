@@ -116,6 +116,10 @@ struct UploadSoundBody {
     name: Option<String>,
     #[schema(minimum = 0, maximum = 100, default = 50)]
     volume: Option<i64>,
+    /// Inclusive start in milliseconds and requires `trim_end_ms`.
+    trim_start_ms: Option<u64>,
+    /// Exclusive end in milliseconds and requires `trim_start_ms`.
+    trim_end_ms: Option<u64>,
 }
 
 #[utoipa::path(
@@ -130,7 +134,7 @@ struct UploadSoundBody {
 )]
 pub async fn upload_sound(
     State(state): State<AppState>,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> AppResult<Json<Sound>> {
     let op = state.settings.operational();
     let max_bytes = u64::from(op.max_upload_size_mb) * 1_048_576;
@@ -141,9 +145,83 @@ pub async fn upload_sound(
     let temp_path = sounds_dir.join(format!("{file_id}.upload"));
     assert_scoped_path(sounds_dir, &temp_path)?;
     let mut cleanup = UploadCleanup(None);
+    let UploadFields {
+        original_name,
+        name,
+        volume,
+        trim,
+    } = read_upload_fields(multipart, &temp_path, max_bytes, &mut cleanup).await?;
+    let display_name = name.unwrap_or_else(|| strip_extension(&original_name));
+    let original = inspect_audio(&temp_path, op.max_audio_duration_seconds).await?;
+    let mut trimmed = UploadCleanup(None);
+    let (source, audio, final_cleanup) = match trim {
+        [None, None] => (temp_path, original, &mut cleanup),
+        [Some(start), Some(end)] if start < end && end <= original.duration_ms.unsigned_abs() => {
+            let path = sounds_dir.join(format!("{file_id}.trim"));
+            assert_scoped_path(sounds_dir, &path)?;
+            crate::infrastructure::audio_probe::trim_audio(&temp_path, &path, start, end - start)
+                .await?;
+            trimmed.0 = Some(path.clone());
+            let audio = inspect_audio(&path, op.max_audio_duration_seconds).await?;
+            std::fs::remove_file(&temp_path)?;
+            cleanup.0 = None;
+            (path, audio, &mut trimmed)
+        }
+        _ => {
+            return Err(AppError::bad_request(
+                "Intervalo de recorte inválido para este áudio",
+            ));
+        }
+    };
+    let meta = tokio::fs::metadata(&source).await?;
+    if meta.len() > max_bytes {
+        return Err(AppError::payload_too_large(
+            "Áudio resultante excede o limite de upload",
+        ));
+    }
+    let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+    let stored = format!("{file_id}.{}", audio.extension);
+    let final_path = sounds_dir.join(&stored);
+    assert_scoped_path(sounds_dir, &final_path)?;
+    std::fs::rename(&source, &final_path)?;
+    final_cleanup.0 = Some(final_path);
+
+    let repo = SoundboardRepository::new(state.db.clone());
+    let created = repo.insert_sound(&NewSound {
+        name: display_name,
+        original_filename: original_name,
+        stored_filename: stored.clone(),
+        file_path: stored,
+        mime_type: audio.mime_type.to_owned(),
+        size_bytes,
+        duration_ms: audio.duration_ms,
+        volume: volume.unwrap_or(50),
+    })?;
+    final_cleanup.0 = None;
+
+    if let Ok(val) = serde_json::to_value(&created) {
+        state.broadcast("sound.created", val);
+    }
+    Ok(Json(created))
+}
+
+struct UploadFields {
+    original_name: String,
+    name: Option<String>,
+    volume: Option<i64>,
+    trim: [Option<u64>; 2],
+}
+
+async fn read_upload_fields(
+    mut multipart: Multipart,
+    temp_path: &std::path::Path,
+    max_bytes: u64,
+    cleanup: &mut UploadCleanup,
+) -> AppResult<UploadFields> {
     let mut original_name = None;
     let mut name = None;
     let mut volume = None;
+    let mut trim = [None; 2];
     while let Some(field) = multipart
         .next_field()
         .await
@@ -161,7 +239,7 @@ pub async fn upload_sound(
                 if filename.trim().is_empty() {
                     return Err(AppError::bad_request("Nome de arquivo inválido"));
                 }
-                write_multipart_to_file(field, &temp_path, max_bytes, &mut cleanup).await?;
+                write_multipart_to_file(field, temp_path, max_bytes, cleanup).await?;
                 original_name = Some(filename);
             }
             Some("name") if name.is_none() => {
@@ -181,6 +259,18 @@ pub async fn upload_sound(
                         .ok_or_else(|| AppError::bad_request("Volume deve estar entre 0 e 100"))?,
                 );
             }
+            Some(key @ ("trim_start_ms" | "trim_end_ms")) => {
+                let index = usize::from(key == "trim_end_ms");
+                if trim[index].is_some() {
+                    return Err(AppError::bad_request("Limite de recorte repetido"));
+                }
+                trim[index] = Some(
+                    read_upload_text(field, 20)
+                        .await?
+                        .parse::<u64>()
+                        .map_err(|_| AppError::bad_request("Limite de recorte inválido"))?,
+                );
+            }
             _ => {
                 return Err(AppError::bad_request(
                     "Campo de upload inválido ou repetido",
@@ -191,33 +281,12 @@ pub async fn upload_sound(
 
     let original_name =
         original_name.ok_or_else(|| AppError::bad_request("Arquivo obrigatório"))?;
-    let display_name = name.unwrap_or_else(|| strip_extension(&original_name));
-    let audio = inspect_audio(&temp_path, op.max_audio_duration_seconds).await?;
-    let meta = tokio::fs::metadata(&temp_path).await?;
-    let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-    let stored = format!("{file_id}.{}", audio.extension);
-    let final_path = sounds_dir.join(&stored);
-    assert_scoped_path(sounds_dir, &final_path)?;
-    std::fs::rename(&temp_path, &final_path)?;
-    cleanup.0 = Some(final_path);
-
-    let repo = SoundboardRepository::new(state.db.clone());
-    let created = repo.insert_sound(&NewSound {
-        name: display_name,
-        original_filename: original_name,
-        stored_filename: stored.clone(),
-        file_path: stored,
-        mime_type: audio.mime_type.to_owned(),
-        size_bytes,
-        duration_ms: audio.duration_ms,
-        volume: volume.unwrap_or(50),
-    })?;
-    cleanup.0 = None;
-
-    if let Ok(val) = serde_json::to_value(&created) {
-        state.broadcast("sound.created", val);
-    }
-    Ok(Json(created))
+    Ok(UploadFields {
+        original_name,
+        name,
+        volume,
+        trim,
+    })
 }
 
 struct UploadCleanup(Option<std::path::PathBuf>);

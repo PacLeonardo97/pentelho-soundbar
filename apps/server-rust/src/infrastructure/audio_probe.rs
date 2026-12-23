@@ -65,6 +65,53 @@ pub async fn inspect_audio(path: &Path, max_duration_seconds: u32) -> AppResult<
     inspect_metadata(&metadata, max_duration_seconds)
 }
 
+pub async fn trim_audio(
+    input: &Path,
+    output: &Path,
+    start_ms: u64,
+    duration_ms: u64,
+) -> AppResult<()> {
+    trim_audio_with(
+        super::streamforge_media::audio()?,
+        input,
+        output,
+        start_ms,
+        duration_ms,
+    )
+    .await
+}
+
+/// Trim using a caller-supplied `StreamForge` process pool.
+pub async fn trim_audio_with(
+    ffmpeg: &streamforge_rs::ffmpeg::Ffmpeg,
+    input: &Path,
+    output: &Path,
+    start_ms: u64,
+    duration_ms: u64,
+) -> AppResult<()> {
+    use std::time::Duration;
+    use streamforge_rs::ffmpeg::{AudioCodec, Container, Encode, VideoCodec};
+
+    ffmpeg
+        .convert(
+            input,
+            output,
+            &Encode {
+                video: VideoCodec::Copy,
+                audio: AudioCodec::Aac,
+                container: Container::Mp4,
+                seek: Some(Duration::from_millis(start_ms)),
+                duration: Some(Duration::from_millis(duration_ms)),
+                threads: Some(1),
+                video_bitrate: None,
+                volume: None,
+            },
+            &streamforge_rs::CancellationToken::new(),
+        )
+        .await
+        .map_err(super::streamforge_media::media_error)
+}
+
 fn inspect_metadata(metadata: &Metadata, max_duration_seconds: u32) -> AppResult<AudioFileInfo> {
     let audio_streams: Vec<_> = metadata
         .tracks

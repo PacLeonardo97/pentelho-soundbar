@@ -641,6 +641,9 @@ async fn soundboard_playback_enqueue_volume_validation_and_command_cooldown() {
 
     let (sound_id, _) = insert_wav_sound(&state, "clap", 60);
 
+    state.playback.set_volume(50);
+    state.playback.set_music_volume(0);
+
     // Non-existent and invalid sound IDs are rejected.
     let (status, _, _) = send_json(
         &app,
@@ -733,6 +736,40 @@ async fn soundboard_playback_enqueue_volume_validation_and_command_cooldown() {
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    assert_playback_rms(&state, &app, &cookie, sound_id).await;
+}
+
+async fn assert_playback_rms(state: &AppState, app: &axum::Router, cookie: &str, sound_id: i64) {
+    let queue = state.playback.queue_repo();
+    let (_, path) = insert_wav_sound(state, "reference", 100);
+    let reference = transcode_and_measure_rms(&path, 1.0).await.unwrap();
+    for music_volume in [0, 100] {
+        state.playback.set_music_volume(music_volume);
+        if music_volume == 100 {
+            let (status, _, _) = send_json(
+                app,
+                Method::POST,
+                "/api/playback/play",
+                Some(cookie),
+                Some(json!({ "soundId": sound_id })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        for _ in 0..if music_volume == 0 { 2 } else { 1 } {
+            let record = queue.take_next_audio().unwrap().unwrap();
+            let audio = resolve_record(state, &record).unwrap();
+            let rms = transcode_and_measure_rms(Path::new(&audio.input_source), audio.volume_gain)
+                .await
+                .unwrap();
+            assert!(
+                (0.25..0.35).contains(&(rms / reference)),
+                "gain: {}",
+                rms / reference
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -829,6 +866,12 @@ async fn sound_event_uses_persisted_gain_and_filters_channel() {
     let record = queue.take_next_audio().unwrap().expect("queued sound");
     assert_eq!(record.request.source, "event");
     let audio = resolve_record(&state, &record).expect("resolve");
+    let path = Path::new(&audio.input_source);
+    let reference = transcode_and_measure_rms(path, 1.0).await.unwrap();
+    let measured = transcode_and_measure_rms(path, audio.volume_gain)
+        .await
+        .unwrap();
+    assert!((0.15..0.25).contains(&(measured / reference)));
     assert!((audio.volume_gain - 0.2).abs() < 1e-9);
 }
 
@@ -843,4 +886,164 @@ async fn sound_delete_resumes_staged_file() {
     repo.delete_sound_file(id, root).expect("resume deletion");
     assert!(!staged.exists());
     assert!(repo.get_sound(id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn multipart_trim_persists_only_the_selected_audio() {
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_admin(&app).await;
+    let mut wav = generate_sine_wav(48_000, 15_000);
+    // Silence the final five seconds so output content also confirms the seek.
+    wav[44 + 48_000 * 2 * 10..].fill(0);
+    let mut unsupported = wav.clone();
+    unsupported[22..24].copy_from_slice(&9u16.to_le_bytes());
+    unsupported[28..32].copy_from_slice(&(48_000u32 * 18).to_le_bytes());
+    unsupported[32..34].copy_from_slice(&18u16.to_le_bytes());
+
+    for (start, end, expected) in [
+        ("0", "5000", StatusCode::OK),
+        ("4001", "9001", StatusCode::OK),
+        ("10000", "15000", StatusCode::OK),
+        ("-1", "1000", StatusCode::BAD_REQUEST),
+        ("8000", "8000", StatusCode::BAD_REQUEST),
+        ("9000", "8000", StatusCode::BAD_REQUEST),
+        ("10000", "15001", StatusCode::BAD_REQUEST),
+        ("10000", "", StatusCode::BAD_REQUEST),
+        ("0", "500", StatusCode::BAD_REQUEST),
+        ("0", "600", StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let mut body = format!(
+            "--trim\r\nContent-Disposition: form-data; name=\"trim_start_ms\"\r\n\r\n{start}\r\n--trim\r\nContent-Disposition: form-data; name=\"file\"; filename=\"original.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        ).into_bytes();
+        if end == "600" {
+            state.db.with_conn(|conn| conn.execute_batch(
+                "CREATE TRIGGER reject_trim BEFORE INSERT ON sounds BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )).unwrap();
+        }
+        let repo = SoundboardRepository::new(state.db.clone());
+        let count = repo.list_sounds().unwrap().len();
+        body.extend_from_slice(if end == "500" { &unsupported } else { &wav });
+        if !end.is_empty() {
+            body.extend_from_slice(format!("\r\n--trim\r\nContent-Disposition: form-data; name=\"trim_end_ms\"\r\n\r\n{end}").as_bytes());
+        }
+        body.extend_from_slice(b"\r\n--trim\r\nContent-Disposition: form-data; name=\"volume\"\r\n\r\n37\r\n--trim--\r\n");
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/sounds")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=trim")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+        let root = &state.env.storage.sounds_dir;
+        if status == StatusCode::OK {
+            let sound: Value = serde_json::from_slice(&bytes).unwrap();
+            let path = root.join(sound["stored_filename"].as_str().unwrap());
+            let info = soundbot_server::infrastructure::audio_probe::inspect_audio(&path, 20)
+                .await
+                .unwrap();
+            let rms = transcode_and_measure_rms(&path, 1.0).await.unwrap();
+            if start == "10000" {
+                assert!(rms < 5.0, "end of file should remain silent: {rms}");
+            } else {
+                assert!(rms > 100.0, "selected tone should remain audible: {rms}");
+            }
+            assert_eq!(info.duration_ms, 5000);
+            assert_eq!(sound["duration_ms"], 5000);
+            assert_eq!(sound["size_bytes"], std::fs::metadata(&path).unwrap().len());
+            assert_eq!(sound["volume"], 37);
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+            std::fs::remove_file(path).unwrap();
+        } else {
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+            assert_eq!(repo.list_sounds().unwrap().len(), count);
+        }
+    }
+}
+
+#[tokio::test]
+async fn trimmer_accepts_each_supported_container() {
+    use soundbot_server::infrastructure::audio_probe::{inspect_audio, trim_audio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.wav");
+    std::fs::write(&input, generate_sine_wav(48_000, 900)).unwrap();
+    for (extension, encoder) in [
+        ("mp3", "libmp3lame"),
+        ("ogg", "libopus"),
+        ("wav", "pcm_s16le"),
+        ("flac", "flac"),
+        ("m4a", "aac"),
+    ] {
+        let source = dir.path().join(format!("input.{extension}"));
+        let result = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(&input)
+            .args(["-c:a", encoder])
+            .arg(&source)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            inspect_audio(&source, 2).await.unwrap().extension,
+            extension
+        );
+        let output = dir.path().join(format!("trimmed-{extension}.m4a"));
+        trim_audio(&source, &output, 123, 431).await.unwrap();
+        let info = inspect_audio(&output, 2).await.unwrap();
+        assert_eq!(info.extension, "m4a");
+        assert!(
+            info.duration_ms.abs_diff(431) <= 1,
+            "{extension}: {}",
+            info.duration_ms
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_encoder_output_is_never_published() {
+    use soundbot_server::infrastructure::audio_probe::trim_audio_with;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    use streamforge_rs::ffmpeg::{Config, Ffmpeg};
+
+    let directory = tempfile::tempdir().unwrap();
+    let encoder = directory.path().join("fixture-ffmpeg");
+    let input = directory.path().join("input.wav");
+    let output = directory.path().join("output.m4a");
+    fs::write(&input, b"fixture input").unwrap();
+    fs::write(
+        &encoder,
+        br#"#!/bin/sh
+for output do :; done
+printf partial > "$output"
+printf partial-output-written >&2
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&encoder, fs::Permissions::from_mode(0o700)).unwrap();
+    let ffmpeg = Ffmpeg::new(Config {
+        ffmpeg: encoder,
+        ..Config::default()
+    })
+    .unwrap();
+
+    assert!(
+        trim_audio_with(&ffmpeg, &input, &output, 0, 500)
+            .await
+            .is_err()
+    );
+    assert!(!output.exists());
+    assert_eq!(fs::read(&input).unwrap(), b"fixture input");
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
 }
