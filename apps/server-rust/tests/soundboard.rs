@@ -1008,3 +1008,42 @@ async fn trimmer_accepts_each_supported_container() {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_encoder_output_is_never_published() {
+    use soundbot_server::infrastructure::audio_probe::trim_audio_with;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    use streamforge_rs::ffmpeg::{Config, Ffmpeg};
+
+    let directory = tempfile::tempdir().unwrap();
+    let encoder = directory.path().join("fixture-ffmpeg");
+    let input = directory.path().join("input.wav");
+    let output = directory.path().join("output.m4a");
+    fs::write(&input, b"fixture input").unwrap();
+    fs::write(
+        &encoder,
+        br#"#!/bin/sh
+for output do :; done
+printf partial > "$output"
+printf partial-output-written >&2
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&encoder, fs::Permissions::from_mode(0o700)).unwrap();
+    let ffmpeg = Ffmpeg::new(Config {
+        ffmpeg: encoder,
+        ..Config::default()
+    })
+    .unwrap();
+
+    assert!(
+        trim_audio_with(&ffmpeg, &input, &output, 0, 500)
+            .await
+            .is_err()
+    );
+    assert!(!output.exists());
+    assert_eq!(fs::read(&input).unwrap(), b"fixture input");
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+}
