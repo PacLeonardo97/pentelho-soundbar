@@ -98,7 +98,9 @@ export function AppLayout() {
   useEffect(() => {
     if (sidebarOpen && mobile) closer.current?.focus();
     if (sidebarOpen || !focusAfterClose.current) return;
-    (focusAfterClose.current === "content" ? content.current : opener.current)?.focus();
+    (focusAfterClose.current === "content" ? content.current : opener.current)?.focus({
+      preventScroll: true,
+    });
     focusAfterClose.current = undefined;
   }, [mobile, sidebarOpen]);
 
@@ -203,7 +205,7 @@ export function AppLayout() {
         }
       }
 
-      if (event.key === "Escape" && !event.defaultPrevented) {
+      if (mobile && event.key === "Escape" && !event.defaultPrevented) {
         focusAfterClose.current = "menu";
         setSidebarOpen(false);
       }

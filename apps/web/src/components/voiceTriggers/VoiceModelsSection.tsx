@@ -169,7 +169,7 @@ export function VoiceModelsSection() {
       <Panel>
         <SectionHeading
           title="Modelos de voz instalados no bot"
-          description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nos opções de configuração dos comandos de voz."
+          description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nas opções de configuração dos comandos de voz."
         />
         {isPending && !models && <p role="status">Carregando modelos de voz…</p>}
         {error && !models && <Alert>{error.message}</Alert>}
@@ -275,12 +275,12 @@ function VoiceModelRow({
               <span className="rounded-full border border-[#30405a] bg-[#162033] px-2.5 py-0.5 text-xs text-slate-400">
                 {model.language}
               </span>
-              <span className="text-xs text-slate-500">{model.sizeLabel}</span>
+              <span className="text-xs text-slate-400">{model.sizeLabel}</span>
               {model.active && <StatusBadge tone="primary">Ativo</StatusBadge>}
               {model.loaded && <StatusBadge tone="success">Carregado em memória</StatusBadge>}
             </div>
             <p className="text-sm text-slate-400">{model.description}</p>
-            <small className="font-mono text-xs text-slate-500">{model.id}</small>
+            <small className="font-mono text-xs text-slate-400">{model.id}</small>
           </div>
         </div>
 

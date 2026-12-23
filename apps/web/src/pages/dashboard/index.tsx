@@ -28,7 +28,7 @@ export function Dashboard() {
   const nowPlaying = activeVideo
     ? `Vídeo: ${activeVideo.title}`
     : play.data
-      ? `${play.data.musicId ? "Música" : "Soundboard"}: ${play.data.title}`
+      ? `${play.data.musicId ? "Música" : "Som"}: ${play.data.title}`
       : "Nenhuma mídia tocando";
 
   return (
@@ -49,8 +49,17 @@ export function Dashboard() {
             <SectionHeading title="Reprodução" />
             <p className={muted}>{nowPlaying}</p>
             <div className="mt-5 flex flex-wrap gap-2">
-              <Action label="Parar" path="/playback/stop" variant="secondary" />
-              <Action label="Pular" path="/playback/skip" />
+              <Action
+                label="Parar"
+                path="/playback/stop"
+                variant="secondary"
+                errorHint="Não foi possível parar a reprodução. Verifique se o bot está conectado e tente novamente."
+              />
+              <Action
+                label="Pular"
+                path="/playback/skip"
+                errorHint="Não foi possível pular para a próxima mídia. Verifique a fila e tente novamente."
+              />
             </div>
           </Panel>
           <MediaQueue id="dashboard-queue-title" />

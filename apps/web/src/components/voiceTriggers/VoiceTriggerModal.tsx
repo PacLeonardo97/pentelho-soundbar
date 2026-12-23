@@ -73,7 +73,7 @@ export function VoiceTriggerModal({
                 label="Nome"
                 tooltip="Nome curto para identificar este comando na lista e no histórico (ex.: Tocar música, Buzina)."
                 required
-                placeholder="Ex.: Play Music"
+                placeholder="Ex.: Tocar música"
               />
             )}
           </form.AppField>
@@ -191,7 +191,7 @@ export function VoiceTriggerModal({
                               ? "Vídeo, URL ou parâmetro de busca"
                               : "Busca ou parâmetro dinâmico"
                           }
-                          tooltip="Texto fixo para buscar (ex.: lofi hip hop) ou o placeholder {query} para reutilizar o que foi falado na frase de reconhecimento."
+                          tooltip="Texto fixo para buscar (ex.: lofi hip hop) ou o marcador {query} para reutilizar o que foi falado na frase de reconhecimento."
                           helperText="Use {query} para receber o valor extraído da frase."
                           required
                           placeholder="{query}"
@@ -206,7 +206,7 @@ export function VoiceTriggerModal({
                         <input.NumberInput
                           id="voice-trigger-volume"
                           label="Volume (%)"
-                          tooltip="Volume alvo do soundboard/player (0 a 100%). Se a frase usar {volume}, o número falado substitui este valor."
+                          tooltip="Volume alvo do reprodutor (0 a 100%). Se a frase usar {volume}, o número falado substitui este valor."
                           min={0}
                           max={100}
                         />
@@ -242,7 +242,7 @@ export function VoiceTriggerModal({
                         <input.TextArea
                           id="voice-trigger-text"
                           label="Texto a ser falado"
-                          tooltip="Mensagem que o bot falará via TTS local. Você pode interpolar placeholders capturados da frase, como {query}."
+                          tooltip="Mensagem que o bot falará em voz alta no canal. Você pode reutilizar termos capturados da frase, como {query}."
                           helperText="Parâmetros capturados, como {query}, podem ser reutilizados."
                           rows={3}
                           required
@@ -263,7 +263,7 @@ export function VoiceTriggerModal({
               <input.NumberInput
                 id="voice-trigger-priority"
                 label="Prioridade"
-                tooltip="Número de 0 a 10000 usado para desempatar quando mais de um trigger corresponde à mesma fala. Valores maiores têm preferência."
+                tooltip="Número de 0 a 10000 usado para desempatar quando mais de um comando de voz corresponde à mesma fala. Valores maiores têm preferência."
                 min={0}
                 max={10000}
               />
@@ -273,8 +273,8 @@ export function VoiceTriggerModal({
             {(input) => (
               <input.NumberInput
                 id="voice-trigger-cooldown"
-                label="Cooldown (segundos)"
-                tooltip="Tempo mínimo em segundos (0 a 86400) antes que este mesmo trigger possa ser disparado novamente."
+                label="Intervalo entre usos (segundos)"
+                tooltip="Tempo mínimo em segundos (0 a 86400) antes que este mesmo comando possa ser ativado novamente."
                 min={0}
                 max={86400}
               />
@@ -285,7 +285,7 @@ export function VoiceTriggerModal({
               <input.NumberInput
                 id="voice-trigger-confidence"
                 label="Confiança mínima (0 a 1)"
-                tooltip="Pontuação mínima do Vosk (0 a 1) exigida para aceitar o comando. Recomendado: 0.70 a 0.80 para evitar disparos por ruído."
+                tooltip="Nível mínimo de certeza (0 a 1) exigido para aceitar o comando. Recomendado: 0.70 a 0.80 para evitar disparos por ruído."
                 min={0}
                 max={1}
                 step={0.05}
@@ -313,9 +313,9 @@ export function VoiceTriggerModal({
             {(input) => (
               <input.SwitchInput
                 id="voice-trigger-enabled"
-                label="Trigger habilitado"
-                description="Triggers desativados continuam salvos, mas não são reconhecidos."
-                tooltip="Controla se o trigger participa do reconhecimento e da gramática restrita do Vosk."
+                label="Comando ativado"
+                description="Comandos desativados continuam salvos, mas não são reconhecidos."
+                tooltip="Controla se este comando participa do reconhecimento de voz no canal."
                 containerClassName="py-3"
               />
             )}
@@ -340,7 +340,7 @@ export function VoiceTriggerModal({
             Cancelar
           </Button>
           <Button type="submit" disabled={save.isPending}>
-            {save.isPending ? "Salvando…" : trigger ? "Salvar alterações" : "Criar trigger"}
+            {save.isPending ? "Salvando…" : trigger ? "Salvar alterações" : "Criar comando"}
           </Button>
         </div>
       </form>

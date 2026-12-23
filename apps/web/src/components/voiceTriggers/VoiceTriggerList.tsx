@@ -62,7 +62,7 @@ export function VoiceTriggerList({
         <div className="flex items-center gap-3">
           {triggers && <CountBadge value={triggers.length} />}
           <Button onClick={onCreate}>
-            <Plus size={17} /> Novo trigger
+            <Plus size={17} /> Novo comando
           </Button>
         </div>
       </SectionHeading>
@@ -77,7 +77,7 @@ export function VoiceTriggerList({
           {error.message}
         </Empty>
       ) : !triggers ? (
-        <p className="text-sm text-slate-400">Carregando triggers…</p>
+        <p className="text-sm text-slate-400">Carregando comandos de voz…</p>
       ) : triggers.length === 0 ? (
         <Empty>Crie um comando de voz e escolha o que o bot fará quando reconhecer a frase.</Empty>
       ) : (
@@ -119,11 +119,11 @@ export function VoiceTriggerList({
                     ))}
                   </ul>
                   <p className="mt-3 text-xs leading-relaxed text-slate-400">
-                    {voiceActionLabels[trigger.action]} · prioridade {trigger.priority} · cooldown{" "}
+                    {voiceActionLabels[trigger.action]} · prioridade {trigger.priority} · intervalo{" "}
                     {trigger.cooldownSeconds}s · confiança mínima{" "}
                     {Math.round(trigger.minConfidence * 100)}%
                   </p>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <p className="mt-1 text-xs text-slate-400">
                     Permissões:{" "}
                     {trigger.permissions.length ? trigger.permissions.join(", ") : "todos"}
                   </p>
@@ -176,12 +176,12 @@ export function VoiceTriggerList({
         title="Excluir comando de voz?"
         description={
           <>
-            O trigger <strong className="text-slate-100">{triggerToDelete?.name}</strong> será
+            O comando <strong className="text-slate-100">{triggerToDelete?.name}</strong> será
             removido permanentemente.
           </>
         }
         variant="danger"
-        confirmLabel="Excluir trigger"
+        confirmLabel="Excluir comando"
         pending={remove.isPending}
         error={remove.error?.message}
         onCancel={() => {

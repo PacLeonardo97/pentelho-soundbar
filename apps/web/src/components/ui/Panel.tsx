@@ -1,6 +1,7 @@
 import type { ReactNode, SubmitEvent } from "react";
 
 import { cx } from "../../lib/class-names";
+import { surface } from "../ui-styles";
 
 export function Panel({
   children,
@@ -19,10 +20,7 @@ export function Panel({
     <Tag
       {...rest}
       onSubmit={onSubmit as never}
-      className={cx(
-        "mb-4 rounded-2xl border border-[#2a3547] bg-[#141d2b] p-5 shadow-lg shadow-black/10 sm:p-6",
-        className,
-      )}
+      className={cx("mb-4 p-5 sm:p-6", surface.panel, className)}
     >
       {children}
     </Tag>

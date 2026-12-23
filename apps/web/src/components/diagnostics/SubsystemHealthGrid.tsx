@@ -47,7 +47,7 @@ export function SubsystemHealthGrid({ subsystems, workers }: SubsystemHealthGrid
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="font-medium text-slate-100">{sub.name}</div>
-                  <div className="text-[11px] uppercase tracking-wider text-slate-500">
+                  <div className="text-[11px] uppercase tracking-wider text-slate-400">
                     {sub.category}
                   </div>
                 </div>
@@ -56,7 +56,7 @@ export function SubsystemHealthGrid({ subsystems, workers }: SubsystemHealthGrid
                 </StatusBadge>
               </div>
               <p className="text-sm text-slate-300">{sub.summary}</p>
-              <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-slate-500">
+              <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-slate-400">
                 {sub.latencyMs !== undefined && (
                   <span>Latência: {sub.latencyMs.toFixed(2)} ms</span>
                 )}

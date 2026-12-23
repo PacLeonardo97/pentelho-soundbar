@@ -1,7 +1,8 @@
 import { HelpCircle } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { cx } from "../lib/class-names";
+import { surface } from "./ui-styles";
 
 export function FieldHelp({
   label,
@@ -14,6 +15,22 @@ export function FieldHelp({
 }) {
   const tooltipId = useId();
   const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [open]);
 
   return (
     <span
@@ -34,7 +51,11 @@ export function FieldHelp({
           setOpen((current) => !current);
         }}
         onKeyDown={(event) => {
-          if (event.key === "Escape") setOpen(false);
+          if (event.key === "Escape" && open) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+          }
         }}
         className="inline-flex size-5 items-center justify-center rounded-full text-slate-400 transition-colors hover:text-blue-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/70 motion-reduce:transition-none"
       >
@@ -45,7 +66,8 @@ export function FieldHelp({
           id={tooltipId}
           role="tooltip"
           className={cx(
-            "pointer-events-none absolute top-full z-50 mt-2 w-64 rounded-lg border border-[#344763] bg-[#0d1422] p-2.5 text-left text-xs font-normal leading-relaxed normal-case tracking-normal text-slate-200 shadow-xl sm:w-72",
+            "pointer-events-none absolute top-full z-50 mt-2 w-64 sm:w-72",
+            surface.tooltip,
             align === "end" ? "right-0" : "left-0",
           )}
         >

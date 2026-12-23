@@ -25,7 +25,7 @@ import {
   type StatusBadgeTone,
   TextField,
 } from "../ui";
-import { labelText } from "../ui-styles";
+import { labelText, surface } from "../ui-styles";
 import { ProviderConfigModal } from "./ProviderConfigModal";
 import { VoiceDiagnosticAlert } from "./VoiceDiagnosticAlert";
 
@@ -91,7 +91,7 @@ export function VoiceEngineProviders() {
         <SectionHeading
           id="voice-engine-providers-title"
           title="Serviços de voz"
-          description="Clique no ícone de edição em qualquer provider para ver o que é necessário ou ativar e configurar credenciais."
+          description="Clique no ícone de edição em qualquer serviço para ver o que é necessário, baixar modelos ou configurar credenciais."
         >
           <Button
             variant="subtle"
@@ -136,14 +136,11 @@ export function VoiceEngineProviders() {
               if (items.length === 0) return null;
 
               return (
-                <div
-                  key={category}
-                  className="rounded-xl border border-[#2c3749] bg-[#121823] p-4 max-h-fit"
-                >
+                <div key={category} className={cx(surface.inset, "max-h-fit p-4")}>
                   <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
                     {categoryTitle[category]}
                   </h4>
-                  <ul className="divide-y divide-[#2c3749]">
+                  <ul className={surface.divideList}>
                     {items.map((item) => {
                       const isCommercialDisabled =
                         item.capabilities.commercialOptIn && item.state === "unavailable";
@@ -238,7 +235,7 @@ export function VoiceEngineSessions() {
       <SectionHeading
         id="voice-engine-sessions-title"
         title="Sessões de voz ativas"
-        description="Estado da máquina de sessões por usuário e origem."
+        description="Acompanhe quem está falando com o bot em tempo real."
       />
       {!data?.length ? (
         <Empty>Nenhuma sessão de voz ativa no momento.</Empty>
@@ -351,7 +348,7 @@ function VoiceEngineAudioTester() {
     <div className="grid gap-2 border-t border-[#2c3749] pt-4">
       <kwsForm.AppField name="word" listeners={{ onChange: () => kwsTest.reset() }}>
         {(field) => (
-          <field.SelectInput id="lab-kws-word" label="Modelo Wake Word para testar">
+          <field.SelectInput id="lab-kws-word" label="Palavra de ativação para testar">
             <option value="">Modelo ativo nas configurações</option>
             {groupKwsModels(models.filter((model) => !model.validationError)).map(
               ({ word, samples }) => (
@@ -364,7 +361,7 @@ function VoiceEngineAudioTester() {
         )}
       </kwsForm.AppField>
       <label className={labelText} htmlFor="engine-wav-upload">
-        Testar STT e Wake Word com microfone ou arquivo WAV (PCM 16-bit)
+        Testar reconhecimento de fala e palavra de ativação (microfone ou arquivo WAV)
       </label>
       <div className="flex flex-wrap items-center gap-2">
         <FileInput
@@ -408,7 +405,7 @@ function VoiceEngineAudioTester() {
           disabled={!wavBase64 || sttTest.isPending}
           onClick={() => sttTest.mutate()}
         >
-          {sttTest.isPending ? "Transcrevendo…" : "Testar STT"}
+          {sttTest.isPending ? "Transcrevendo…" : "Testar reconhecimento"}
         </Button>
         <Button
           type="button"
@@ -472,15 +469,15 @@ export function VoiceEngineTestLab() {
         <div className="grid gap-2">
           <div className="flex flex-wrap gap-2">
             <TextField
-              label="Testar síntese TTS no navegador"
+              label="Testar voz do bot no navegador"
               id="engine-tts-preview-text"
               type="text"
               className="min-w-0 flex-1"
               value={ttsText}
               maxLength={500}
-              tooltip="Teste síntese TTS no navegador e STT/KWS com microfone ou arquivo WAV sem depender do TeamSpeak."
+              tooltip="Ouça como a voz do bot soa e teste o reconhecimento de fala ou a palavra de ativação direto no navegador, sem depender do TeamSpeak."
               onChange={(event) => setTtsText(event.target.value)}
-              placeholder="Digite uma frase para sintetizar…"
+              placeholder="Digite uma frase para ouvir…"
             />
             <Button
               type="button"
@@ -505,7 +502,7 @@ export function VoiceEngineTestLab() {
               </audio>
               {ttsPreview.data && (
                 <span className="text-xs text-slate-400 tabular-nums">
-                  Provider: {ttsPreview.data.provider} · {ttsPreview.data.latencyMs} ms
+                  Serviço: {ttsPreview.data.provider} · {ttsPreview.data.latencyMs} ms
                 </span>
               )}
             </div>

@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
+import { DEFAULT_ACTION_ERROR, sanitizeTechnicalError } from "../lib/error-display";
 import { affectedResources } from "../lib/query-keys";
 import { Alert, Button } from "./ui";
 
@@ -35,13 +36,15 @@ export function Action({
       <Button variant={variant} onClick={() => m.mutate()} disabled={m.isPending}>
         {label}
       </Button>
-      {errorHint && m.error && (
+      {m.error && (
         <div className="basis-full">
           <Alert tone="error">
-            {errorHint}
-            <details>
-              <summary>Detalhes técnicos</summary>
-              {m.error.message}
+            <p>{errorHint ?? DEFAULT_ACTION_ERROR}</p>
+            <details className="mt-1">
+              <summary className="cursor-pointer font-medium">Detalhes técnicos</summary>
+              <p className="mt-1 break-words font-mono text-xs">
+                {sanitizeTechnicalError(m.error.message)}
+              </p>
             </details>
           </Alert>
         </div>
