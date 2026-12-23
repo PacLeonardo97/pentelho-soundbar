@@ -605,7 +605,7 @@ async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_an
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use soundbot_server::domain::media::{
-        AudioDistributor, AudioOutputAdapter, BrowserAudioAdapter,
+        AudioDistributor, AudioOutputAdapter, AudioTargets, BrowserAudioAdapter,
     };
     use soundbot_server::domain::now_playing::NowPlayingService;
 
@@ -650,8 +650,8 @@ async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_an
         fail: AtomicBool::new(false),
         received: AtomicUsize::new(0),
     });
-    let app_adapter = Arc::new(MockAdapter {
-        name: "mobile_app",
+    let discord = Arc::new(MockAdapter {
+        name: "discord",
         available: AtomicBool::new(true),
         fail: AtomicBool::new(false),
         received: AtomicUsize::new(0),
@@ -660,32 +660,42 @@ async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_an
     let distributor = AudioDistributor::new();
     distributor.register(Arc::clone(&ts) as Arc<dyn AudioOutputAdapter>);
     distributor.register(Arc::new(BrowserAudioAdapter::new(now_playing.clone())));
-    distributor.register(Arc::clone(&app_adapter) as Arc<dyn AudioOutputAdapter>);
+    distributor.register(Arc::clone(&discord) as Arc<dyn AudioOutputAdapter>);
 
-    // 1. Browser + App while TeamSpeak is disconnected.
+    // 1. Browser + Discord while TeamSpeak is disconnected.
     let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x01]));
     assert_eq!(enqueued, 2);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(ts.received.load(Ordering::SeqCst), 0);
-    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 1);
+    assert_eq!(discord.received.load(Ordering::SeqCst), 1);
     assert!(browser_rx.try_recv().is_ok());
 
-    // 2. Simultaneous: TeamSpeak connects and receives alongside Browser + App.
+    // 2. Simultaneous: TeamSpeak connects and receives alongside Browser + Discord.
     ts.available.store(true, Ordering::SeqCst);
     let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x02]));
     assert_eq!(enqueued, 3);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(ts.received.load(Ordering::SeqCst), 1);
-    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 2);
+    assert_eq!(discord.received.load(Ordering::SeqCst), 2);
     assert!(browser_rx.try_recv().is_ok());
 
-    // 3. Fault isolation: TeamSpeak fails mid-stream -> Browser + App still receive uninterrupted.
+    // 3. Fault isolation: TeamSpeak fails mid-stream -> Browser + Discord still receive uninterrupted.
     ts.fail.store(true, Ordering::SeqCst);
     let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x03]));
     assert_eq!(enqueued, 3);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 3);
+    assert_eq!(discord.received.load(Ordering::SeqCst), 3);
     assert!(browser_rx.try_recv().is_ok());
+
+    // A future explicit selection must not leak audio to other connected outputs.
+    let enqueued =
+        distributor.dispatch_to(AudioTargets::Only(&["discord"]), &Arc::from([0xf8u8, 0x04]));
+    assert_eq!(enqueued, 1);
+    let enqueued = distributor.dispatch_to(AudioTargets::Only(&[]), &Arc::from([0xf8u8, 0x05]));
+    assert_eq!(enqueued, 0);
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    assert_eq!(discord.received.load(Ordering::SeqCst), 4);
+    assert!(browser_rx.try_recv().is_err());
 
     distributor.shutdown();
 }
