@@ -73,7 +73,10 @@ export function Commands() {
 
   return (
     <>
-      <PageHeader title="Comandos" />
+      <PageHeader
+        title="Comandos"
+        description="Escolha o som que o bot toca quando alguém escreve um comando no chat do TeamSpeak."
+      />
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)]">
         <Panel
           as="form"
@@ -130,7 +133,7 @@ export function Commands() {
         </Panel>
         <Panel>
           <SectionHeading title="Comandos cadastrados" />
-          {data.length === 0 && <Empty>Nenhum comando ainda.</Empty>}
+          {data.length === 0 && <Empty>Crie um comando e associe um som para começar.</Empty>}
           <ul className="divide-y divide-[#2c3749]">
             {data.map((x) => (
               <li

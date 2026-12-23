@@ -71,10 +71,10 @@ const providerStateBadge: Record<
 const categoryOrder: VoiceEngineProviderHealth["category"][] = ["vad", "kws", "stt", "tts"];
 
 const categoryTitle: Record<VoiceEngineProviderHealth["category"], string> = {
-  vad: "Detecção de Atividade Vocal (VAD)",
-  kws: "Palavra de Ativação (KWS)",
-  stt: "Reconhecimento de Fala (STT)",
-  tts: "Síntese de Voz (TTS)",
+  vad: "Detecção de voz (VAD)",
+  kws: "Palavra de ativação (KWS)",
+  stt: "Reconhecimento de fala (STT)",
+  tts: "Texto para fala (TTS)",
 };
 
 export function VoiceEngineProviders() {
@@ -90,13 +90,13 @@ export function VoiceEngineProviders() {
       <Panel aria-labelledby="voice-engine-providers-title">
         <SectionHeading
           id="voice-engine-providers-title"
-          title="Providers & Integrações do Voice Engine"
+          title="Serviços de voz"
           description="Clique no ícone de edição em qualquer provider para ver o que é necessário ou ativar e configurar credenciais."
         >
           <Button
             variant="subtle"
             icon
-            aria-label="Atualizar providers do Voice Engine"
+            aria-label="Atualizar serviços de voz"
             disabled={isFetching}
             onClick={() =>
               void client.invalidateQueries({
@@ -105,13 +105,16 @@ export function VoiceEngineProviders() {
               })
             }
           >
-            <RefreshCw size={16} className={cx(isFetching && "animate-spin")} />
+            <RefreshCw size={16} className={cx(isFetching && "motion-safe:animate-spin")} />
           </Button>
         </SectionHeading>
         {error && !data ? (
-          <Empty>Não foi possível consultar os providers do Voice Engine.</Empty>
+          <Empty>
+            Não foi possível carregar os serviços de voz. Use Atualizar serviços de voz para tentar
+            novamente.
+          </Empty>
         ) : !data?.length ? (
-          <p className="text-sm text-slate-400">Consultando providers…</p>
+          <p className="text-sm text-slate-400">Carregando serviços de voz…</p>
         ) : (
           <div className="grid gap-5 lg:grid-cols-2">
             {categoryOrder.map((category) => {
@@ -413,7 +416,7 @@ function VoiceEngineAudioTester() {
           disabled={!wavBase64 || kwsTest.isPending}
           onClick={() => kwsTest.mutate()}
         >
-          {kwsTest.isPending ? "Testando KWS…" : "Testar KWS"}
+          {kwsTest.isPending ? "Testando palavra de ativação…" : "Testar palavra de ativação"}
         </Button>
       </div>
       {micError && <Alert>{micError}</Alert>}
@@ -463,7 +466,7 @@ export function VoiceEngineTestLab() {
 
   return (
     <Panel aria-labelledby="voice-test-lab-title">
-      <SectionHeading id="voice-test-lab-title" title="Laboratório do Voice Engine" />
+      <SectionHeading id="voice-test-lab-title" title="Testar voz" />
 
       <div className="grid gap-5">
         <div className="grid gap-2">

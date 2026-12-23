@@ -124,9 +124,9 @@ export function VoiceModelsSection() {
           {(
             [
               ["all", "Todos"],
-              ["tts", "TTS (Voz / Piper & eSpeak)"],
-              ["stt", "STT (Vosk & Whisper)"],
-              ["kws", "KWS (Wake Word)"],
+              ["tts", "Texto para fala"],
+              ["stt", "Reconhecimento de fala"],
+              ["kws", "Palavra de ativação"],
             ] as const
           ).map(([value, label]) => (
             <Button
@@ -146,7 +146,7 @@ export function VoiceModelsSection() {
             </span>
           )}
           <Button variant="primary" onClick={() => setKwsOpen(true)}>
-            Criar modelo Wake Word
+            Adicionar palavra de ativação
           </Button>
           <Button variant="primary" onClick={() => setModalOpen(true)}>
             <Globe size={16} />
@@ -168,13 +168,15 @@ export function VoiceModelsSection() {
 
       <Panel>
         <SectionHeading
-          title="Modelos offline (KWS, Whisper, Piper & externos)"
-          description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nos seletores de Voice Triggers."
+          title="Modelos de voz instalados no bot"
+          description="Os modelos baixados ficam salvos localmente no servidor e aparecem automaticamente nos opções de configuração dos comandos de voz."
         />
         {isPending && !models && <p role="status">Carregando modelos de voz…</p>}
         {error && !models && <Alert>{error.message}</Alert>}
         {!isPending && !error && items.length === 0 && (
-          <Empty>Nenhum modelo encontrado para o filtro selecionado.</Empty>
+          <Empty>
+            Nenhum modelo neste filtro. Escolha outra categoria ou instale um modelo de voz.
+          </Empty>
         )}
 
         <ul className="divide-y divide-[#2c3749]">

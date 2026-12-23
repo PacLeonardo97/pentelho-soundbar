@@ -46,7 +46,7 @@ const tabItems: TabItem<VoiceTab>[] = [
     label: (
       <>
         <Settings2 size={15} />
-        Visão Geral & Config
+        Visão geral e configuração
       </>
     ),
   },
@@ -57,7 +57,7 @@ const tabItems: TabItem<VoiceTab>[] = [
     label: (
       <>
         <ListChecks size={15} />
-        Triggers & Histórico
+        Comandos e histórico
       </>
     ),
   },
@@ -68,7 +68,7 @@ const tabItems: TabItem<VoiceTab>[] = [
     label: (
       <>
         <Cpu size={15} />
-        Providers & Integrações
+        Serviços de voz
       </>
     ),
   },
@@ -90,7 +90,7 @@ const tabItems: TabItem<VoiceTab>[] = [
     label: (
       <>
         <FlaskConical size={15} />
-        Laboratório & Sessões
+        Testes e sessões
       </>
     ),
   },
@@ -121,24 +121,24 @@ function VoiceSetupChecklist({ onOpenTab }: { onOpenTab: (tab: VoiceTab) => void
 
   const steps = [
     {
-      label: "1. VAD (Earshot)",
+      label: "1. Detecção de voz",
       ready: isCategoryReady("vad"),
-      hint: "Segmentação neural de fala em Rust",
+      hint: "Identifica quando alguém começa a falar.",
     },
     {
-      label: "2. Wake Word (KWS)",
+      label: "2. Palavra de ativação",
       ready: isCategoryReady("kws"),
-      hint: "Detecta a palavra de ativação",
+      hint: "Identifica a palavra que chama o bot.",
     },
     {
-      label: "3. STT (Whisper / Vosk)",
+      label: "3. Reconhecimento de fala",
       ready: isCategoryReady("stt"),
-      hint: "Transcreve o comando falado",
+      hint: "Converte o comando falado em texto.",
     },
     {
-      label: "4. TTS (Piper / eSpeak)",
+      label: "4. Texto para fala",
       ready: isCategoryReady("tts"),
-      hint: "Fala confirmações no canal",
+      hint: "Permite ao bot responder em voz alta.",
     },
   ];
 
@@ -147,9 +147,9 @@ function VoiceSetupChecklist({ onOpenTab }: { onOpenTab: (tab: VoiceTab) => void
       <SectionHeading
         id="voice-checklist-title"
         title="O que precisa estar pronto"
-        description="Resumo rápido do pipeline modular de voz."
+        description="Veja como o bot escuta, entende e responde no canal."
       />
-      <ul className="grid gap-2.5">
+      <ul className="grid gap-3 sm:grid-cols-2">
         {steps.map((step) => (
           <li
             key={step.label}
@@ -160,8 +160,8 @@ function VoiceSetupChecklist({ onOpenTab }: { onOpenTab: (tab: VoiceTab) => void
               className={cx("mt-0.5 shrink-0", step.ready ? "text-emerald-400" : "text-amber-400")}
             />
             <div className="min-w-0 flex-1">
-              <strong className="block text-xs text-slate-100">{step.label}</strong>
-              <span className="text-[11px] text-slate-400">{step.hint}</span>
+              <strong className="block text-sm text-slate-100">{step.label}</strong>
+              <span className="text-sm text-slate-300">{step.hint}</span>
             </div>
             <StatusBadge size="sm" tone={step.ready ? "success" : "warning"}>
               {step.ready ? "Pronto" : "Configurar"}
@@ -176,7 +176,7 @@ function VoiceSetupChecklist({ onOpenTab }: { onOpenTab: (tab: VoiceTab) => void
           onClick={() => onOpenTab("providers")}
         >
           <Sliders size={13} />
-          Configurar providers →
+          Configurar serviços de voz
         </button>
         <button
           type="button"
@@ -184,7 +184,7 @@ function VoiceSetupChecklist({ onOpenTab }: { onOpenTab: (tab: VoiceTab) => void
           onClick={() => onOpenTab("models")}
         >
           <Package size={13} />
-          Instalar modelos →
+          Instalar modelos de voz
         </button>
       </div>
     </Panel>
@@ -205,25 +205,32 @@ export function VoiceTriggers() {
     <div className="pb-7">
       <VoiceLiveDiagnostic />
       <PageHeader
-        title="Voice Engine & Triggers"
-        description="Gerencie configurações, triggers, providers modulares, modelos e testes de voz em abas separadas."
+        title="Comandos de voz"
+        description="Configure o que o bot faz quando você fala um comando no canal do TeamSpeak."
       />
 
-      <Tabs value={activeTab} items={tabItems} onChange={setTab} label="Seções do Voice Engine" />
+      <Tabs
+        value={activeTab}
+        items={tabItems}
+        onChange={setTab}
+        label="Seções de comandos de voz"
+      />
 
       {activeTab === "overview" && (
         <div
           id="voice-panel-overview"
           role="tabpanel"
           aria-labelledby="voice-tab-overview"
-          className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.75fr)]"
+          className="grid min-w-0 grid-cols-1 gap-5"
         >
-          <div className="min-w-0">
-            <VoiceSettings />
-          </div>
-          <div className="grid min-w-0 gap-4">
-            <VoiceStatus />
-            <VoiceSetupChecklist onOpenTab={setTab} />
+          <VoiceSetupChecklist onOpenTab={setTab} />
+          <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.75fr)]">
+            <div className="min-w-0">
+              <VoiceSettings />
+            </div>
+            <div className="min-w-0">
+              <VoiceStatus />
+            </div>
           </div>
         </div>
       )}
@@ -233,7 +240,7 @@ export function VoiceTriggers() {
           id="voice-panel-triggers"
           role="tabpanel"
           aria-labelledby="voice-tab-triggers"
-          className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(340px,0.75fr)]"
+          className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(340px,0.75fr)]"
         >
           <div className="min-w-0">
             <VoiceTriggerList
@@ -265,7 +272,7 @@ export function VoiceTriggers() {
           id="voice-panel-lab"
           role="tabpanel"
           aria-labelledby="voice-tab-lab"
-          className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,0.8fr)]"
+          className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,0.8fr)]"
         >
           <div className="min-w-0">
             <VoiceEngineTestLab />

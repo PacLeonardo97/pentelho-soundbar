@@ -25,7 +25,7 @@ const REMOTE_TTS_DEFAULTS: Record<string, { model: string; voice: string; voiceH
   elevenlabs: {
     model: "eleven_flash_v2_5",
     voice: "21m00Tcm4TlvDq8ikWAM",
-    voiceHint: "Voice ID configurado no ElevenLabs (reutilizado de Providers & Integrações).",
+    voiceHint: "Voice ID configurado no ElevenLabs (reutilizado de Serviços de voz).",
   },
   azure_speech: {
     model: "neural",
@@ -154,7 +154,7 @@ function VoiceSettingsForm({
         <SectionHeading
           id="voice-settings-title"
           title="Configurações de voz"
-          description="O processamento acontece offline no serviço do bot; esta página nunca solicita acesso ao microfone."
+          description="O bot escuta o áudio do canal quando os comandos de voz estão ativados. Esta tela não usa o microfone do navegador."
         />
         <Link
           to="/voice-triggers?tab=models"
@@ -168,19 +168,44 @@ function VoiceSettingsForm({
           {(input) => (
             <input.SwitchInput
               id="voice-enabled"
-              label="Habilitar reconhecimento globalmente"
+              label="Ativar comandos de voz"
               description="Permite que o bot processe comandos mesmo com esta página fechada."
               tooltip="Ativa ou pausa o reconhecimento de voz no servidor. Começa desativado por padrão por privacidade; o bot só processa áudio no TeamSpeak quando ligado."
             />
           )}
         </form.AppField>
 
+        <section
+          className="grid gap-3 border-t border-[#2c3749] pt-6"
+          aria-labelledby="voice-detection-title"
+        >
+          <h3 id="voice-detection-title" className="text-sm font-semibold text-slate-200">
+            Detecção de voz
+          </h3>
+          <p className="text-sm text-slate-300">
+            Identifica trechos de fala antes de procurar a palavra de ativação.
+          </p>
+          <div className="min-w-0">
+            <form.AppField name="vadProvider">
+              {(input) => (
+                <input.SelectInput
+                  label="Detecção de voz"
+                  tooltip="Earshot 2.x neural VAD em Rust puro (quantizado 8-bit com aceleração NEON/SIMD) segmenta falas antes do KWS e STT."
+                  id="voice-vad-provider"
+                >
+                  <option value="earshot">Earshot (detecção de voz local)</option>
+                </input.SelectInput>
+              )}
+            </form.AppField>
+          </div>
+        </section>
+
         <section className="border-t border-[#2c3749] pt-6" aria-labelledby="wake-word-title">
           <h3
             id="wake-word-title"
             className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
           >
-            Wake Word
+            Palavra de ativação
           </h3>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-2">
             <div className="min-w-0">
@@ -204,7 +229,7 @@ function VoiceSettingsForm({
               >
                 {(input) => (
                   <input.SelectInput
-                    label="Provider de Wake Word"
+                    label="Serviço de palavra de ativação"
                     tooltip="Motor leve usado continuamente para detectar apenas a palavra de ativação com baixo consumo de CPU."
                     id="voice-wake-provider"
                   >
@@ -237,7 +262,7 @@ function VoiceSettingsForm({
 
                       return (
                         <input.SelectInput
-                          label="Modelo de Wake Word"
+                          label="Modelo de palavra de ativação"
                           tooltip="Modelo de reconhecimento ou template WAV da palavra de ativação. O KWS nativo requer amostras cadastradas na aba Modelos."
                           id="voice-wake-model"
                         >
@@ -279,6 +304,20 @@ function VoiceSettingsForm({
                 </>
               )}
             </form.Subscribe>
+            <div className="min-w-0">
+              <form.AppField name="activationPolicy">
+                {(input) => (
+                  <input.SelectInput
+                    label="Quando o bot escuta comandos"
+                    tooltip="Isolada (padrão): exige falar a wake word isoladamente antes do comando, reduzindo falsos positivos em conversas casuais. Frase única: aceita 'Pentelho tocar música ...' na mesma frase."
+                    id="voice-activation-policy"
+                  >
+                    <option value="isolated">Isolada (padrão seguro)</option>
+                    <option value="single_phrase">Frase única (prefixo)</option>
+                  </input.SelectInput>
+                )}
+              </form.AppField>
+            </div>
             <form.AppField name="wakeWordSensitivity">
               {(input) => (
                 <input.NumberInput
@@ -299,7 +338,7 @@ function VoiceSettingsForm({
             id="command-stt-title"
             className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400"
           >
-            Command STT
+            Reconhecimento de fala
           </h3>
           <form.Subscribe selector={(state) => state.values.sttProvider}>
             {(sttProvider) => {
@@ -314,7 +353,7 @@ function VoiceSettingsForm({
                     <form.AppField name="sttProvider">
                       {(input) => (
                         <input.SelectInput
-                          label="Provider STT (Offline)"
+                          label="Serviço local de reconhecimento de fala"
                           tooltip="Vosk: ultra leve em português. Whisper: acionado sob demanda após a wake word para reconhecer comandos multilíngues (ex.: músicas e artistas em inglês)."
                           id="voice-stt-provider"
 
@@ -358,7 +397,7 @@ function VoiceSettingsForm({
 
                         return (
                           <input.SelectInput
-                            label="Modelo STT"
+                            label="Modelo de reconhecimento de fala"
                             tooltip={
                               isWhisper
                                 ? "Modelo GGML multilíngue do Whisper instalado no servidor (recomendado: ggml-base-q5_1.bin). Baixe na tela Modelos."
@@ -463,7 +502,7 @@ function VoiceSettingsForm({
               id="voice-tts-title"
               className="text-sm font-semibold uppercase tracking-wide text-slate-400"
             >
-              Text-to-Speech
+              Texto para fala
             </h3>
           </div>
           <form.AppField name="ttsEnabled">
@@ -477,33 +516,6 @@ function VoiceSettingsForm({
             )}
           </form.AppField>
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            <div className="min-w-0">
-              <form.AppField name="activationPolicy">
-                {(input) => (
-                  <input.SelectInput
-                    label="Política de ativação (KWS)"
-                    tooltip="Isolada (padrão): exige falar a wake word isoladamente antes do comando, reduzindo falsos positivos em conversas casuais. Frase única: aceita 'Pentelho tocar música ...' na mesma frase."
-                    id="voice-activation-policy"
-                  >
-                    <option value="isolated">Isolada (padrão seguro)</option>
-                    <option value="single_phrase">Frase única (prefixo)</option>
-                  </input.SelectInput>
-                )}
-              </form.AppField>
-            </div>
-            <div className="min-w-0">
-              <form.AppField name="vadProvider">
-                {(input) => (
-                  <input.SelectInput
-                    label="Detector de Voz (VAD)"
-                    tooltip="Earshot 2.x neural VAD em Rust puro (quantizado 8-bit com aceleração NEON/SIMD) segmenta falas antes do KWS e STT."
-                    id="voice-vad-provider"
-                  >
-                    <option value="earshot">Earshot 2.x Neural VAD (Rust)</option>
-                  </input.SelectInput>
-                )}
-              </form.AppField>
-            </div>
             <form.AppField name="maxConcurrentSessions">
               {(input) => (
                 <input.NumberInput
@@ -521,8 +533,8 @@ function VoiceSettingsForm({
               {(input) => (
                 <input.SwitchInput
                   id="voice-tts-fallback"
-                  label="Permitir fallback para TTS local (Piper / eSpeak NG)"
-                  description="Quando ativado, falhas em providers remotos ou no Piper caem automaticamente para TTS offline."
+                  label="Usar voz local se o serviço remoto falhar"
+                  description="Se a voz escolhida falhar, o bot tenta responder com uma voz instalada no servidor."
                   tooltip="Controla se o bot pode usar TTS local offline (Piper ou eSpeak NG) como fallback observável caso o provider principal falhe."
                 />
               )}
@@ -545,7 +557,15 @@ function VoiceSettingsForm({
           {save.isPending ? "Salvando…" : "Salvar configurações"}
         </Button>
         {save.isSuccess && <Alert tone="success">Configurações de voz salvas.</Alert>}
-        {save.isError && <Alert>{save.error.message}</Alert>}
+        {save.isError && (
+          <Alert tone="error">
+            Não foi possível salvar as configurações de voz. Revise os valores e tente novamente.
+            <details>
+              <summary>Detalhes técnicos</summary>
+              {save.error.message}
+            </details>
+          </Alert>
+        )}
       </div>
     </Panel>
   );
@@ -652,9 +672,9 @@ function TtsProviderConfigFields({
         <form.AppField name="ttsProvider">
           {(input) => (
             <input.SelectInput
-              label="Provider TTS"
+              label="Serviço de texto para fala"
               id="voice-tts-provider"
-              tooltip="Selecione um sintetizador offline (Piper / eSpeak NG) ou um provider remoto habilitado em Providers & Integrações (ex.: ElevenLabs)."
+              tooltip="Selecione um sintetizador offline (Piper / eSpeak NG) ou um provider remoto habilitado em Serviços de voz (ex.: ElevenLabs)."
               value={input.state.value}
               onBlur={input.handleBlur}
               onChange={(event) => {
@@ -743,7 +763,7 @@ function LocalTtsModelAndVoiceFields({
 
             return (
               <input.SelectInput
-                label="Modelo TTS"
+                label="Modelo de voz sintetizada"
                 tooltip="Modelos instalados no servidor para o provider local selecionado."
                 id="voice-tts-model"
                 value={current}
@@ -864,7 +884,7 @@ function RemoteTtsModelAndVoiceFields({
           {(input) => (
             <input.TextInput
               id="voice-tts-voice"
-              label="Voice ID"
+              label="Identificador da voz"
               tooltip={defaults.voiceHint}
               placeholder={configuredVoiceId || defaults.voice}
               required

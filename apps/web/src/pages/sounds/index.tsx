@@ -34,7 +34,10 @@ export function Sounds() {
 
   return (
     <>
-      <PageHeader title="Soundboard" />
+      <PageHeader
+        title="Sons"
+        description="Envie um áudio, ouça uma prévia no navegador ou toque o som no canal do TeamSpeak."
+      />
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
         <TextField
           id="sounds-search"
@@ -54,7 +57,13 @@ export function Sounds() {
       )}
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.9fr)]">
         <div className="min-w-0">
-          {visible.length === 0 && <Empty>Nenhum som encontrado.</Empty>}
+          {visible.length === 0 && (
+            <Empty>
+              {search
+                ? "Nenhum som corresponde à busca. Tente outro nome."
+                : "Envie um som para começar. Você pode ouvi-lo antes de tocar no canal."}
+            </Empty>
+          )}
           {visible.length > 0 && (
             <SoundTable
               sounds={visible}

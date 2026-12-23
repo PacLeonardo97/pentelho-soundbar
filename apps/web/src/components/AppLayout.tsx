@@ -13,7 +13,7 @@ import {
   Users,
   Video,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 
 import { usePlaybackEvents } from "../hooks/usePlaybackEvents";
@@ -36,21 +36,36 @@ import { Button } from "./ui";
 
 const SIDEBAR_STORAGE_KEY = "soundbot:sidebar:open";
 
-const navItems = [
-  ["/", "Dashboard", Activity],
-  ["/sounds", "Soundboard", AudioLines],
-  ["/music", "Music Player", Play],
-  ["/videos", "Vídeos", Video],
-  ["/commands", "Comandos", Command],
-  ["/voice-triggers", "Voice Triggers", Mic2],
-  ["/teamspeak", "TeamSpeak", Users],
-  ["/history", "Histórico", History],
-  ["/diagnostics", "Diagnóstico", HeartPulse],
-  ["/settings", "Configurações", Settings],
+const navGroups = [
+  { label: null, items: [["/", "Visão geral", Activity]] },
+  {
+    label: "Reprodução",
+    items: [
+      ["/sounds", "Sons", AudioLines],
+      ["/music", "Música", Play],
+      ["/videos", "Vídeos", Video],
+      ["/history", "Histórico", History],
+    ],
+  },
+  {
+    label: "TeamSpeak",
+    items: [
+      ["/teamspeak", "Conexão ao TeamSpeak", Users],
+      ["/commands", "Comandos", Command],
+      ["/voice-triggers", "Comandos de voz", Mic2],
+    ],
+  },
+  {
+    label: "Administração",
+    items: [
+      ["/settings", "Configurações", Settings],
+      ["/diagnostics", "Diagnóstico", HeartPulse],
+    ],
+  },
 ] as const;
 
 const linkBase =
-  "flex shrink-0 items-center gap-3 rounded-lg px-3 py-2.5 text-slate-400 transition-colors hover:bg-[#1f2c46] hover:text-slate-50";
+  "flex shrink-0 items-center gap-3 rounded-lg px-3 py-2.5 text-slate-400 transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 hover:bg-[#1f2c46] hover:text-slate-50";
 
 function readSidebarPreference(): boolean {
   try {
@@ -64,6 +79,33 @@ export function AppLayout() {
   usePlaybackEvents();
 
   const [sidebarOpen, setSidebarOpen] = useState(readSidebarPreference);
+
+  const [mobile, setMobile] = useState(() => window.matchMedia("(width < 768px)").matches);
+  const sidebar = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const closer = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const focusAfterClose = useRef<"menu" | "content" | undefined>(undefined);
+
+  useEffect(() => {
+    const query = window.matchMedia("(width < 768px)");
+    const update = () => setMobile(query.matches);
+    query.addEventListener("change", update);
+
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (sidebarOpen && mobile) closer.current?.focus();
+    if (sidebarOpen || !focusAfterClose.current) return;
+    (focusAfterClose.current === "content" ? content.current : opener.current)?.focus();
+    focusAfterClose.current = undefined;
+  }, [mobile, sidebarOpen]);
+
+  function closeMenu(target: "menu" | "content" = "menu") {
+    focusAfterClose.current = target;
+    setSidebarOpen(false);
+  }
 
   useEffect(() => {
     try {
@@ -149,7 +191,20 @@ export function AppLayout() {
     if (!sidebarOpen) return;
 
     function handleKeyDown(event: KeyboardEvent) {
+      if (mobile && event.key === "Tab" && !event.defaultPrevented) {
+        const controls = sidebar.current?.querySelectorAll<HTMLElement>(
+          "a[href], button:not([disabled])",
+        );
+        const first = controls?.item(0);
+        const last = controls?.item(controls.length - 1);
+        if (first && last && document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
+
       if (event.key === "Escape" && !event.defaultPrevented) {
+        focusAfterClose.current = "menu";
         setSidebarOpen(false);
       }
     }
@@ -159,10 +214,17 @@ export function AppLayout() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [sidebarOpen]);
+  }, [mobile, sidebarOpen]);
 
   return (
     <div className="min-h-dvh md:flex">
+      <a
+        href="#app-content"
+        hidden={mobile && sidebarOpen}
+        className="sr-only z-[60] rounded bg-slate-900 p-3 text-white focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+      >
+        Ir para o conteúdo
+      </a>
       {sidebarOpen && (
         <button
           type="button"
@@ -174,12 +236,16 @@ export function AppLayout() {
             "touch-none overscroll-none",
             "md:hidden",
           )}
-          onClick={() => setSidebarOpen(false)}
+          onClick={() => closeMenu()}
         />
       )}
 
       <aside
+        ref={sidebar}
         id="app-sidebar"
+        role={mobile && sidebarOpen ? "dialog" : undefined}
+        aria-modal={mobile && sidebarOpen ? true : undefined}
+        aria-label="Menu lateral"
         hidden={!sidebarOpen}
         className={cx(
           "fixed top-0 bottom-0 left-0 z-50",
@@ -208,11 +274,12 @@ export function AppLayout() {
             type="button"
             variant="subtle"
             icon
+            ref={closer}
             className="size-8 border-transparent"
             aria-label="Fechar menu lateral"
             aria-controls="app-sidebar"
             aria-expanded={sidebarOpen}
-            onClick={() => setSidebarOpen(false)}
+            onClick={() => closeMenu()}
           >
             <Menu size={21} />
           </Button>
@@ -231,22 +298,31 @@ export function AppLayout() {
             "[scrollbar-gutter:stable]",
           )}
         >
-          {navItems.map(([path, label, Icon]) => (
-            <NavLink
-              key={path}
-              to={path}
-              end={path === "/"}
-              onClick={() => {
-                if (window.matchMedia("(width < 768px)").matches) {
-                  setSidebarOpen(false);
-                }
-              }}
-              className={({ isActive }) => cx(linkBase, isActive && "bg-[#1f2c46] text-slate-50")}
-            >
-              <Icon size={18} className="shrink-0" />
+          {navGroups.map((group) => (
+            <div key={group.label ?? "overview"}>
+              {group.label && (
+                <p className="mt-4 mb-1 px-3 text-xs font-semibold text-slate-300">{group.label}</p>
+              )}
+              {group.items.map(([path, label, Icon]) => (
+                <NavLink
+                  key={path}
+                  to={path}
+                  end={path === "/"}
+                  onClick={() => {
+                    if (window.matchMedia("(width < 768px)").matches) {
+                      closeMenu("content");
+                    }
+                  }}
+                  className={({ isActive }) =>
+                    cx(linkBase, isActive && "bg-[#1f2c46] text-slate-50")
+                  }
+                >
+                  <Icon size={18} className="shrink-0" />
 
-              <span className="truncate">{label}</span>
-            </NavLink>
+                  <span className="min-w-0 break-words">{label}</span>
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
 
@@ -266,12 +342,19 @@ export function AppLayout() {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 px-4 pb-20 sm:px-6 lg:px-10">
+      <main
+        id="app-content"
+        ref={content}
+        tabIndex={-1}
+        inert={mobile && sidebarOpen}
+        className="min-w-0 flex-1 px-4 pb-20 sm:px-6 lg:px-10"
+      >
         <div className="mx-auto max-w-screen-2xl">
-          <header className="flex h-14 items-center justify-between gap-3 border-b border-[#293244] text-sm text-slate-400 md:h-18">
+          <header className="flex min-h-14 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[#293244] py-2 text-sm text-slate-400 md:min-h-18">
             <div className="flex min-w-0 items-center gap-3">
               {!sidebarOpen && (
                 <Button
+                  ref={opener}
                   type="button"
                   variant="subtle"
                   icon
@@ -288,7 +371,7 @@ export function AppLayout() {
               <span className="truncate">Painel de controle</span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-3">
               {DEBUG && <FloatingDebugControls />}
               <FloatingPlayerHeaderTrigger />
               <span className="flex shrink-0 items-center gap-2">
@@ -313,7 +396,9 @@ export function AppLayout() {
         </div>
       </main>
 
-      <FloatingMediaPlayer />
+      <div inert={mobile && sidebarOpen}>
+        <FloatingMediaPlayer />
+      </div>
     </div>
   );
 }

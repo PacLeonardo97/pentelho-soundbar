@@ -56,7 +56,7 @@ export function VoiceTriggerList({
     <Panel aria-labelledby="voice-trigger-list-title">
       <SectionHeading
         id="voice-trigger-list-title"
-        title="Triggers cadastrados"
+        title="Comandos de voz cadastrados"
         description="Frases reconhecidas pelo bot e suas respectivas ações."
       >
         <div className="flex items-center gap-3">
@@ -72,11 +72,14 @@ export function VoiceTriggerList({
         </div>
       )}
       {error && !triggers ? (
-        <Empty>Não foi possível carregar os triggers: {error.message}</Empty>
+        <Empty>
+          Não foi possível carregar os comandos de voz. Recarregue a página. Detalhes:{" "}
+          {error.message}
+        </Empty>
       ) : !triggers ? (
         <p className="text-sm text-slate-400">Carregando triggers…</p>
       ) : triggers.length === 0 ? (
-        <Empty>Nenhum trigger cadastrado. Crie o primeiro para começar.</Empty>
+        <Empty>Crie um comando de voz e escolha o que o bot fará quando reconhecer a frase.</Empty>
       ) : (
         <ul className="grid gap-3">
           {sortedTriggers.map((trigger) => (
@@ -170,7 +173,7 @@ export function VoiceTriggerList({
 
       <ConfirmDialog
         open={triggerToDelete !== null}
-        title="Excluir trigger?"
+        title="Excluir comando de voz?"
         description={
           <>
             O trigger <strong className="text-slate-100">{triggerToDelete?.name}</strong> será

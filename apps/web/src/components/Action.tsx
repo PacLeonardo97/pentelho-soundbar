@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { affectedResources } from "../lib/query-keys";
-import { Button } from "./ui";
+import { Alert, Button } from "./ui";
 
 export function Action({
   label,
@@ -10,11 +10,13 @@ export function Action({
   body,
   method = "POST",
   variant = "primary",
+  errorHint,
 }: {
   label: string;
   path: string;
   body?: unknown;
   method?: string;
+  errorHint?: string;
   variant?: "primary" | "secondary" | "subtle" | "danger";
 }) {
   const qc = useQueryClient();
@@ -29,8 +31,21 @@ export function Action({
   });
 
   return (
-    <Button variant={variant} onClick={() => m.mutate()} disabled={m.isPending}>
-      {label}
-    </Button>
+    <>
+      <Button variant={variant} onClick={() => m.mutate()} disabled={m.isPending}>
+        {label}
+      </Button>
+      {errorHint && m.error && (
+        <div className="basis-full">
+          <Alert tone="error">
+            {errorHint}
+            <details>
+              <summary>Detalhes técnicos</summary>
+              {m.error.message}
+            </details>
+          </Alert>
+        </div>
+      )}
+    </>
   );
 }

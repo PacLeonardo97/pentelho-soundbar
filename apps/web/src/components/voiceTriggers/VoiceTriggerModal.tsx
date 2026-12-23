@@ -53,7 +53,7 @@ export function VoiceTriggerModal({
 
   return (
     <Modal
-      title={trigger ? `Editar ${trigger.name}` : "Novo Voice Trigger"}
+      title={trigger ? `Editar ${trigger.name}` : "Novo comando de voz"}
       description="Configure o reconhecimento e a ação que o bot deverá executar no TeamSpeak."
       onClose={onClose}
       closeDisabled={save.isPending}
@@ -71,7 +71,7 @@ export function VoiceTriggerModal({
               <input.TextInput
                 id="voice-trigger-name"
                 label="Nome"
-                tooltip="Nome curto para identificar este trigger na lista e no histórico (ex.: Tocar música, Buzina)."
+                tooltip="Nome curto para identificar este comando na lista e no histórico (ex.: Tocar música, Buzina)."
                 required
                 placeholder="Ex.: Play Music"
               />
@@ -142,7 +142,7 @@ export function VoiceTriggerModal({
               {(input) => (
                 <input.SelectInput
                   label="Ação executada"
-                  tooltip="Ação do bot que será executada quando a frase for reconhecida (tocar som, música, vídeo, ajustar volume, mover o bot ou falar via TTS)."
+                  tooltip="Ação do bot que será executada quando a frase for reconhecida (tocar som, música, vídeo, ajustar volume, mover o bot ou responder em voz alta)."
                   id="voice-trigger-action"
                 >
                   {voiceActions.map((action) => (
@@ -165,7 +165,7 @@ export function VoiceTriggerModal({
                         {(input) => (
                           <input.SelectInput
                             label="Som cadastrado"
-                            tooltip="Escolha qual efeito do Soundboard será reproduzido no canal quando o trigger disparar."
+                            tooltip="Escolha o som que o bot toca no canal ao reconhecer o comando."
                             id="voice-trigger-sound"
                             required
                           >

@@ -7,32 +7,32 @@ function swarmLabel(swarm: string): string {
       return "Buscando metadados";
     case "searching_peers":
     case "waiting_peers":
-      return "Buscando peers";
+      return "Buscando fontes do arquivo";
     case "connecting":
-      return "Conectando ao swarm";
+      return "Conectando às fontes";
     case "buffering":
-      return "Preenchendo buffer";
+      return "Carregando parte do arquivo";
     case "recovering":
       return "Recuperando conexão";
     case "temporarily_unavailable":
       return "Temporariamente indisponível";
     default:
-      return "Conectado ao swarm";
+      return "Conectado às fontes";
   }
 }
 
 function statusLabel(status: string): string {
   switch (status) {
     case "ready":
-      return "Pré-carregado";
+      return "Pronto para tocar";
     case "buffering":
-      return "Pré-carregando";
+      return "Preparando próxima mídia";
     case "preparing":
       return "Preparando";
     case "error":
-      return "Falha no pré-carregamento";
+      return "Não foi possível preparar a próxima mídia";
     default:
-      return "Pré-carregando";
+      return "Preparando próxima mídia";
   }
 }
 
@@ -58,7 +58,7 @@ export function PrefetchBadge({ itemId }: { itemId: string }) {
   return (
     <div
       className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums"
-      aria-label="Status do pré-carregamento"
+      aria-label="Preparação da próxima mídia"
     >
       <span
         className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${statusTone(prefetch.status)}`}
