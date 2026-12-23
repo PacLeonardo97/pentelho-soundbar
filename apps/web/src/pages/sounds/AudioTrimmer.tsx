@@ -186,13 +186,11 @@ export function AudioTrimmer({
             opacity={0.65}
           />
           {progress !== undefined && (
-            <line
-              x1={(progress / duration) * columns}
-              x2={(progress / duration) * columns}
-              y1={0}
-              y2={100}
-              stroke="white"
-              strokeWidth={0.5}
+            <rect
+              x={Math.min(columns - 0.75, (progress / duration) * columns)}
+              width={0.75}
+              height={100}
+              fill="white"
             />
           )}
         </svg>

@@ -71,10 +71,27 @@ pub async fn trim_audio(
     start_ms: u64,
     duration_ms: u64,
 ) -> AppResult<()> {
+    trim_audio_with(
+        super::streamforge_media::audio()?,
+        input,
+        output,
+        start_ms,
+        duration_ms,
+    )
+    .await
+}
+
+async fn trim_audio_with(
+    ffmpeg: &streamforge_rs::ffmpeg::Ffmpeg,
+    input: &Path,
+    output: &Path,
+    start_ms: u64,
+    duration_ms: u64,
+) -> AppResult<()> {
     use std::time::Duration;
     use streamforge_rs::ffmpeg::{AudioCodec, Container, Encode, VideoCodec};
 
-    super::streamforge_media::audio()?
+    ffmpeg
         .convert(
             input,
             output,
@@ -143,4 +160,45 @@ fn inspect_metadata(metadata: &Metadata, max_duration_seconds: u32) -> AppResult
         extension: matched.extension,
         mime_type: matched.mime_type,
     })
+}
+
+#[cfg(all(test, unix))]
+mod trim_failure_tests {
+    use super::trim_audio_with;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    use streamforge_rs::ffmpeg::{Config, Ffmpeg};
+
+    #[tokio::test]
+    async fn partial_encoder_output_is_never_published() {
+        let directory = tempfile::tempdir().unwrap();
+        let encoder = directory.path().join("fixture-ffmpeg");
+        let input = directory.path().join("input.wav");
+        let output = directory.path().join("output.m4a");
+        fs::write(&input, b"fixture input").unwrap();
+        fs::write(
+            &encoder,
+            br#"#!/bin/sh
+for output do :; done
+printf partial > "$output"
+printf partial-output-written >&2
+exit 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&encoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let ffmpeg = Ffmpeg::new(Config {
+            ffmpeg: encoder,
+            ..Config::default()
+        })
+        .unwrap();
+
+        assert!(
+            trim_audio_with(&ffmpeg, &input, &output, 0, 500)
+                .await
+                .is_err()
+        );
+        assert!(!output.exists());
+        assert_eq!(fs::read(&input).unwrap(), b"fixture input");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
 }

@@ -641,6 +641,9 @@ async fn soundboard_playback_enqueue_volume_validation_and_command_cooldown() {
 
     let (sound_id, _) = insert_wav_sound(&state, "clap", 60);
 
+    state.playback.set_volume(50);
+    state.playback.set_music_volume(0);
+
     // Non-existent and invalid sound IDs are rejected.
     let (status, _, _) = send_json(
         &app,
@@ -733,6 +736,40 @@ async fn soundboard_playback_enqueue_volume_validation_and_command_cooldown() {
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    assert_playback_rms(&state, &app, &cookie, sound_id).await;
+}
+
+async fn assert_playback_rms(state: &AppState, app: &axum::Router, cookie: &str, sound_id: i64) {
+    let queue = state.playback.queue_repo();
+    let (_, path) = insert_wav_sound(state, "reference", 100);
+    let reference = transcode_and_measure_rms(&path, 1.0).await.unwrap();
+    for music_volume in [0, 100] {
+        state.playback.set_music_volume(music_volume);
+        if music_volume == 100 {
+            let (status, _, _) = send_json(
+                app,
+                Method::POST,
+                "/api/playback/play",
+                Some(cookie),
+                Some(json!({ "soundId": sound_id })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        for _ in 0..if music_volume == 0 { 2 } else { 1 } {
+            let record = queue.take_next_audio().unwrap().unwrap();
+            let audio = resolve_record(state, &record).unwrap();
+            let rms = transcode_and_measure_rms(Path::new(&audio.input_source), audio.volume_gain)
+                .await
+                .unwrap();
+            assert!(
+                (0.25..0.35).contains(&(rms / reference)),
+                "gain: {}",
+                rms / reference
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -829,6 +866,12 @@ async fn sound_event_uses_persisted_gain_and_filters_channel() {
     let record = queue.take_next_audio().unwrap().expect("queued sound");
     assert_eq!(record.request.source, "event");
     let audio = resolve_record(&state, &record).expect("resolve");
+    let path = Path::new(&audio.input_source);
+    let reference = transcode_and_measure_rms(path, 1.0).await.unwrap();
+    let measured = transcode_and_measure_rms(path, audio.volume_gain)
+        .await
+        .unwrap();
+    assert!((0.15..0.25).contains(&(measured / reference)));
     assert!((audio.volume_gain - 0.2).abs() < 1e-9);
 }
 
@@ -853,6 +896,11 @@ async fn multipart_trim_persists_only_the_selected_audio() {
     let mut wav = generate_sine_wav(48_000, 15_000);
     // Silence the final five seconds so output content also confirms the seek.
     wav[44 + 48_000 * 2 * 10..].fill(0);
+    let mut unsupported = wav.clone();
+    unsupported[22..24].copy_from_slice(&9u16.to_le_bytes());
+    unsupported[28..32].copy_from_slice(&(48_000u32 * 18).to_le_bytes());
+    unsupported[32..34].copy_from_slice(&18u16.to_le_bytes());
+
     for (start, end, expected) in [
         ("0", "5000", StatusCode::OK),
         ("4001", "9001", StatusCode::OK),
@@ -862,11 +910,20 @@ async fn multipart_trim_persists_only_the_selected_audio() {
         ("9000", "8000", StatusCode::BAD_REQUEST),
         ("10000", "15001", StatusCode::BAD_REQUEST),
         ("10000", "", StatusCode::BAD_REQUEST),
+        ("0", "500", StatusCode::BAD_REQUEST),
+        ("0", "600", StatusCode::INTERNAL_SERVER_ERROR),
     ] {
         let mut body = format!(
             "--trim\r\nContent-Disposition: form-data; name=\"trim_start_ms\"\r\n\r\n{start}\r\n--trim\r\nContent-Disposition: form-data; name=\"file\"; filename=\"original.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
         ).into_bytes();
-        body.extend_from_slice(&wav);
+        if end == "600" {
+            state.db.with_conn(|conn| conn.execute_batch(
+                "CREATE TRIGGER reject_trim BEFORE INSERT ON sounds BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )).unwrap();
+        }
+        let repo = SoundboardRepository::new(state.db.clone());
+        let count = repo.list_sounds().unwrap().len();
+        body.extend_from_slice(if end == "500" { &unsupported } else { &wav });
         if !end.is_empty() {
             body.extend_from_slice(format!("\r\n--trim\r\nContent-Disposition: form-data; name=\"trim_end_ms\"\r\n\r\n{end}").as_bytes());
         }
@@ -903,6 +960,7 @@ async fn multipart_trim_persists_only_the_selected_audio() {
             std::fs::remove_file(path).unwrap();
         } else {
             assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+            assert_eq!(repo.list_sounds().unwrap().len(), count);
         }
     }
 }
