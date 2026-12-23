@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button, Slider } from "../../components/ui";
-
-let playing: HTMLAudioElement | undefined;
+import { claimPreview, releasePreview } from "./local-preview";
 
 export function SoundPreview({ source, volume }: { source: string | File; volume: number }) {
   const ref = useRef<HTMLAudioElement>(null);
+  const stop = useRef(() => ref.current?.pause()).current;
   const [active, setActive] = useState(false);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -20,12 +20,12 @@ export function SoundPreview({ source, volume }: { source: string | File; volume
 
     return () => {
       audio.pause();
-      if (playing === audio) playing = undefined;
+      releasePreview(stop);
       audio.removeAttribute("src");
       audio.load();
       if (typeof source !== "string") URL.revokeObjectURL(url);
     };
-  }, [source]);
+  }, [source, stop]);
 
   useEffect(() => {
     if (ref.current) ref.current.volume = volume / 100;
@@ -56,8 +56,7 @@ export function SoundPreview({ source, volume }: { source: string | File; volume
             return;
           }
 
-          playing?.pause();
-          playing = audio;
+          claimPreview(stop);
           setError(false);
           void audio.play().catch((cause: unknown) => {
             if (!(cause instanceof DOMException && cause.name === "AbortError")) setError(true);

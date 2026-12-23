@@ -844,3 +844,109 @@ async fn sound_delete_resumes_staged_file() {
     assert!(!staged.exists());
     assert!(repo.get_sound(id).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn multipart_trim_persists_only_the_selected_audio() {
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_admin(&app).await;
+    let mut wav = generate_sine_wav(48_000, 15_000);
+    // Silence the final five seconds so output content also confirms the seek.
+    wav[44 + 48_000 * 2 * 10..].fill(0);
+    for (start, end, expected) in [
+        ("0", "5000", StatusCode::OK),
+        ("4001", "9001", StatusCode::OK),
+        ("10000", "15000", StatusCode::OK),
+        ("-1", "1000", StatusCode::BAD_REQUEST),
+        ("8000", "8000", StatusCode::BAD_REQUEST),
+        ("9000", "8000", StatusCode::BAD_REQUEST),
+        ("10000", "15001", StatusCode::BAD_REQUEST),
+        ("10000", "", StatusCode::BAD_REQUEST),
+    ] {
+        let mut body = format!(
+            "--trim\r\nContent-Disposition: form-data; name=\"trim_start_ms\"\r\n\r\n{start}\r\n--trim\r\nContent-Disposition: form-data; name=\"file\"; filename=\"original.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        ).into_bytes();
+        body.extend_from_slice(&wav);
+        if !end.is_empty() {
+            body.extend_from_slice(format!("\r\n--trim\r\nContent-Disposition: form-data; name=\"trim_end_ms\"\r\n\r\n{end}").as_bytes());
+        }
+        body.extend_from_slice(b"\r\n--trim\r\nContent-Disposition: form-data; name=\"volume\"\r\n\r\n37\r\n--trim--\r\n");
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/sounds")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=trim")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+        let root = &state.env.storage.sounds_dir;
+        if status == StatusCode::OK {
+            let sound: Value = serde_json::from_slice(&bytes).unwrap();
+            let path = root.join(sound["stored_filename"].as_str().unwrap());
+            let info = soundbot_server::infrastructure::audio_probe::inspect_audio(&path, 20)
+                .await
+                .unwrap();
+            let rms = transcode_and_measure_rms(&path, 1.0).await.unwrap();
+            if start == "10000" {
+                assert!(rms < 5.0, "end of file should remain silent: {rms}");
+            } else {
+                assert!(rms > 100.0, "selected tone should remain audible: {rms}");
+            }
+            assert_eq!(info.duration_ms, 5000);
+            assert_eq!(sound["duration_ms"], 5000);
+            assert_eq!(sound["size_bytes"], std::fs::metadata(&path).unwrap().len());
+            assert_eq!(sound["volume"], 37);
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+            std::fs::remove_file(path).unwrap();
+        } else {
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn trimmer_accepts_each_supported_container() {
+    use soundbot_server::infrastructure::audio_probe::{inspect_audio, trim_audio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.wav");
+    std::fs::write(&input, generate_sine_wav(48_000, 900)).unwrap();
+    for (extension, encoder) in [
+        ("mp3", "libmp3lame"),
+        ("ogg", "libopus"),
+        ("wav", "pcm_s16le"),
+        ("flac", "flac"),
+        ("m4a", "aac"),
+    ] {
+        let source = dir.path().join(format!("input.{extension}"));
+        let result = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(&input)
+            .args(["-c:a", encoder])
+            .arg(&source)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            inspect_audio(&source, 2).await.unwrap().extension,
+            extension
+        );
+        let output = dir.path().join(format!("trimmed-{extension}.m4a"));
+        trim_audio(&source, &output, 123, 431).await.unwrap();
+        let info = inspect_audio(&output, 2).await.unwrap();
+        assert_eq!(info.extension, "m4a");
+        assert!(
+            info.duration_ms.abs_diff(431) <= 1,
+            "{extension}: {}",
+            info.duration_ms
+        );
+    }
+}

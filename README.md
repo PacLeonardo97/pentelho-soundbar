@@ -19,9 +19,9 @@
 
 ---
 
-Para testar a biblioteca de sons, abra **Soundboard → Enviar som**, selecione dois arquivos e ajuste o nome e o volume de cada um. Use a prévia local antes de enviar. Na tabela, altere o volume de um som, recarregue a página e confira o valor. A transmissão usa o volume individual combinado com o volume global do Soundboard. O volume da música é independente.
+Para testar a biblioteca de sons, abra **Soundboard → Enviar som**, selecione dois arquivos e ajuste o nome e o volume de cada um. Selecione o trecho arrastando os marcadores sobre a forma de onda ou digitando os limites em milissegundos. Use **Reproduzir trecho** para ouvir a seleção e **Restaurar intervalo** para voltar ao arquivo completo. Cada arquivo tem um recorte independente. Na tabela, altere o volume de um som, recarregue a página e confira o valor. A transmissão usa o volume individual combinado com o volume global do Soundboard. O volume da música é independente.
 
-O endpoint `POST /api/sounds` aceita multipart com `file` e, opcionalmente, `name` e `volume` (inteiro de 0 a 100), em qualquer ordem. Sem esses campos, o backend usa o nome do arquivo sem a extensão e volume 50.
+O endpoint `POST /api/sounds` aceita multipart com `file` e, opcionalmente, `name` e `volume` (inteiro de 0 a 100), em qualquer ordem. Sem esses campos, o backend usa o nome do arquivo sem a extensão e volume 50. Para recortar, envie juntos `trim_start_ms` e `trim_end_ms`, com `0 ≤ início < fim ≤ duração original`. O backend grava o trecho em M4A/AAC e mede os metadados do resultado. Sem limites de recorte, o arquivo mantém o formato original.
 
 Para investigar arquivos órfãos, execute `python3 scripts/list-orphan-sounds.py CAMINHO_DO_SQLITE DIRETORIO_DOS_SONS` sobre uma cópia consistente do armazenamento. O comando apenas lista candidatos. Arquivos `.sound-delete-<id>` podem indicar uma exclusão interrompida. Se o registro ainda existir, repetir a exclusão conclui a operação. Se o registro já tiver sido removido, revise o arquivo antes de qualquer intervenção.
 

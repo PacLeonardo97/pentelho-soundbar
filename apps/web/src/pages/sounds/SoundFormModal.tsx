@@ -1,17 +1,26 @@
 import type { Sound } from "@soundbot/shared";
 import { useSelector } from "@tanstack/react-form";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { z } from "zod";
 
 import { Modal } from "../../components/Modal";
 import { Alert, Button, FileInput, Slider, TextField } from "../../components/ui";
 import { useAppForm } from "../../forms/form";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
+import { type AudioRange, AudioTrimmer } from "./AudioTrimmer";
 import { SoundPreview } from "./SoundPreview";
 
-type Entry = { file?: File; name: string; volume: number; error?: string };
+type Entry = {
+  id: string;
+  range?: AudioRange;
+  file?: File;
+  name: string;
+  volume: number;
+  error?: string;
+};
 
 const entrySchema = z.object({
+  id: z.string(),
   name: z
     .string()
     .trim()
@@ -22,10 +31,13 @@ const entrySchema = z.object({
 
 export function SoundFormModal({ sound, onClose }: { sound?: Sound; onClose: () => void }) {
   const change = useResourceMutation();
+  const nextId = useRef(0);
   const [sending, setSending] = useState(false);
   const form = useAppForm({
     defaultValues: {
-      entries: (sound ? [{ name: sound.name, volume: sound.volume }] : []) as Entry[],
+      entries: (sound
+        ? [{ id: String(sound.id), name: sound.name, volume: sound.volume }]
+        : []) as Entry[],
     },
     validators: { onSubmit: z.object({ entries: z.array(entrySchema).min(1) }) },
     onSubmit: async ({ value }) => {
@@ -40,6 +52,11 @@ export function SoundFormModal({ sound, onClose }: { sound?: Sound; onClose: () 
               body.append("name", entry.name.trim());
               body.append("volume", String(entry.volume));
               body.append("file", entry.file);
+              if (entry.range) {
+                body.append("trim_start_ms", String(entry.range.start));
+                body.append("trim_end_ms", String(entry.range.end));
+              }
+
               await change.mutateAsync({ path: "/sounds", method: "POST", body });
             } else if (sound) {
               await change.mutateAsync({
@@ -92,6 +109,7 @@ export function SoundFormModal({ sound, onClose }: { sound?: Sound; onClose: () 
               form.setFieldValue("entries", (current) => [
                 ...current,
                 ...files.map((file) => ({
+                  id: String(nextId.current++),
                   file,
                   name: file.name.replace(/\\.[^.]+$/, "").slice(0, 100),
                   volume: 50,
@@ -102,7 +120,7 @@ export function SoundFormModal({ sound, onClose }: { sound?: Sound; onClose: () 
         )}
         {entries.map((entry, index) => (
           <fieldset
-            key={index}
+            key={entry.id}
             disabled={sending}
             className="grid gap-2 rounded border border-slate-600 p-3"
           >
@@ -128,11 +146,21 @@ export function SoundFormModal({ sound, onClose }: { sound?: Sound; onClose: () 
                 </label>
               )}
             </form.Field>
-            {(entry.file || sound) && (
-              <SoundPreview
-                source={entry.file ?? `/api/sounds/${sound?.id}/stream`}
+            {entry.file ? (
+              <AudioTrimmer
+                file={entry.file}
                 volume={entry.volume}
+                range={entry.range}
+                onChange={(range) =>
+                  form.setFieldValue("entries", (current) =>
+                    current.map((item) => (item.id === entry.id ? { ...item, range } : item)),
+                  )
+                }
               />
+            ) : (
+              sound && (
+                <SoundPreview source={`/api/sounds/${sound.id}/stream`} volume={entry.volume} />
+              )
             )}
             {entry.error && <Alert tone="error">{entry.error}</Alert>}
             {!sound && (
