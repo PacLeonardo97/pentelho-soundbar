@@ -1,3 +1,5 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
+
 import type {
   VideoHistoryItem,
   VideoItem,
@@ -10,14 +12,19 @@ import { videoRequest } from "../types/video";
 import { api, DEBUG } from "./api";
 
 const pageQuery = (page: number, limit = 20) => `page=${page}&limit=${limit}`;
+const targetParam = (target?: VideoMediaTarget) =>
+  target ? `&target=${encodeURIComponent(target)}` : "";
 
 export const videoApi = {
   library: (page: number, signal?: AbortSignal) =>
     api<VideoList<VideoItem>>(`/videos?${pageQuery(page)}`, "GET", undefined, { signal }),
-  history: (page: number, signal?: AbortSignal) =>
-    api<VideoList<VideoHistoryItem>>(`/videos/history?${pageQuery(page)}`, "GET", undefined, {
-      signal,
-    }),
+  history: (page: number, signal?: AbortSignal, target?: VideoMediaTarget) =>
+    api<VideoList<VideoHistoryItem>>(
+      `/videos/history?${pageQuery(page)}${targetParam(target)}`,
+      "GET",
+      undefined,
+      { signal },
+    ),
   search: (provider: VideoProvider, query: string, page: number, signal?: AbortSignal) =>
     api<VideoList<VideoItem>>(
       `/videos/search?provider=${provider}&q=${encodeURIComponent(query)}&${pageQuery(page)}`,
@@ -37,19 +44,29 @@ export const videoApi = {
       repeat: status.repeat ?? "off",
     };
   },
-  queue: (page: number, signal?: AbortSignal) =>
-    api<VideoList<VideoQueueItem>>(`/videos/queue?${pageQuery(page, 100)}`, "GET", undefined, {
-      signal,
-    }),
-  play: (video: VideoItem) => api("/videos/player/play", "POST", videoRequest(video)),
-  enqueue: (video: VideoItem) => api("/videos/queue", "POST", videoRequest(video)),
+  queue: (page: number, signal?: AbortSignal, target?: VideoMediaTarget) =>
+    api<VideoList<VideoQueueItem>>(
+      `/videos/queue?${pageQuery(page, 100)}${targetParam(target)}`,
+      "GET",
+      undefined,
+      { signal },
+    ),
+  play: (video: VideoItem, target?: VideoMediaTarget) =>
+    api(
+      "/videos/player/play",
+      "POST",
+      target ? { ...videoRequest(video), target } : videoRequest(video),
+    ),
+  enqueue: (video: VideoItem, target?: VideoMediaTarget) =>
+    api("/videos/queue", "POST", target ? { ...videoRequest(video), target } : videoRequest(video)),
   update: (id: string, title: string, description: string) =>
     api(`/videos/${encodeURIComponent(id)}`, "PATCH", { title, description }),
   remove: (id: string) => api(`/videos/${encodeURIComponent(id)}`, "DELETE"),
   control: (action: string, body?: unknown) => api(`/videos/player/${action}`, "POST", body),
   reorder: (ids: string[]) => api("/videos/queue/reorder", "PATCH", { ids }),
   removeQueue: (id: string) => api(`/videos/queue/${encodeURIComponent(id)}`, "DELETE"),
-  clearQueue: () => api("/videos/queue", "DELETE"),
+  clearQueue: (target?: VideoMediaTarget) =>
+    api(target ? `/videos/queue?target=${encodeURIComponent(target)}` : "/videos/queue", "DELETE"),
 };
 
 type UploadOptions = {

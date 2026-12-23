@@ -70,12 +70,12 @@ impl HistoryRepository {
             conn.execute(
                 "INSERT INTO history ( \
                     id, category, action, status, title, resource_id, queue_item_id, \
-                    correlation_id, requested_by, requested_name, source, channel_id, \
-                    provider, error_message, metadata_json, created_at, started_at, \
-                    completed_at, updated_at \
+                    correlation_id, requested_by, requested_name, source, target_adapter, \
+                    channel_id, provider, error_message, metadata_json, created_at, \
+                    started_at, completed_at, updated_at \
                  ) VALUES ( \
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                    ?16, ?17, ?18, ?19 \
+                    ?16, ?17, ?18, ?19, ?20 \
                  )",
                 params![
                     id,
@@ -89,6 +89,7 @@ impl HistoryRepository {
                     input.requested_by,
                     requested_name,
                     input.source.as_str(),
+                    input.target_adapter.as_str(),
                     input.channel_id,
                     input.provider,
                     error_message,
@@ -166,6 +167,9 @@ impl HistoryRepository {
     ) -> AppResult<PaginatedResponse<HistoryEntry>> {
         let cat = filter.category.map(HistoryCategory::as_str);
         let status = filter.status.map(HistoryStatus::as_str);
+        let target = filter
+            .target_adapter
+            .map(crate::domain::history::MediaTarget::as_str);
 
         self.db.with_conn(|conn| {
             let total: i64 = conn.query_row(
@@ -177,7 +181,8 @@ impl HistoryRepository {
                    AND (?5 IS NULL OR requested_by = ?5) \
                    AND (?6 IS NULL OR correlation_id = ?6) \
                    AND (?7 IS NULL OR created_at >= ?7) \
-                   AND (?8 IS NULL OR created_at <= ?8)",
+                   AND (?8 IS NULL OR created_at <= ?8) \
+                   AND (?9 IS NULL OR target_adapter = ?9)",
                 params![
                     cat,
                     filter.action,
@@ -187,6 +192,7 @@ impl HistoryRepository {
                     filter.correlation_id,
                     filter.from,
                     filter.to,
+                    target,
                 ],
                 |row| row.get(0),
             )?;
@@ -197,9 +203,9 @@ impl HistoryRepository {
 
             let mut stmt = conn.prepare(
                 "SELECT id, category, action, status, title, resource_id, queue_item_id, \
-                        correlation_id, requested_by, requested_name, source, channel_id, \
-                        provider, error_message, metadata_json, created_at, started_at, \
-                        completed_at, updated_at \
+                        correlation_id, requested_by, requested_name, source, target_adapter, \
+                        channel_id, provider, error_message, metadata_json, created_at, \
+                        started_at, completed_at, updated_at \
                  FROM history \
                  WHERE (?1 IS NULL OR category = ?1) \
                    AND (?2 IS NULL OR action = ?2) \
@@ -209,8 +215,9 @@ impl HistoryRepository {
                    AND (?6 IS NULL OR correlation_id = ?6) \
                    AND (?7 IS NULL OR created_at >= ?7) \
                    AND (?8 IS NULL OR created_at <= ?8) \
+                   AND (?9 IS NULL OR target_adapter = ?9) \
                  ORDER BY created_at DESC, id DESC \
-                 LIMIT ?9 OFFSET ?10",
+                 LIMIT ?10 OFFSET ?11",
             )?;
 
             let entries = stmt
@@ -224,6 +231,7 @@ impl HistoryRepository {
                         filter.correlation_id,
                         filter.from,
                         filter.to,
+                        target,
                         limit_i64,
                         offset_i64,
                     ],
@@ -240,9 +248,9 @@ impl HistoryRepository {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, category, action, status, title, resource_id, queue_item_id, \
-                        correlation_id, requested_by, requested_name, source, channel_id, \
-                        provider, error_message, metadata_json, created_at, started_at, \
-                        completed_at, updated_at \
+                        correlation_id, requested_by, requested_name, source, target_adapter, \
+                        channel_id, provider, error_message, metadata_json, created_at, \
+                        started_at, completed_at, updated_at \
                  FROM history \
                  WHERE correlation_id = ?1 \
                  ORDER BY created_at ASC, id ASC",
@@ -287,14 +295,15 @@ fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
     let requested_by: String = row.get(8)?;
     let requested_name: Option<String> = row.get(9)?;
     let source: String = row.get(10)?;
-    let channel_id: Option<String> = row.get(11)?;
-    let provider: Option<String> = row.get(12)?;
-    let error_message: Option<String> = row.get(13)?;
-    let metadata_json: String = row.get(14)?;
-    let created_at: String = row.get(15)?;
-    let started_at: Option<String> = row.get(16)?;
-    let completed_at: Option<String> = row.get(17)?;
-    let updated_at: String = row.get(18)?;
+    let target_adapter: String = row.get(11)?;
+    let channel_id: Option<String> = row.get(12)?;
+    let provider: Option<String> = row.get(13)?;
+    let error_message: Option<String> = row.get(14)?;
+    let metadata_json: String = row.get(15)?;
+    let created_at: String = row.get(16)?;
+    let started_at: Option<String> = row.get(17)?;
+    let completed_at: Option<String> = row.get(18)?;
+    let updated_at: String = row.get(19)?;
 
     let metadata: Value =
         serde_json::from_str(&metadata_json).unwrap_or_else(|_| Value::Object(Map::new()));
@@ -320,6 +329,7 @@ fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
         requested_by,
         requested_name,
         source,
+        target_adapter,
         channel_id,
         provider,
         error_message,

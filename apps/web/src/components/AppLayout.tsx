@@ -2,6 +2,7 @@ import {
   Activity,
   AudioLines,
   Command,
+  Headphones,
   HeartPulse,
   History,
   LogOut,
@@ -22,6 +23,7 @@ import { cx } from "../lib/class-names";
 import { Commands } from "../pages/commands";
 import { Dashboard } from "../pages/dashboard";
 import { Diagnostics } from "../pages/diagnostics";
+import { Discord } from "../pages/discord";
 import { History as HistoryList } from "../pages/history";
 import { Music } from "../pages/music";
 import { Settings as SettingsView } from "../pages/settings";
@@ -51,6 +53,7 @@ const navGroups = [
     label: "TeamSpeak",
     items: [
       ["/teamspeak", "Conexão ao TeamSpeak", Users],
+      ["/discord", "Discord", Headphones],
       ["/commands", "Comandos", Command],
       ["/voice-triggers", "Comandos de voz", Mic2],
     ],
@@ -391,6 +394,7 @@ export function AppLayout() {
             <Route path="/commands" element={<Commands />} />
             <Route path="/voice-triggers" element={<VoiceTriggers />} />
             <Route path="/teamspeak" element={<TeamSpeak />} />
+            <Route path="/discord" element={<Discord />} />
             <Route path="/history" element={<HistoryList />} />
             <Route path="/diagnostics" element={<Diagnostics />} />
             <Route path="/settings" element={<SettingsView />} />

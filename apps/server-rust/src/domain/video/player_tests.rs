@@ -425,7 +425,11 @@ async fn attach_pipeline(
 ) -> String {
     let video:VideoItem=serde_json::from_value(json!({"id":Uuid::new_v4().to_string(),"title":"fixture","description":"","provider":"local","mimeType":"video/mp4","duration":60.0,"sizeBytes":0,"width":160,"height":120,"fps":24.0,"thumbnailUrl":"","createdAt":"","sourceUrl":null})).expect("video");
     state.video_player.start(video.clone());
-    let history = record_video_history_start(state, &video);
+    let history = record_video_history_start(
+        state,
+        &video,
+        crate::domain::history::MediaTarget::TeamSpeak,
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let controls = super::super::pipeline::spawn_pipeline(
         state.clone(),

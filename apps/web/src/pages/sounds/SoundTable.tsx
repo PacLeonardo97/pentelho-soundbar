@@ -1,4 +1,4 @@
-import type { Sound } from "@soundbot/shared";
+import type { MediaTarget, Sound } from "@soundbot/shared";
 import { Headphones, Pencil, Radio, Trash2 } from "lucide-react";
 import { Fragment, useState } from "react";
 
@@ -6,13 +6,13 @@ import { Alert, Button, Slider } from "../../components/ui";
 import { useResourceMutation } from "../../hooks/useResourceMutation";
 import { SoundPreview } from "./SoundPreview";
 
-function SoundVolume({ sound }: { sound: Sound }) {
+function SoundVolume({ sound, target }: { sound: Sound; target: MediaTarget }) {
   const [draft, setDraft] = useState<number>();
   const change = useResourceMutation();
   const commit = (value: number) => {
     if (value === sound.volume || change.isPending) return;
     change.mutate(
-      { path: `/sounds/${sound.id}`, method: "PATCH", body: { volume: value } },
+      { path: `/sounds/${sound.id}`, method: "PATCH", body: { volume: value, target } },
       { onSettled: () => setDraft(undefined) },
     );
   };
@@ -36,10 +36,12 @@ function SoundVolume({ sound }: { sound: Sound }) {
 
 export function SoundTable({
   sounds,
+  target = "teamspeak",
   onEdit,
   onDelete,
 }: {
   sounds: Sound[];
+  target?: MediaTarget;
   onEdit: (sound: Sound) => void;
   onDelete: (sound: Sound) => void;
 }) {
@@ -75,7 +77,7 @@ export function SoundTable({
                     : `${Math.ceil(sound.size_bytes / 1024)} KB`}
                 </td>
                 <td className="p-2">
-                  <SoundVolume sound={sound} />
+                  <SoundVolume key={`${sound.id}-${target}`} sound={sound} target={target} />
                 </td>
                 <td className="p-2">
                   <div className="flex gap-1">
@@ -99,7 +101,7 @@ export function SoundTable({
                         play.mutate({
                           path: "/playback/play",
                           method: "POST",
-                          body: { soundId: sound.id },
+                          body: { soundId: sound.id, target },
                         })
                       }
                     >

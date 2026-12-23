@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod auth;
 pub mod diagnostics;
+pub mod discord;
 pub mod events;
 pub mod health;
 pub mod history;

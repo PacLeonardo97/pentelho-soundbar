@@ -112,11 +112,14 @@ export interface VideoPlaybackStatus {
   torrent?: TorrentMetrics;
 }
 
-export type VideoQueueItem = { id: string; video: VideoItem };
+export type MediaTarget = "teamspeak" | "discord" | "web";
+export type VideoMediaTarget = "teamspeak" | "web";
+export type VideoQueueItem = { id: string; video: VideoItem; targetAdapter?: MediaTarget };
 export type MediaQueueKind = "sound" | "music" | "video";
 export interface UnifiedQueueItem {
   id: string;
   kind: MediaQueueKind;
+  targetAdapter?: MediaTarget;
   title: string;
   provider?: VideoProvider | "soundboard" | "youtube_music" | "spotify";
   durationMs: number | null;
@@ -134,6 +137,7 @@ export type VideoHistoryItem = {
   playedAt: string;
   status: "playing" | "completed" | "stopped" | "error";
   requestedBy: string;
+  targetAdapter?: MediaTarget;
   error?: string;
 };
 
@@ -151,6 +155,7 @@ export interface ActivityHistoryEntry {
   requested_by: string;
   requested_name: string | null;
   source: string;
+  target_adapter?: MediaTarget | string;
   channel_id?: string | null;
   provider?: string | null;
   status: string;

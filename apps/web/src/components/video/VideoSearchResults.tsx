@@ -1,3 +1,5 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
+
 import { useVideoResults } from "../../features/video/hooks";
 import { videoProvider, videoResolution, videoSize, videoTime } from "../../types/video";
 import { Alert, CountBadge, Empty, Panel, SectionHeading } from "../ui";
@@ -24,8 +26,8 @@ function ResultsSkeleton() {
   );
 }
 
-export function VideoSearchResults() {
-  const model = useVideoResults();
+export function VideoSearchResults({ target = "teamspeak" }: { target?: VideoMediaTarget }) {
+  const model = useVideoResults(target);
   const data = model.results.data;
 
   return (

@@ -1,3 +1,4 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 
@@ -26,7 +27,7 @@ function usePage(name: string) {
   ] as const;
 }
 
-export function useVideoLibrary() {
+export function useVideoLibrary(target: VideoMediaTarget = "teamspeak") {
   const [page, setPage] = usePage("libraryPage");
   const library = useQuery({
     queryKey: queryKeys.videoLibrary(page),
@@ -36,23 +37,23 @@ export function useVideoLibrary() {
     staleTime: 15000,
   });
 
-  return { ...useVideoActions(), library, page, setPage };
+  return { ...useVideoActions(target), library, page, setPage };
 }
 
-export function useVideoHistory() {
+export function useVideoHistory(target?: VideoMediaTarget) {
   const [historyPage, setHistoryPage] = usePage("historyPage");
   const history = useQuery({
-    queryKey: queryKeys.videoHistory(historyPage),
-    queryFn: ({ signal }) => videoApi.history(historyPage, signal),
+    queryKey: queryKeys.videoHistory(historyPage, target),
+    queryFn: ({ signal }) => videoApi.history(historyPage, signal, target),
     placeholderData: keepPreviousData,
     retry: false,
     staleTime: 15000,
   });
 
-  return { ...useVideoActions(), history, historyPage, setHistoryPage };
+  return { ...useVideoActions(target ?? "teamspeak"), history, historyPage, setHistoryPage };
 }
 
-export function useVideoResults() {
+export function useVideoResults(target: VideoMediaTarget = "teamspeak") {
   const [params] = useSearchParams();
   const [searchPage, setSearchPage] = usePage("searchPage");
   const query = params.get("q") ?? "";
@@ -66,14 +67,20 @@ export function useVideoResults() {
     staleTime: 30000,
   });
 
-  return { ...useVideoActions(), results, hasSearched: Boolean(query), searchPage, setSearchPage };
+  return {
+    ...useVideoActions(target),
+    results,
+    hasSearched: Boolean(query),
+    searchPage,
+    setSearchPage,
+  };
 }
 
-export function useVideoQueue() {
-  const unified = useMediaQueue();
+export function useVideoQueue(target: VideoMediaTarget = "teamspeak") {
+  const unified = useMediaQueue(target);
 
   return {
-    ...useVideoActions(),
+    ...useVideoActions(target),
     queue: unified.queue,
     busy: unified.busy,
     moveQueue: unified.moveQueue,

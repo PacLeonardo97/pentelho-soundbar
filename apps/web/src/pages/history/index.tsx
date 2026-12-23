@@ -4,14 +4,24 @@ import { useSearchParams } from "react-router-dom";
 
 import { ActivityStatusBadge } from "../../components/history/ActivityStatusBadge";
 import { HistorySourceLink } from "../../components/HistorySourceLink";
+import { SelectField } from "../../components/SelectField";
 import { Alert, Button, Empty, PageHeader, Panel } from "../../components/ui";
 import { useApi } from "../../hooks/useApi";
+import { mediaTargetLabel } from "../../lib/media-target";
+
+const TARGET_FILTER_OPTIONS = [
+  ["", "Tudo"],
+  ["teamspeak", "TeamSpeak"],
+  ["discord", "Discord"],
+  ["web", "Web"],
+] as const;
 
 export function History() {
   const [params, setParams] = useSearchParams();
   const requested = Number(params.get("page") ?? 1);
   const page = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
   const kind = params.get("kind") ?? "";
+  const target = params.get("target") ?? "";
   const setPage = (next: number) =>
     setParams((current) => {
       const updated = new URLSearchParams(current);
@@ -28,13 +38,24 @@ export function History() {
 
       return updated;
     });
+  const setTarget = (value: string) =>
+    setParams((current) => {
+      const updated = new URLSearchParams(current);
+      updated.delete("page");
+      if (value) updated.set("target", value);
+      else updated.delete("target");
+
+      return updated;
+    });
+  const queryParams = new URLSearchParams({ page: String(page), limit: "20" });
+  if (kind) queryParams.set("kind", kind);
+  if (target) queryParams.set("target", target);
+
   const {
     data: response,
     isPending,
     error,
-  } = useApi<PaginatedResponse<ActivityHistoryEntry>>(
-    `/history?page=${page}&limit=20${kind ? `&kind=${encodeURIComponent(kind)}` : ""}`,
-  );
+  } = useApi<PaginatedResponse<ActivityHistoryEntry>>(`/history?${queryParams.toString()}`);
   const data = response?.data ?? [];
   const categories = new Set(data.map((item) => item.kind));
   const groups = [
@@ -44,6 +65,20 @@ export function History() {
   return (
     <>
       <PageHeader title="Histórico" description="Veja o que foi reproduzido e por quem." />
+      <div className="mb-4 max-w-xs">
+        <SelectField
+          id="history-target-filter"
+          label="Destino"
+          value={target}
+          onChange={(event) => setTarget(event.target.value)}
+        >
+          {TARGET_FILTER_OPTIONS.map(([value, label]) => (
+            <option key={value || "all"} value={value}>
+              {label}
+            </option>
+          ))}
+        </SelectField>
+      </div>
       <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filtrar histórico">
         {[
           ["", "Todos"],
@@ -106,6 +141,7 @@ export function History() {
                             }`}
                       </span>
                       <small className="text-xs text-slate-500">
+                        {mediaTargetLabel(item.target_adapter)} ·{" "}
                         {item.source === "teamspeak"
                           ? `TeamSpeak${item.command_name ? ` · /pentelho ${item.command_name}` : ""}`
                           : item.source === "web"

@@ -1,3 +1,4 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
@@ -27,8 +28,8 @@ function ProcessingState({ video }: { video: VideoItem }) {
   );
 }
 
-export function VideoLibrary() {
-  const model = useVideoLibrary();
+export function VideoLibrary({ target = "teamspeak" }: { target?: VideoMediaTarget }) {
+  const model = useVideoLibrary(target);
   const [editing, setEditing] = useState<VideoItem | null>(null);
   const [videoToDelete, setVideoToDelete] = useState<VideoItem | null>(null);
 

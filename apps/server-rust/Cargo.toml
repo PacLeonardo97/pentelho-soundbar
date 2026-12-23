@@ -29,8 +29,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 scrypt = { version = "0.12", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
+serenity = { version = "0.12.5", default-features = false, features = ["cache", "client", "gateway", "model", "rustls_backend", "voice"] }
 sha1 = "0.11"
 sha2 = "0.11"
+songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "rustls", "serenity", "tungstenite"] }
 subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.45", features = ["full"] }

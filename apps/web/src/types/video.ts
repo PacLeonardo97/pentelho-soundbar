@@ -1,4 +1,4 @@
-import type { TorrentMetrics } from "@soundbot/shared";
+import type { MediaTarget, TorrentMetrics, VideoMediaTarget } from "@soundbot/shared";
 export type VideoProvider = "local" | "youtube" | "torrent";
 export type VideoSearchProvider = Exclude<VideoProvider, "torrent">;
 export type VideoState =
@@ -31,6 +31,7 @@ export interface VideoStatus {
   position: number;
   duration: number | null;
   volume: number;
+  volumesByTarget?: Record<VideoMediaTarget, number>;
   viewers: number | null;
   resolution: string;
   fps: number;
@@ -44,6 +45,7 @@ export interface VideoStatus {
 export interface VideoQueueItem {
   id: string;
   video: VideoItem;
+  targetAdapter?: MediaTarget;
 }
 
 export interface VideoHistoryItem {
@@ -52,6 +54,7 @@ export interface VideoHistoryItem {
   playedAt: string;
   status: "playing" | "completed" | "stopped" | "error";
   requestedBy: string;
+  targetAdapter?: MediaTarget;
   error?: string;
 }
 

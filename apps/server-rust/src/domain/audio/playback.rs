@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::domain::audio::clock::AudioFrameClock;
+use crate::domain::history::MediaTarget;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::repositories::music::MusicRepository;
 use crate::infrastructure::repositories::queue::{
@@ -55,8 +56,49 @@ pub struct PlaybackItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_name: Option<String>,
     pub source: String,
+    #[serde(default)]
+    pub target_adapter: MediaTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterVolumeMap {
+    pub teamspeak: u8,
+    pub discord: u8,
+    pub web: u8,
+}
+
+impl AdapterVolumeMap {
+    #[must_use]
+    pub const fn uniform(value: u8) -> Self {
+        let clamped = if value > 100 { 100 } else { value };
+        Self {
+            teamspeak: clamped,
+            discord: clamped,
+            web: clamped,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(&self, target: MediaTarget) -> u8 {
+        match target {
+            MediaTarget::TeamSpeak => self.teamspeak,
+            MediaTarget::Discord => self.discord,
+            MediaTarget::Web => self.web,
+        }
+    }
+
+    pub fn set(&mut self, target: MediaTarget, value: u8) -> u8 {
+        let clamped = value.min(100);
+        match target {
+            MediaTarget::TeamSpeak => self.teamspeak = clamped,
+            MediaTarget::Discord => self.discord = clamped,
+            MediaTarget::Web => self.web = clamped,
+        }
+        clamped
+    }
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -66,6 +108,8 @@ pub struct PlaybackStatus {
     pub progress_ms: u64,
     pub volume: u8,
     pub music_volume: u8,
+    pub sound_volumes: AdapterVolumeMap,
+    pub music_volumes: AdapterVolumeMap,
     pub paused: bool,
     pub repeat: RepeatMode,
 }
@@ -74,8 +118,8 @@ struct PlaybackInner {
     current: Option<PlaybackItem>,
     previous: Vec<PlaybackItem>,
     progress_ms: u64,
-    volume: u8,
-    music_volume: u8,
+    sound_volumes: AdapterVolumeMap,
+    music_volumes: AdapterVolumeMap,
     paused: bool,
     repeat: RepeatMode,
     cooldowns: HashMap<String, Instant>,
@@ -92,14 +136,42 @@ pub struct PlaybackManager {
 
 impl PlaybackManager {
     pub fn new(db: Database, volume: u8, music_volume: u8) -> Self {
+        let mut sound_volumes = AdapterVolumeMap::uniform(volume);
+        let mut music_volumes = AdapterVolumeMap::uniform(music_volume);
+        if let Ok(rows) = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT media_kind, target_adapter, volume FROM adapter_volumes \
+                 WHERE media_kind IN ('sound', 'music')",
+            )?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(mapped)
+        }) {
+            for (kind, target_raw, vol_raw) in rows {
+                let target = MediaTarget::from_str_lossy(&target_raw);
+                let vol = u8::try_from(vol_raw.clamp(0, 100)).unwrap_or(50);
+                if kind == "sound" {
+                    sound_volumes.set(target, vol);
+                } else if kind == "music" {
+                    music_volumes.set(target, vol);
+                }
+            }
+        }
         Self {
             db,
             inner: Arc::new(RwLock::new(PlaybackInner {
                 current: None,
                 previous: Vec::new(),
                 progress_ms: 0,
-                volume: volume.min(100),
-                music_volume: music_volume.min(100),
+                sound_volumes,
+                music_volumes,
                 paused: false,
                 repeat: RepeatMode::Off,
                 cooldowns: HashMap::new(),
@@ -122,11 +194,31 @@ impl PlaybackManager {
         PlaybackStatus {
             current: guard.current.clone(),
             progress_ms: guard.progress_ms,
-            volume: guard.volume,
-            music_volume: guard.music_volume,
+            volume: guard.sound_volumes.teamspeak,
+            music_volume: guard.music_volumes.teamspeak,
+            sound_volumes: guard.sound_volumes,
+            music_volumes: guard.music_volumes,
             paused: guard.paused,
             repeat: guard.repeat,
         }
+    }
+
+    #[must_use]
+    pub fn sound_volume_for(&self, target: MediaTarget) -> u8 {
+        self.inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sound_volumes
+            .get(target)
+    }
+
+    #[must_use]
+    pub fn music_volume_for(&self, target: MediaTarget) -> u8 {
+        self.inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .music_volumes
+            .get(target)
     }
 
     pub fn enqueue_sound(
@@ -137,6 +229,25 @@ impl PlaybackManager {
         requested_name: Option<String>,
         source: String,
     ) -> AppResult<PlaybackItem> {
+        self.enqueue_sound_for(
+            sound_id,
+            command_id,
+            requested_by,
+            requested_name,
+            source,
+            MediaTarget::TeamSpeak,
+        )
+    }
+
+    pub fn enqueue_sound_for(
+        &self,
+        sound_id: i64,
+        command_id: Option<i64>,
+        requested_by: String,
+        requested_name: Option<String>,
+        source: String,
+        target_adapter: MediaTarget,
+    ) -> AppResult<PlaybackItem> {
         let item = PlaybackItem {
             id: Uuid::now_v7().to_string(),
             sound_id,
@@ -145,11 +256,13 @@ impl PlaybackManager {
             requested_by: requested_by.clone(),
             requested_name: requested_name.clone(),
             source: source.clone(),
+            target_adapter,
             title: None,
         };
         let record = MediaQueueRecord {
             id: item.id.clone(),
             kind: "sound".to_owned(),
+            target_adapter,
             resource_id: Some(sound_id.to_string()),
             provider: Some("soundboard".to_owned()),
             payload: json!({ "soundId": sound_id }),
@@ -176,6 +289,23 @@ impl PlaybackManager {
         requested_name: Option<String>,
         source: String,
     ) -> AppResult<PlaybackItem> {
+        self.enqueue_music_for(
+            music_id,
+            requested_by,
+            requested_name,
+            source,
+            MediaTarget::TeamSpeak,
+        )
+    }
+
+    pub fn enqueue_music_for(
+        &self,
+        music_id: i64,
+        requested_by: String,
+        requested_name: Option<String>,
+        source: String,
+        target_adapter: MediaTarget,
+    ) -> AppResult<PlaybackItem> {
         let item = PlaybackItem {
             id: Uuid::now_v7().to_string(),
             sound_id: 0,
@@ -184,11 +314,13 @@ impl PlaybackManager {
             requested_by: requested_by.clone(),
             requested_name: requested_name.clone(),
             source: source.clone(),
+            target_adapter,
             title: None,
         };
         let record = MediaQueueRecord {
             id: item.id.clone(),
             kind: "music".to_owned(),
+            target_adapter,
             resource_id: Some(music_id.to_string()),
             provider: None,
             payload: json!({ "musicId": music_id }),
@@ -276,22 +408,54 @@ impl PlaybackManager {
     }
 
     pub fn set_volume(&self, volume: u8) -> u8 {
-        let clamped = volume.min(100);
-        let mut guard = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.volume = clamped;
+        self.set_volume_for(MediaTarget::TeamSpeak, volume)
+    }
+
+    pub fn set_volume_for(&self, target: MediaTarget, volume: u8) -> u8 {
+        let clamped = {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.sound_volumes.set(target, volume)
+        };
+        let _ = self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO adapter_volumes (media_kind, target_adapter, volume, updated_at) \
+                 VALUES ('sound', ?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+                 ON CONFLICT(media_kind, target_adapter) DO UPDATE SET \
+                   volume = excluded.volume, \
+                   updated_at = excluded.updated_at",
+                params![target.as_str(), i64::from(clamped)],
+            )?;
+            Ok(())
+        });
         clamped
     }
 
     pub fn set_music_volume(&self, volume: u8) -> u8 {
-        let clamped = volume.min(100);
-        let mut guard = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.music_volume = clamped;
+        self.set_music_volume_for(MediaTarget::TeamSpeak, volume)
+    }
+
+    pub fn set_music_volume_for(&self, target: MediaTarget, volume: u8) -> u8 {
+        let clamped = {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.music_volumes.set(target, volume)
+        };
+        let _ = self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO adapter_volumes (media_kind, target_adapter, volume, updated_at) \
+                 VALUES ('music', ?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+                 ON CONFLICT(media_kind, target_adapter) DO UPDATE SET \
+                   volume = excluded.volume, \
+                   updated_at = excluded.updated_at",
+                params![target.as_str(), i64::from(clamped)],
+            )?;
+            Ok(())
+        });
         clamped
     }
 
@@ -362,6 +526,7 @@ pub struct ResolvedAudio {
     pub duration_ms: u64,
     pub volume_gain: f64,
     pub is_music: bool,
+    pub target_adapter: MediaTarget,
 }
 
 /// Computes the linear `FFmpeg` volume gain (`0.0..=1.0`) for a soundboard sound
@@ -535,12 +700,16 @@ pub fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<
             .ok_or_else(|| AppError::not_found("Som não encontrado"))?;
         let path = state.env.storage.sounds_dir.join(&sound.stored_filename);
         assert_scoped_path(&state.env.storage.sounds_dir, &path)?;
-        let global_vol = state.playback.status().volume;
-        let volume_gain = effective_sound_gain(global_vol, sound.volume);
+        let global_vol = state.playback.sound_volume_for(record.target_adapter);
+        let effective_sound_vol = repo
+            .get_sound_volume_for(sound.id, record.target_adapter)?
+            .unwrap_or(sound.volume);
+        let volume_gain = effective_sound_gain(global_vol, effective_sound_vol);
         tracing::info!(
             sound_id = sound.id,
             sound_name = %sound.name,
-            sound_volume = sound.volume,
+            target = %record.target_adapter,
+            sound_volume = effective_sound_vol,
             global_volume = global_vol,
             effective_gain = volume_gain,
             "resolved soundboard item volume for audio playback"
@@ -554,12 +723,14 @@ pub fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<
                 requested_by: record.request.requested_by.clone(),
                 requested_name: record.request.requested_name.clone(),
                 source: record.request.source.clone(),
+                target_adapter: record.target_adapter,
                 title: Some(sound.name),
             },
             input_source: path.to_string_lossy().into_owned(),
             duration_ms: u64::try_from(sound.duration_ms.unwrap_or(0).max(0)).unwrap_or(0),
             volume_gain,
             is_music: false,
+            target_adapter: record.target_adapter,
         });
     }
 
@@ -572,7 +743,7 @@ pub fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<
     let track = repo
         .get_track(music_id)?
         .ok_or_else(|| AppError::not_found("Faixa de música não encontrada"))?;
-    let vol = state.playback.status().music_volume;
+    let vol = state.playback.music_volume_for(record.target_adapter);
     let volume_gain = f64::from(vol.min(100)) / 100.0;
     Ok(ResolvedAudio {
         item: PlaybackItem {
@@ -583,12 +754,14 @@ pub fn resolve_record(state: &AppState, record: &MediaQueueRecord) -> AppResult<
             requested_by: record.request.requested_by.clone(),
             requested_name: record.request.requested_name.clone(),
             source: record.request.source.clone(),
+            target_adapter: record.target_adapter,
             title: Some(track.title),
         },
         input_source: track.url,
         duration_ms: u64::try_from(track.duration_ms.unwrap_or(0).max(0)).unwrap_or(0),
         volume_gain,
         is_music: true,
+        target_adapter: record.target_adapter,
     })
 }
 
@@ -631,6 +804,7 @@ fn record_audio_history(
                 requested_by: audio.item.requested_by.clone(),
                 requested_name: audio.item.requested_name.clone(),
                 source,
+                target_adapter: audio.target_adapter,
                 channel_id,
                 provider: track.as_ref().map(|t| t.provider.clone()),
                 error_message: error.map(str::to_owned),
@@ -680,6 +854,7 @@ fn record_audio_history(
             requested_by: audio.item.requested_by.clone(),
             requested_name: audio.item.requested_name.clone(),
             source,
+            target_adapter: audio.target_adapter,
             channel_id,
             provider: Some("soundboard".to_owned()),
             error_message: error.map(str::to_owned),

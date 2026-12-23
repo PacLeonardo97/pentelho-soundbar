@@ -6,7 +6,9 @@ use axum::{Json, Router};
 use serde_json::Value;
 
 use crate::app::AppState;
-use crate::domain::history::{HistoryCategory, HistoryEntry, HistoryFilter, HistoryStatus};
+use crate::domain::history::{
+    HistoryCategory, HistoryEntry, HistoryFilter, HistoryStatus, MediaTarget,
+};
 use crate::infrastructure::repositories::history::HistoryRepository;
 use crate::shared::error::AppResult;
 use crate::shared::pagination::{PaginatedResponse, Pagination};
@@ -27,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         ("provider" = Option<String>, Query, description = "Optional provider filter"),
         ("status" = Option<String>, Query, description = "Optional status filter"),
         ("requestedBy" = Option<String>, Query, description = "Optional requester filter"),
+        ("target" = Option<String>, Query, description = "Optional playback target filter (all, teamspeak, discord, web)"),
         ("correlationId" = Option<String>, Query, description = "Optional correlation UUID filter"),
         ("from" = Option<String>, Query, description = "Optional ISO-8601 UTC lower bound"),
         ("to" = Option<String>, Query, description = "Optional ISO-8601 UTC upper bound")
@@ -47,6 +50,12 @@ pub async fn list_history(
         Some(raw) if !raw.trim().is_empty() => Some(raw.parse::<HistoryStatus>()?),
         _ => None,
     };
+    let target_adapter = match query.get("target").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case("all") => {
+            Some(raw.parse::<MediaTarget>()?)
+        }
+        _ => None,
+    };
 
     let filter = HistoryFilter {
         category,
@@ -63,6 +72,7 @@ pub async fn list_history(
             .get("requestedBy")
             .cloned()
             .filter(|s| !s.trim().is_empty()),
+        target_adapter,
         correlation_id: query
             .get("correlationId")
             .cloned()

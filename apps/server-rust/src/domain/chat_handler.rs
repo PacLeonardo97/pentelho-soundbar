@@ -211,12 +211,18 @@ async fn handle_chat_message(
                 .into_iter()
                 .find(|s| s.name.to_ascii_lowercase().contains(&query));
             if let Some(sound) = matched {
-                match state.playback.enqueue_sound(
+                let target = if discord {
+                    crate::domain::history::MediaTarget::Discord
+                } else {
+                    crate::domain::history::MediaTarget::TeamSpeak
+                };
+                match state.playback.enqueue_sound_for(
                     sound.id,
                     None,
                     sender_uid.to_owned(),
                     Some(invoker_name.to_owned()),
                     if discord { "api" } else { "teamspeak" }.to_owned(),
+                    target,
                 ) {
                     Ok(_) => Some(format!("Adicionado à fila: {}", sound.name)),
                     Err(err) => Some(format!("Erro ao reproduzir: {err}")),
@@ -464,12 +470,18 @@ async fn handle_chat_message(
             {
                 return Some(err.to_string());
             }
-            match state.playback.enqueue_sound(
+            let target = if discord {
+                crate::domain::history::MediaTarget::Discord
+            } else {
+                crate::domain::history::MediaTarget::TeamSpeak
+            };
+            match state.playback.enqueue_sound_for(
                 cmd.sound_id,
                 Some(cmd.id),
                 sender_uid.to_owned(),
                 Some(invoker_name.to_owned()),
                 if discord { "api" } else { "chat" }.to_owned(),
+                target,
             ) {
                 Ok(_) => None,
                 Err(err) => Some(format!("Erro ao executar comando: {err}")),

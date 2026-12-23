@@ -1,11 +1,12 @@
+import type { MediaTarget } from "@soundbot/shared";
 import { Heart, ListPlus, Play } from "lucide-react";
 
 import { useMusicResults } from "../../features/music/hooks";
 import { formatDuration } from "../../types/music";
 import { Button, CountBadge, Empty, Panel, SectionHeading } from "../ui";
 
-export function MusicResults() {
-  const model = useMusicResults();
+export function MusicResults({ target = "teamspeak" }: { target?: MediaTarget }) {
+  const model = useMusicResults(target);
 
   return (
     <Panel aria-labelledby="music-results-title">

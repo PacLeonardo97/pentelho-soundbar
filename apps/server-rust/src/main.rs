@@ -67,8 +67,13 @@ async fn run_server() -> anyhow::Result<()> {
         state.clone(),
     );
 
-    // Start Audio/Music Playback Worker (automatically consumes queued sounds & music and streams Opus to TS).
+    // Start Audio/Music Playback Worker (automatically consumes queued sounds & music and streams Opus to TS/Browser/Discord).
     PlaybackManager::spawn_worker(state.clone());
+
+    // Start official Discord Gateway + DAVE voice adapter when DISCORD_BOT_TOKEN is configured.
+    let discord_env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    let discord_cfg = soundbot_server::config::discord::DiscordConfig::from_env(&discord_env);
+    state.discord.spawn_gateway(state.clone(), discord_cfg);
 
     // Start Auto-Channel Manager loop (polls ServerQuery and moves bot to the channel with most users).
     AutoChannelManager::spawn_loop(state.clone());
@@ -97,6 +102,7 @@ async fn run_server() -> anyhow::Result<()> {
         .await?;
 
     state.torrent.shutdown().await;
+    state.discord.shutdown().await;
     let _ = state.teamspeak.disconnect().await;
     tracing::info!("soundbot-server (Rust) shut down cleanly");
     Ok(())
