@@ -1,4 +1,4 @@
-import type { UnifiedQueueItem } from "@soundbot/shared";
+import type { MediaTarget, UnifiedQueueItem } from "@soundbot/shared";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { queueApi } from "../../lib/queue-api";
@@ -6,19 +6,19 @@ import { useFeatureUI } from "../../state/feature-ui";
 
 const mutationKey = ["queue-operation"];
 
-export function useMediaQueue() {
+export function useMediaQueue(target?: MediaTarget) {
   const client = useQueryClient();
   const busy = useIsMutating({ mutationKey }) > 0;
   const query = useQuery({
-    queryKey: ["/queue"],
+    queryKey: target ? ["/queue", target] : ["/queue"],
     queryFn: async ({ signal }) => {
-      const first = await queueApi.list(1, signal);
+      const first = await queueApi.list(1, signal, target);
       const items = [...first.data];
 
       for (let next = 2; next <= first.meta.totalPages; next++) {
         signal.throwIfAborted();
 
-        const more = await queueApi.list(next, signal);
+        const more = await queueApi.list(next, signal, target);
         items.push(...more.data);
       }
 
@@ -66,9 +66,14 @@ export function useMediaQueue() {
     queue: query.data ?? [],
     busy,
     moveQueue: (items: UnifiedQueueItem[]) =>
-      run(() => queueApi.reorder(items.map((item) => item.id))),
+      run(() =>
+        queueApi.reorder(
+          items.map((item) => item.id),
+          target,
+        ),
+      ),
     removeQueue: (id: string) => run(() => queueApi.remove(id), true),
-    clearQueue: () => run(queueApi.clear, true),
-    shuffleQueue: () => run(queueApi.shuffle),
+    clearQueue: () => run(() => queueApi.clear(target), true),
+    shuffleQueue: () => run(() => queueApi.shuffle(target)),
   };
 }

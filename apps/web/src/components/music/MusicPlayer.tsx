@@ -1,3 +1,4 @@
+import type { MediaTarget } from "@soundbot/shared";
 import {
   AudioLines,
   ListMusic,
@@ -190,14 +191,30 @@ function MediaTransport({
   );
 }
 
+function nextRepeatMode(current?: "off" | "one" | "all") {
+  const mode = current ?? "off";
+
+  return repeatModes[(repeatModes.indexOf(mode) + 1) % repeatModes.length];
+}
+
+function playbackAriaLabel(active: boolean, paused: boolean) {
+  if (!active) return "Parado";
+
+  return paused ? "Pausado" : "Reproduzindo";
+}
+
 export function MusicPlayer({
   headingId = "music-player-title",
   description = "Controle a mídia transmitida no canal do TeamSpeak.",
+  target = "teamspeak",
+  volumeMode = "music",
 }: {
   headingId?: string;
   description?: string;
+  target?: MediaTarget;
+  volumeMode?: "music" | "sound";
 }) {
-  const model = useMusicPlayer();
+  const model = useMusicPlayer(target);
   const video = useVideoStatus();
   const audioCurrent = model.status?.current ?? null;
   const videoCurrent = !audioCurrent ? (video.status?.currentVideo ?? null) : null;
@@ -208,9 +225,7 @@ export function MusicPlayer({
 
   const onRepeat = () => {
     if (videoCurrent) {
-      const currentRepeat = video.status?.repeat ?? "off";
-      const next = repeatModes[(repeatModes.indexOf(currentRepeat) + 1) % repeatModes.length];
-      void video.control("repeat", { repeat: next });
+      void video.control("repeat", { repeat: nextRepeatMode(video.status?.repeat) });
 
       return;
     }
@@ -229,7 +244,7 @@ export function MusicPlayer({
             "mt-2 size-2.5 shrink-0 rounded-full",
             activeDotTone(videoCurrent ? video.status : undefined, audioCurrent),
           )}
-          aria-label={active ? (isPaused ? "Pausado" : "Reproduzindo") : "Parado"}
+          aria-label={playbackAriaLabel(active, isPaused)}
         />
       </SectionHeading>
       <ActiveMediaCard
@@ -256,7 +271,7 @@ export function MusicPlayer({
         </Button>
       </div>
       <div className="grid gap-5 border-t border-[#2d3b50] pt-5 sm:grid-cols-[minmax(0,1fr)_minmax(130px,165px)]">
-        <MusicVolume />
+        <MusicVolume target={target} mode={volumeMode} />
         <MusicSeek enabled={seekEnabled} seek={onSeek} inputId={`${headingId}-seek`} />
       </div>
     </Panel>

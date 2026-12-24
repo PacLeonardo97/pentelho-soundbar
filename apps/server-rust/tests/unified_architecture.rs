@@ -60,6 +60,7 @@ fn unified_history_supports_all_categories_transitions_idempotency_and_correlati
                 requested_by: "user-1".to_owned(),
                 requested_name: Some("Leonardo".to_owned()),
                 source: HistorySource::Voice,
+                target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
                 channel_id: Some("42".to_owned()),
                 provider: Some("youtube_music".to_owned()),
                 error_message: None,
@@ -82,6 +83,7 @@ fn unified_history_supports_all_categories_transitions_idempotency_and_correlati
             requested_by: "user-1".to_owned(),
             requested_name: Some("Leonardo".to_owned()),
             source: HistorySource::Voice,
+            target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
             channel_id: Some("42".to_owned()),
             provider: Some("youtube_music".to_owned()),
             error_message: None,
@@ -191,6 +193,7 @@ fn queue_manager_operations_and_videos_duration_ms_roundtrip() {
     let rec1 = MediaQueueRecord {
         id: id1.clone(),
         kind: "music".to_owned(),
+        target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
         resource_id: Some("10".to_owned()),
         provider: Some("youtube".to_owned()),
         payload: json!({ "musicId": 10 }),
@@ -207,6 +210,7 @@ fn queue_manager_operations_and_videos_duration_ms_roundtrip() {
     let rec2 = MediaQueueRecord {
         id: id2.clone(),
         kind: "video".to_owned(),
+        target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
         resource_id: Some("vid-1".to_owned()),
         provider: Some("local".to_owned()),
         payload: json!({ "id": "vid-1", "title": "Clip", "durationMs": 42_500 }),

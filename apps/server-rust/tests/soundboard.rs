@@ -1047,3 +1047,52 @@ exit 1
     assert_eq!(fs::read(&input).unwrap(), b"fixture input");
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
 }
+
+#[tokio::test]
+async fn discord_chat_uses_existing_soundboard_commands_and_queue() {
+    use std::num::NonZeroU64;
+
+    use soundbot_server::domain::chat_handler::handle_discord_chat_message;
+
+    let (state, _dir) = test_state();
+    let app = build_router(state.clone());
+    let cookie = login_admin(&app).await;
+    let (sound_id, _) = insert_wav_sound(&state, "Buzina", 37);
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/commands",
+        Some(&cookie),
+        Some(json!({
+            "name": "Buzina",
+            "trigger": "buzina",
+            "sound_id": sound_id,
+            "permission": "admin"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let guild = NonZeroU64::new(123).unwrap();
+    let user = NonZeroU64::new(456).unwrap();
+    let prefix = state.settings.application().prefix;
+    let command = format!("{prefix} buzina");
+    let reply = handle_discord_chat_message(&state, guild, user, "Fixture", &command, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.contains("permissão"));
+    let queue = state.playback.queue_repo();
+    assert!(queue.take_next_audio().unwrap().is_none());
+
+    handle_discord_chat_message(&state, guild, user, "Fixture", &command, true)
+        .await
+        .unwrap();
+    let record = queue.take_next_audio().unwrap().unwrap();
+    assert_eq!(record.request.source, "api");
+    assert_eq!(record.request.requested_by, "discord:123:456");
+    let audio = resolve_record(&state, &record).unwrap();
+    assert_eq!(audio.item.sound_id, sound_id);
+    assert!(
+        (audio.volume_gain - effective_sound_gain(state.playback.status().volume, 37)).abs() < 1e-9
+    );
+}

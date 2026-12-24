@@ -34,6 +34,41 @@ pub enum VideoPlayerState {
     Error,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoAdapterVolumeMap {
+    pub teamspeak: u8,
+    pub web: u8,
+}
+
+impl VideoAdapterVolumeMap {
+    #[must_use]
+    pub const fn uniform(value: u8) -> Self {
+        let clamped = if value > 100 { 100 } else { value };
+        Self {
+            teamspeak: clamped,
+            web: clamped,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(&self, target: crate::domain::history::MediaTarget) -> u8 {
+        match target {
+            crate::domain::history::MediaTarget::Web => self.web,
+            _ => self.teamspeak,
+        }
+    }
+
+    pub fn set(&mut self, target: crate::domain::history::MediaTarget, value: u8) -> u8 {
+        let clamped = value.min(100);
+        match target {
+            crate::domain::history::MediaTarget::Web => self.web = clamped,
+            _ => self.teamspeak = clamped,
+        }
+        clamped
+    }
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoPlaybackStatus {
@@ -43,6 +78,7 @@ pub struct VideoPlaybackStatus {
     pub position: f64,
     pub duration: Option<f64>,
     pub volume: u8,
+    pub volumes_by_target: VideoAdapterVolumeMap,
     pub viewers: usize,
     pub resolution: String,
     pub fps: u32,
@@ -69,6 +105,7 @@ pub struct VideoPlayerService {
 
 impl VideoPlayerService {
     pub fn new(available: bool, volume: u8) -> Self {
+        let clamped = volume.min(100);
         Self {
             inner: Arc::new(RwLock::new(VideoPlaybackStatus {
                 state: VideoPlayerState::Idle,
@@ -76,7 +113,8 @@ impl VideoPlayerService {
                 current_video: None,
                 position: 0.0,
                 duration: None,
-                volume: volume.min(100),
+                volume: clamped,
+                volumes_by_target: VideoAdapterVolumeMap::uniform(clamped),
                 viewers: 0,
                 resolution: format!("{VIDEO_DEFAULT_WIDTH}x{VIDEO_DEFAULT_HEIGHT}"),
                 fps: VIDEO_DEFAULT_FPS,
@@ -86,6 +124,31 @@ impl VideoPlayerService {
                 torrent: None,
             })),
             session: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn load_persisted_volumes(&self, db: &crate::infrastructure::db::Database) {
+        if let Ok(rows) = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT target_adapter, volume FROM adapter_volumes WHERE media_kind = 'video'",
+            )?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(mapped)
+        }) {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (target_raw, vol_raw) in rows {
+                let target = crate::domain::history::MediaTarget::from_str_lossy(&target_raw);
+                let vol = u8::try_from(vol_raw.clamp(0, 100)).unwrap_or(50);
+                guard.volumes_by_target.set(target, vol);
+            }
+            guard.volume = guard.volumes_by_target.teamspeak;
         }
     }
 
@@ -116,12 +179,27 @@ impl VideoPlayerService {
     /// Resolves the media source, starts the platform-agnostic `StreamForge` WebRTC VP8+Opus
     /// pipeline, publishes the session for browser/app consumers, and attaches `TeamSpeak` 6
     /// as an independent, fault-isolated output adapter.
-    #[allow(clippy::too_many_lines)]
     pub async fn start_broadcast(
         &self,
         state: &AppState,
-        mut video: VideoItem,
+        video: VideoItem,
     ) -> AppResult<VideoPlaybackStatus> {
+        self.start_broadcast_for(state, video, crate::domain::history::MediaTarget::TeamSpeak)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn start_broadcast_for(
+        &self,
+        state: &AppState,
+        mut video: VideoItem,
+        target: crate::domain::history::MediaTarget,
+    ) -> AppResult<VideoPlaybackStatus> {
+        if target == crate::domain::history::MediaTarget::Discord {
+            return Err(AppError::bad_request(
+                "Transmissão de vídeo não é suportada no Discord",
+            ));
+        }
         if !state.settings.application().video_enabled {
             return Err(AppError::service_unavailable(
                 "Transmissão de vídeo desativada nas configurações",
@@ -146,6 +224,7 @@ impl VideoPlayerService {
             guard.seekable = video.duration > 0.0;
             guard.position = 0.0;
             guard.viewers = 0;
+            guard.volume = guard.volumes_by_target.get(target);
             guard.state = VideoPlayerState::Connecting;
             guard.torrent.clone_from(&initial_torrent_metrics);
         }
@@ -199,7 +278,7 @@ impl VideoPlayerService {
                 }
             }
         }
-        let history_id = record_video_history_start(state, &video);
+        let history_id = record_video_history_start(state, &video, target);
 
         let publisher = Arc::new(WebRtcPublisher::new(IceConfig::from_env(&state.env)));
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -325,9 +404,46 @@ impl VideoPlayerService {
     }
 
     pub async fn set_volume(&self, state: &AppState, volume: u8) -> AppResult<VideoPlaybackStatus> {
+        self.set_volume_for(
+            state,
+            volume,
+            crate::domain::history::MediaTarget::TeamSpeak,
+        )
+        .await
+    }
+
+    pub async fn set_volume_for(
+        &self,
+        state: &AppState,
+        volume: u8,
+        target: crate::domain::history::MediaTarget,
+    ) -> AppResult<VideoPlaybackStatus> {
+        if target == crate::domain::history::MediaTarget::Discord {
+            return Err(AppError::bad_request(
+                "Transmissão de vídeo não é suportada no Discord",
+            ));
+        }
         if volume > 100 {
             return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
         }
+        {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.volumes_by_target.set(target, volume);
+        }
+        let _ = state.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO adapter_volumes (media_kind, target_adapter, volume, updated_at) \
+                 VALUES ('video', ?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+                 ON CONFLICT(media_kind, target_adapter) DO UPDATE SET \
+                   volume = excluded.volume, \
+                   updated_at = excluded.updated_at",
+                rusqlite::params![target.as_str(), i64::from(volume)],
+            )?;
+            Ok(())
+        });
         self.control(state, super::pipeline::Control::Volume(volume))
             .await
     }
@@ -760,7 +876,11 @@ const fn map_video_state(state: VideoPlayerState) -> crate::domain::now_playing:
     }
 }
 
-fn record_video_history_start(state: &AppState, video: &VideoItem) -> String {
+fn record_video_history_start(
+    state: &AppState,
+    video: &VideoItem,
+    target_adapter: crate::domain::history::MediaTarget,
+) -> String {
     let history_repo =
         crate::infrastructure::repositories::history::HistoryRepository::new(state.db.clone());
     let video_val = serde_json::to_value(video).unwrap_or_else(|_| json!({ "title": video.title }));
@@ -778,6 +898,7 @@ fn record_video_history_start(state: &AppState, video: &VideoItem) -> String {
         requested_by: "web".to_owned(),
         requested_name: Some("admin".to_owned()),
         source: crate::domain::history::HistorySource::Web,
+        target_adapter,
         channel_id: state.teamspeak.status().channel_id,
         provider: Some(video.provider.clone()),
         error_message: None,

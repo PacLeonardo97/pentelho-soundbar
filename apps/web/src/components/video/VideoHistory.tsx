@@ -1,4 +1,7 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
+
 import { useVideoHistory } from "../../features/video/hooks";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { videoProvider, videoTime } from "../../types/video";
 import { HistorySourceLink } from "../HistorySourceLink";
 import { CountBadge, Empty, Panel, SectionHeading } from "../ui";
@@ -6,8 +9,8 @@ import { VideoActions } from "./VideoActions";
 import { VideoPagination } from "./VideoPagination";
 import { VideoThumbnail } from "./VideoThumbnail";
 
-export function VideoHistory() {
-  const model = useVideoHistory();
+export function VideoHistory({ target = "teamspeak" }: { target?: VideoMediaTarget }) {
+  const model = useVideoHistory(target);
   const data = model.history.data;
 
   return (
@@ -34,7 +37,7 @@ export function VideoHistory() {
                   {item.video.title}
                 </strong>
                 <p className="mt-1 text-xs text-slate-400">
-                  {videoProvider(item.video.provider)} ·{" "}
+                  {mediaTargetLabel(item.targetAdapter)} · {videoProvider(item.video.provider)} ·{" "}
                   {item.video.provider === "torrent" && !item.video.duration
                     ? "Duração indisponível"
                     : videoTime(item.video.duration)}{" "}

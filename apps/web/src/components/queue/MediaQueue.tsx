@@ -1,4 +1,4 @@
-import type { UnifiedQueueItem } from "@soundbot/shared";
+import type { MediaTarget, UnifiedQueueItem } from "@soundbot/shared";
 import { ArrowDown, ArrowUp, AudioLines, GripVertical, ListMusic, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -61,8 +61,14 @@ function ItemVisual({ item }: { item: UnifiedQueueItem }) {
   );
 }
 
-export function MediaQueue({ id = "media-queue-title" }: { id?: string }) {
-  const model = useMediaQueue();
+export function MediaQueue({
+  id = "media-queue-title",
+  target,
+}: {
+  id?: string;
+  target?: MediaTarget;
+}) {
+  const model = useMediaQueue(target);
   const dragged = useRef<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearPending, setClearPending] = useState(false);

@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::app::AppState;
+use crate::domain::history::MediaTarget;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::repositories::queue::{
     MAX_UNIFIED_QUEUE_SIZE, MediaQueueRecord, MediaQueueRepository,
@@ -64,6 +65,14 @@ impl QueueManager {
         self.repo.list(pagination)
     }
 
+    pub fn list_for(
+        &self,
+        pagination: Pagination,
+        target: Option<MediaTarget>,
+    ) -> AppResult<PaginatedResponse<Value>> {
+        self.repo.list_for(pagination, target)
+    }
+
     pub fn remove(&self, state: &AppState, id: &str) -> AppResult<Option<MediaQueueRecord>> {
         let removed = self.repo.remove(id)?;
         broadcast_queue_changed(state);
@@ -71,19 +80,40 @@ impl QueueManager {
     }
 
     pub fn reorder(&self, state: &AppState, ids: &[String]) -> AppResult<()> {
-        self.repo.reorder(ids)?;
+        self.reorder_for(state, ids, None)
+    }
+
+    pub fn reorder_for(
+        &self,
+        state: &AppState,
+        ids: &[String],
+        target: Option<MediaTarget>,
+    ) -> AppResult<()> {
+        self.repo.reorder_for(ids, target)?;
         broadcast_queue_changed(state);
         Ok(())
     }
 
     pub fn shuffle(&self, state: &AppState) -> AppResult<()> {
-        self.repo.shuffle()?;
+        self.shuffle_for(state, None)
+    }
+
+    pub fn shuffle_for(&self, state: &AppState, target: Option<MediaTarget>) -> AppResult<()> {
+        self.repo.shuffle_for(target)?;
         broadcast_queue_changed(state);
         Ok(())
     }
 
     pub fn clear(&self, state: &AppState) -> AppResult<Vec<MediaQueueRecord>> {
-        let cleared = self.repo.clear()?;
+        self.clear_for(state, None)
+    }
+
+    pub fn clear_for(
+        &self,
+        state: &AppState,
+        target: Option<MediaTarget>,
+    ) -> AppResult<Vec<MediaQueueRecord>> {
+        let cleared = self.repo.clear_for(target)?;
         broadcast_queue_changed(state);
         Ok(cleared)
     }

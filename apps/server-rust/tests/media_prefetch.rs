@@ -74,6 +74,7 @@ async fn prefetches_only_first_queued_item_while_active_and_resyncs_on_reorder()
                 &MediaQueueRecord {
                     id: qid.clone(),
                     kind: "video".to_owned(),
+                    target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
                     resource_id: Some(video.id.clone()),
                     provider: Some(video.provider.clone()),
                     payload: json!(video),

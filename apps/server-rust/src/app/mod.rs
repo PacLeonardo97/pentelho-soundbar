@@ -21,13 +21,14 @@ use crate::domain::video::player::VideoPlayerService;
 use crate::domain::voice::service::VoiceTriggerService;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::diagnostics::DiagnosticsService;
+use crate::infrastructure::discord::{DiscordAudioAdapter, DiscordManager};
 use crate::infrastructure::repositories::settings::SettingsService;
 use crate::infrastructure::teamspeak::audio_adapter::TeamSpeakAudioAdapter;
 use crate::infrastructure::teamspeak::client::TeamSpeakManager;
 use crate::infrastructure::teamspeak::video_adapter::TeamSpeakVideoAdapter;
 use crate::interfaces::http::{
-    audio, auth, diagnostics, events, health, history, middleware, music, now_playing, queue,
-    settings, soundboard, teamspeak, video, voice_triggers,
+    audio, auth, diagnostics, discord, events, health, history, middleware, music, now_playing,
+    queue, settings, soundboard, teamspeak, video, voice_triggers,
 };
 use crate::interfaces::ws::{self, WsEnvelope};
 use crate::shared::error::AppResult;
@@ -43,6 +44,7 @@ pub struct AppState {
     pub auth: AuthService,
     pub settings: SettingsService,
     pub teamspeak: TeamSpeakManager,
+    pub discord: DiscordManager,
     pub auto_channel: AutoChannelManager,
     pub queue: QueueManager,
     pub playback: PlaybackManager,
@@ -79,13 +81,16 @@ impl AppState {
         let app_cfg = settings.application();
         let auto_channel = AutoChannelManager::new(&settings.auto_channel());
         let teamspeak = TeamSpeakManager::new();
+        let discord = DiscordManager::new();
         let queue = QueueManager::new(db.clone());
         let playback = PlaybackManager::new(db.clone(), app_cfg.volume, app_cfg.music_volume);
         let now_playing = NowPlayingService::new();
         let media_audio = AudioDistributor::new();
         media_audio.register(Arc::new(TeamSpeakAudioAdapter::new(teamspeak.clone())));
         media_audio.register(Arc::new(BrowserAudioAdapter::new(now_playing.clone())));
+        media_audio.register(Arc::new(DiscordAudioAdapter::new(discord.clone())));
         let video_player = VideoPlayerService::new(app_cfg.video_enabled, app_cfg.music_volume);
+        video_player.load_persisted_volumes(&db);
         let torrent = TorrentEngine::new(db.clone());
         let _ = torrent.restore_dht_nodes();
         let prefetch = MediaPrefetchService::new();
@@ -111,6 +116,7 @@ impl AppState {
             auth,
             settings,
             teamspeak,
+            discord,
             auto_channel,
             queue,
             playback,
@@ -281,6 +287,9 @@ impl AppState {
         now_playing::apply_video_answer,
         now_playing::add_video_ice_candidate,
         now_playing::remove_video_viewer,
+        discord::get_status,
+        discord::join_channel,
+        discord::leave_channel,
     ),
     components(schemas(
         health::HealthResponse,
@@ -319,6 +328,10 @@ impl AppState {
         now_playing::BrowserVideoOfferResponse,
         now_playing::BrowserVideoAnswerRequest,
         now_playing::BrowserVideoIceRequest,
+        discord::DiscordJoinBody,
+        crate::infrastructure::discord::DiscordStatus,
+        crate::infrastructure::discord::DiscordGuildInfo,
+        crate::infrastructure::discord::DiscordVoiceChannelInfo,
     )),
     info(
         title = "SoundBot API (Rust)",
@@ -338,6 +351,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(queue::routes())
         .merge(soundboard::routes())
         .merge(teamspeak::routes())
+        .merge(discord::routes())
         .merge(audio::routes())
         .merge(music::routes())
         .merge(video::routes())

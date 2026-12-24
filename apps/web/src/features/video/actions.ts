@@ -1,3 +1,4 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { videoApi } from "../../lib/video-api";
@@ -5,7 +6,7 @@ import { useFeatureUI } from "../../state/feature-ui";
 import type { VideoItem, VideoQueueItem } from "../../types/video";
 
 const mutationKey = ["video-operation"];
-export function useVideoActions() {
+export function useVideoActions(target: VideoMediaTarget = "teamspeak") {
   const client = useQueryClient();
   const busy = useIsMutating({ mutationKey }) > 0;
   const mutation = useMutation({
@@ -45,11 +46,15 @@ export function useVideoActions() {
     run,
     play: (video: VideoItem) =>
       run(
-        () => videoApi.play(video),
+        () => videoApi.play(video, target),
         ["/videos/player", "/videos/history", "/videos/queue", "/queue"],
       ),
     enqueue: (video: VideoItem) =>
-      run(() => videoApi.enqueue(video), ["/queue", "/videos/queue"], "Vídeo adicionado à fila."),
+      run(
+        () => videoApi.enqueue(video, target),
+        ["/queue", "/videos/queue"],
+        "Vídeo adicionado à fila.",
+      ),
     control: (action: string, body?: unknown) =>
       run(
         () => videoApi.control(action, body),
@@ -71,6 +76,6 @@ export function useVideoActions() {
     moveQueue: (items: VideoQueueItem[]) =>
       run(() => videoApi.reorder(items.map((item) => item.id)), ["/queue", "/videos/queue"]),
     removeQueue: (id: string) => run(() => videoApi.removeQueue(id), ["/queue", "/videos/queue"]),
-    clearQueue: () => run(videoApi.clearQueue, ["/queue", "/videos/queue"]),
+    clearQueue: () => run(() => videoApi.clearQueue(target), ["/queue", "/videos/queue"]),
   };
 }

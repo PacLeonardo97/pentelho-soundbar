@@ -108,6 +108,25 @@ impl AudioAdapterSlot {
     }
 }
 
+/// Selection of output destinations for a playback session.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum AudioTargets<'a> {
+    /// Send the shared session to every connected output.
+    #[default]
+    Connected,
+    /// Restrict delivery to the named adapters once the caller authorizes the destination.
+    Only(&'a [&'a str]),
+}
+
+impl AudioTargets<'_> {
+    fn includes(self, adapter: &str) -> bool {
+        match self {
+            Self::Connected => true,
+            Self::Only(names) => names.contains(&adapter),
+        }
+    }
+}
+
 /// Non-blocking, fault-isolated fan-out distributor delivering Opus frames to N independent
 /// output adapters, each backed by its own bounded queue and worker task.
 #[derive(Clone, Default)]
@@ -196,6 +215,11 @@ impl AudioDistributor {
     /// Slow consumers drop frames on their own bounded queue; fast consumers and the
     /// playback clock are never stalled.
     pub fn dispatch_opus_frame(&self, frame: &Arc<[u8]>) -> usize {
+        self.dispatch_to(AudioTargets::Connected, frame)
+    }
+
+    /// Routes the original encoded frame without opening another media pipeline.
+    pub fn dispatch_to(&self, targets: AudioTargets<'_>, frame: &Arc<[u8]>) -> usize {
         let snapshot: Vec<Arc<AudioAdapterSlot>> = self
             .slots
             .read()
@@ -204,7 +228,7 @@ impl AudioDistributor {
 
         let mut enqueued = 0usize;
         for slot in snapshot {
-            if !slot.adapter.is_available() {
+            if !targets.includes(slot.adapter.name()) || !slot.adapter.is_available() {
                 continue;
             }
             let Some(tx) = slot.ensure_sender() else {

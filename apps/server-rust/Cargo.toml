@@ -29,8 +29,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 scrypt = { version = "0.12", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
+serenity = { version = "0.12.5", default-features = false, features = ["cache", "client", "gateway", "model", "rustls_backend", "voice"] }
 sha1 = "0.11"
 sha2 = "0.11"
+songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "rustls", "serenity", "tungstenite"] }
 subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.45", features = ["full"] }
@@ -74,3 +76,9 @@ struct_excessive_bools = "allow"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# Upstream-aligned patch (Snazzah/davey#35) migrating davey 0.1.5 from openmls 0.8 + p256 0.13
+# to openmls 0.10 + p256 0.14 so crypto-bigint 0.5.5 (RUSTSEC-2026-0387) is eliminated from the
+# dependency graph until songbird publishes a release adopting the updated davey crate.
+[patch.crates-io]
+davey = { path = "patches/davey" }

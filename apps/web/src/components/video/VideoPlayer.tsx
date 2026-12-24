@@ -1,3 +1,4 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { useQuery } from "@tanstack/react-query";
 import {
   AudioLines,
@@ -19,6 +20,7 @@ import { useVideoQueue } from "../../features/video/hooks";
 import { type MusicPlayerModel, useMusicPlayer } from "../../hooks/useMusicPlayer";
 import { useVideoPlayer, type VideoModel } from "../../hooks/useVideoPlayer";
 import { cx } from "../../lib/class-names";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { videoApi } from "../../lib/video-api";
 import { usePlaybackTimeline } from "../../state/playback-timeline";
 import type { QueueItem } from "../../types/music";
@@ -304,27 +306,36 @@ function PlaybackOptions({ model, audio }: { model: VideoModel; audio: MusicPlay
   );
 }
 
-function PlayerSliders({ model }: { model: VideoModel }) {
+function PlayerSliders({ model, target }: { model: VideoModel; target: VideoMediaTarget }) {
   const status = model.status;
   const { snapshot, tick } = usePosition();
   const savedVolume =
     useQuery({
       queryKey: ["/videos/player"],
       queryFn: ({ signal }) => videoApi.player(signal),
-      select: (value) => value.volume,
+      select: (value) => value.volumesByTarget?.[target] ?? value.volume,
       staleTime: 15000,
     }).data ?? 50;
   const [seekDraft, setSeek] = useState<number | null>(null);
-  const [volumeDraft, setVolume] = useState<number | null>(null);
+  const [volumeDraftState, setVolumeDraftState] = useState<{
+    target: VideoMediaTarget;
+    value: number;
+  } | null>(null);
+  const volumeDraft = volumeDraftState?.target === target ? volumeDraftState.value : null;
   const seek =
     seekDraft ?? (tick?.id === status?.currentVideo?.id ? (tick?.position ?? snapshot) : snapshot);
   const volume = volumeDraft ?? savedVolume;
   async function commit(kind: "seek" | "volume") {
     const draft = kind === "seek" ? seekDraft : volumeDraft;
     if (draft === null || model.busy) return;
-    if (await model.control(kind, kind === "seek" ? { position: draft } : { volume: draft })) {
+    if (
+      await model.control(kind, kind === "seek" ? { position: draft } : { volume: draft, target })
+    ) {
       if (kind === "seek") setSeek((current) => (current === draft ? null : current));
-      else setVolume((current) => (current === draft ? null : current));
+      else
+        setVolumeDraftState((current) =>
+          current && current.target === target && current.value === draft ? null : current,
+        );
     }
   }
 
@@ -348,7 +359,7 @@ function PlayerSliders({ model }: { model: VideoModel }) {
       <div className="grid gap-2">
         <span id="video-volume-label" className="flex justify-between text-sm text-slate-300">
           <span className="flex items-center gap-2">
-            <Volume2 size={16} /> Volume
+            <Volume2 size={16} /> Volume ({mediaTargetLabel(target)})
           </span>
           <strong className="tabular-nums">{volume}%</strong>
         </span>
@@ -358,7 +369,7 @@ function PlayerSliders({ model }: { model: VideoModel }) {
           max={100}
           value={volume}
           disabled={model.busy}
-          onChange={(event) => setVolume(Number(event.target.value))}
+          onChange={(event) => setVolumeDraftState({ target, value: Number(event.target.value) })}
           onPointerUp={() => void commit("volume")}
           onKeyUp={() => void commit("volume")}
         />
@@ -389,9 +400,9 @@ function VideoStreamStats({ status }: { status: VideoStatus }) {
   );
 }
 
-export function VideoPlayer() {
+export function VideoPlayer({ target = "teamspeak" }: { target?: VideoMediaTarget }) {
   const model = useVideoPlayer();
-  const audio = useMusicPlayer();
+  const audio = useMusicPlayer(target);
   const audioCurrent = !model.status?.currentVideo ? (audio.status?.current ?? null) : null;
 
   return (
@@ -399,7 +410,7 @@ export function VideoPlayer() {
       <SectionHeading
         id="video-player-title"
         title="Reprodução atual"
-        description="Controle a transmissão ativa no TeamSpeak 6."
+        description={`Controle a transmissão ativa em ${mediaTargetLabel(target)}.`}
       >
         <span
           className={cx(
@@ -421,7 +432,7 @@ export function VideoPlayer() {
       <Progress status={model.status} />
       <TransportControls model={model} audio={audio} />
       <PlaybackOptions model={model} audio={audio} />
-      <PlayerSliders model={model} />
+      <PlayerSliders model={model} target={target} />
     </Panel>
   );
 }

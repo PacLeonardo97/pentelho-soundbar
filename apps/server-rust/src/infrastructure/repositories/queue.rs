@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
-use crate::domain::history::{HistorySource, now_utc_iso_ms};
+use crate::domain::history::{HistorySource, MediaTarget, now_utc_iso_ms};
 use crate::infrastructure::db::Database;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::pagination::{PaginatedResponse, Pagination};
@@ -34,6 +34,8 @@ pub struct MediaQueueRequestContext {
 pub struct MediaQueueRecord {
     pub id: String,
     pub kind: String,
+    #[serde(default)]
+    pub target_adapter: MediaTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,28 +73,30 @@ impl MediaQueueRepository {
                 return Err(AppError::conflict("Fila de reprodução cheia"));
             }
             let tx = conn.unchecked_transaction()?;
+            let target = record.target_adapter.as_str();
             let position: i64 = if front {
                 tx.execute(
-                    "UPDATE media_queue SET position = position + 1, updated_at = ?1",
-                    params![now],
+                    "UPDATE media_queue SET position = position + 1, updated_at = ?1 WHERE target_adapter = ?2",
+                    params![now, target],
                 )?;
                 0
             } else {
                 tx.query_row(
-                    "SELECT COALESCE(MAX(position), -1) + 1 FROM media_queue",
-                    [],
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM media_queue WHERE target_adapter = ?1",
+                    params![target],
                     |row| row.get(0),
                 )?
             };
             tx.execute(
                 "INSERT INTO media_queue ( \
-                    id, kind, position, resource_id, provider, requested_by, requested_name, \
-                    source, channel_id, correlation_id, payload_json, metadata_json, \
-                    created_at, updated_at \
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    id, kind, target_adapter, position, resource_id, provider, requested_by, \
+                    requested_name, source, channel_id, correlation_id, payload_json, \
+                    metadata_json, created_at, updated_at \
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     record.id,
                     record.kind,
+                    target,
                     position,
                     record.resource_id,
                     record.provider,
@@ -120,8 +124,9 @@ impl MediaQueueRepository {
         self.db.with_app_conn(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
-                            source, channel_id, correlation_id, payload_json, metadata_json \
+                    "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                            requested_name, source, channel_id, correlation_id, payload_json, \
+                            metadata_json \
                      FROM media_queue \
                      ORDER BY position ASC, id ASC LIMIT 1",
                     [],
@@ -136,11 +141,12 @@ impl MediaQueueRepository {
             let tx = conn.unchecked_transaction()?;
             let next = tx
                 .query_row(
-                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
-                            source, channel_id, correlation_id, payload_json, metadata_json \
+                    "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                            requested_name, source, channel_id, correlation_id, payload_json, \
+                            metadata_json \
                      FROM media_queue \
                      WHERE kind IN ('sound', 'music') \
-                     ORDER BY position ASC, id ASC LIMIT 1",
+                     ORDER BY created_at ASC, position ASC, id ASC LIMIT 1",
                     [],
                     parse_queue_row,
                 )
@@ -158,11 +164,12 @@ impl MediaQueueRepository {
             let tx = conn.unchecked_transaction()?;
             let next = tx
                 .query_row(
-                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
-                            source, channel_id, correlation_id, payload_json, metadata_json \
+                    "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                            requested_name, source, channel_id, correlation_id, payload_json, \
+                            metadata_json \
                      FROM media_queue \
                      WHERE kind = 'video' \
-                     ORDER BY position ASC, id ASC LIMIT 1",
+                     ORDER BY created_at ASC, position ASC, id ASC LIMIT 1",
                     [],
                     parse_queue_row,
                 )
@@ -180,8 +187,9 @@ impl MediaQueueRepository {
             let tx = conn.unchecked_transaction()?;
             let existing = tx
                 .query_row(
-                    "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
-                            source, channel_id, correlation_id, payload_json, metadata_json \
+                    "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                            requested_name, source, channel_id, correlation_id, payload_json, \
+                            metadata_json \
                      FROM media_queue WHERE id = ?1",
                     params![id],
                     parse_queue_row,
@@ -196,21 +204,40 @@ impl MediaQueueRepository {
     }
 
     pub fn clear(&self) -> AppResult<Vec<MediaQueueRecord>> {
+        self.clear_for(None)
+    }
+
+    pub fn clear_for(&self, target: Option<MediaTarget>) -> AppResult<Vec<MediaQueueRecord>> {
+        let target_str = target.map(MediaTarget::as_str);
         self.db.with_app_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let existing = entries_in_conn(&tx)?;
-            tx.execute("DELETE FROM media_queue", [])?;
+            let existing = entries_in_conn_for(&tx, target_str)?;
+            if let Some(t) = target_str {
+                tx.execute(
+                    "DELETE FROM media_queue WHERE target_adapter = ?1",
+                    params![t],
+                )?;
+            } else {
+                tx.execute("DELETE FROM media_queue", [])?;
+            }
             tx.commit()?;
             Ok(existing)
         })
     }
 
     pub fn reorder(&self, ids: &[String]) -> AppResult<()> {
+        self.reorder_for(ids, None)
+    }
+
+    pub fn reorder_for(&self, ids: &[String], target: Option<MediaTarget>) -> AppResult<()> {
         let now = now_utc_iso_ms();
+        let target_str = target.map(MediaTarget::as_str);
         self.db.with_app_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let current: HashSet<String> =
-                entries_in_conn(&tx)?.into_iter().map(|r| r.id).collect();
+            let current: HashSet<String> = entries_in_conn_for(&tx, target_str)?
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
             let unique_input: HashSet<&String> = ids.iter().collect();
             if ids.len() != current.len()
                 || unique_input.len() != ids.len()
@@ -233,28 +260,49 @@ impl MediaQueueRepository {
     }
 
     pub fn shuffle(&self) -> AppResult<()> {
-        let mut ids: Vec<String> = self.entries()?.into_iter().map(|item| item.id).collect();
+        self.shuffle_for(None)
+    }
+
+    pub fn shuffle_for(&self, target: Option<MediaTarget>) -> AppResult<()> {
+        let target_str = target.map(MediaTarget::as_str);
+        let mut ids: Vec<String> = self
+            .db
+            .with_app_conn(|conn| entries_in_conn_for(conn, target_str))?
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
         let mut rng = rand::rng();
         for i in (1..ids.len()).rev() {
             let j = rng.random_range(0..=i);
             ids.swap(i, j);
         }
-        self.reorder(&ids)
+        self.reorder_for(&ids, target)
     }
 
     pub fn list(&self, pagination: Pagination) -> AppResult<PaginatedResponse<Value>> {
+        self.list_for(pagination, None)
+    }
+
+    pub fn list_for(
+        &self,
+        pagination: Pagination,
+        target: Option<MediaTarget>,
+    ) -> AppResult<PaginatedResponse<Value>> {
+        let target_str = target.map(MediaTarget::as_str);
         self.db.with_app_conn(|conn| {
-            let total = u64::try_from(count_in_conn(conn)?).unwrap_or(0);
+            let total = u64::try_from(count_in_conn_for(conn, target_str)?).unwrap_or(0);
             let limit_i64 = i64::try_from(pagination.limit).unwrap_or(i64::MAX);
             let offset_i64 = i64::try_from(pagination.offset).unwrap_or(i64::MAX);
             let mut stmt = conn.prepare(
-                "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
-                        source, channel_id, correlation_id, payload_json, metadata_json \
+                "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                        requested_name, source, channel_id, correlation_id, payload_json, \
+                        metadata_json \
                  FROM media_queue \
-                 ORDER BY position ASC, id ASC LIMIT ?1 OFFSET ?2",
+                 WHERE (?1 IS NULL OR target_adapter = ?1) \
+                 ORDER BY position ASC, id ASC LIMIT ?2 OFFSET ?3",
             )?;
             let records = stmt
-                .query_map(params![limit_i64, offset_i64], parse_queue_row)?
+                .query_map(params![target_str, limit_i64, offset_i64], parse_queue_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             let items = records
                 .iter()
@@ -266,18 +314,36 @@ impl MediaQueueRepository {
 }
 
 fn count_in_conn(conn: &Connection) -> AppResult<usize> {
-    let total: i64 = conn.query_row("SELECT COUNT(*) FROM media_queue", [], |row| row.get(0))?;
+    count_in_conn_for(conn, None)
+}
+
+fn count_in_conn_for(conn: &Connection, target: Option<&str>) -> AppResult<usize> {
+    let total: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM media_queue WHERE (?1 IS NULL OR target_adapter = ?1)",
+        params![target],
+        |row| row.get(0),
+    )?;
     Ok(usize::try_from(total.max(0)).unwrap_or(0))
 }
 
 fn entries_in_conn(conn: &Connection) -> AppResult<Vec<MediaQueueRecord>> {
+    entries_in_conn_for(conn, None)
+}
+
+fn entries_in_conn_for(
+    conn: &Connection,
+    target: Option<&str>,
+) -> AppResult<Vec<MediaQueueRecord>> {
     let mut stmt = conn.prepare(
-        "SELECT id, kind, resource_id, provider, requested_by, requested_name, \
-                source, channel_id, correlation_id, payload_json, metadata_json \
-         FROM media_queue ORDER BY position ASC, id ASC",
+        "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                requested_name, source, channel_id, correlation_id, payload_json, \
+                metadata_json \
+         FROM media_queue \
+         WHERE (?1 IS NULL OR target_adapter = ?1) \
+         ORDER BY position ASC, id ASC",
     )?;
     let rows = stmt
-        .query_map([], parse_queue_row)?
+        .query_map(params![target], parse_queue_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -285,15 +351,16 @@ fn entries_in_conn(conn: &Connection) -> AppResult<Vec<MediaQueueRecord>> {
 fn parse_queue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaQueueRecord> {
     let id: String = row.get(0)?;
     let kind: String = row.get(1)?;
-    let resource_id: Option<String> = row.get(2)?;
-    let provider: Option<String> = row.get(3)?;
-    let requested_by: String = row.get(4)?;
-    let requested_name: Option<String> = row.get(5)?;
-    let source: String = row.get(6)?;
-    let channel_id: Option<String> = row.get(7)?;
-    let correlation_id: Option<String> = row.get(8)?;
-    let payload_json: String = row.get(9)?;
-    let metadata_json: String = row.get(10)?;
+    let target_raw: String = row.get(2)?;
+    let resource_id: Option<String> = row.get(3)?;
+    let provider: Option<String> = row.get(4)?;
+    let requested_by: String = row.get(5)?;
+    let requested_name: Option<String> = row.get(6)?;
+    let source: String = row.get(7)?;
+    let channel_id: Option<String> = row.get(8)?;
+    let correlation_id: Option<String> = row.get(9)?;
+    let payload_json: String = row.get(10)?;
+    let metadata_json: String = row.get(11)?;
 
     let payload: Value =
         serde_json::from_str(&payload_json).unwrap_or_else(|_| Value::Object(Map::new()));
@@ -308,6 +375,7 @@ fn parse_queue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaQueueRecord
     Ok(MediaQueueRecord {
         id,
         kind,
+        target_adapter: MediaTarget::from_str_lossy(&target_raw),
         resource_id,
         provider,
         payload,
@@ -327,6 +395,10 @@ fn to_unified_item(conn: &Connection, record: &MediaQueueRecord) -> AppResult<Va
     let mut item = Map::new();
     item.insert("id".to_owned(), Value::String(record.id.clone()));
     item.insert("kind".to_owned(), Value::String(record.kind.clone()));
+    item.insert(
+        "targetAdapter".to_owned(),
+        Value::String(record.target_adapter.as_str().to_owned()),
+    );
     if let Some(ref res_id) = record.resource_id {
         item.insert("resourceId".to_owned(), Value::String(res_id.clone()));
     }

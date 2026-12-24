@@ -24,10 +24,28 @@ function applyQueueOrPlaybackEvent(
     return true;
   }
 
-  if (type === "playback.music_volume.changed") {
-    queryClient.setQueryData<{ musicVolume: number }>(["/playback/status"], (old) =>
-      old ? { ...old, musicVolume: Number(payload) } : old,
-    );
+  if (type === "playback.music_volume.changed" || type === "playback.volume.changed") {
+    const isMusic = type === "playback.music_volume.changed";
+    const rec =
+      payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+    const volume = Number(rec ? rec.volume : payload);
+    const target = rec && typeof rec.target === "string" ? rec.target : "teamspeak";
+
+    if (Number.isFinite(volume)) {
+      queryClient.setQueryData<Record<string, unknown>>(["/playback/status"], (old) => {
+        if (!old) return old;
+
+        const mapKey = isMusic ? "musicVolumes" : "soundVolumes";
+        const currentMap = (old[mapKey] as Record<string, number> | undefined) ?? {};
+        const nextMap = { ...currentMap, [target]: volume };
+
+        return {
+          ...old,
+          [mapKey]: nextMap,
+          ...(target === "teamspeak" ? { [isMusic ? "musicVolume" : "volume"]: volume } : {}),
+        };
+      });
+    }
 
     return true;
   }
@@ -112,6 +130,12 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   if (applyQueueOrPlaybackEvent(queryClient, type, payload, refresh)) return;
   if (type === "auto_channel.status") {
     queryClient.setQueryData(["/auto-channel/status"], payload);
+
+    return;
+  }
+
+  if (type === "discord.status") {
+    queryClient.setQueryData(["/discord/status"], payload);
 
     return;
   }

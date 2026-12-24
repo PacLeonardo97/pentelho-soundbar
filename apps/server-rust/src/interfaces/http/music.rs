@@ -7,6 +7,7 @@ use utoipa::ToSchema;
 
 use crate::app::AppState;
 use crate::domain::audio::playback::PlaybackItem;
+use crate::domain::history::MediaTarget;
 use crate::infrastructure::music_provider::{
     MUSIC_MAX_PLAYLIST_SIZE, MUSIC_SEARCH_LIMIT, MusicSearchResult, classify_music_url,
     resolve_with_ytdlp, search_with_ytdlp,
@@ -31,6 +32,8 @@ fn default_provider() -> String {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct MusicUrlRequest {
     pub url: String,
+    #[serde(default)]
+    pub target: Option<MediaTarget>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -126,11 +129,12 @@ pub async fn queue_music(
     let resolved = resolve_with_ytdlp(&url, kind, timeout).await?;
     let repo = MusicRepository::new(state.db.clone());
     let saved = repo.save_track(&resolved)?;
-    let item = state.playback.enqueue_music(
+    let item = state.playback.enqueue_music_for(
         saved.id,
         "web".to_owned(),
         Some("admin".to_owned()),
         "web".to_owned(),
+        body.target.unwrap_or_default(),
     )?;
     state.broadcast("queue.updated", json!({}));
     state.prefetch.sync(&state);
