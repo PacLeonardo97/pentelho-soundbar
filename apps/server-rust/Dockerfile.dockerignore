@@ -10,6 +10,7 @@ apps/server-rust/*
 !apps/server-rust/src
 !apps/server-rust/migrations
 !apps/server-rust/assets
+!apps/server-rust/patches
 !apps/server-rust/native
 apps/server-rust/native/*
 !apps/server-rust/native/voice
