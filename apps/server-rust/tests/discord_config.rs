@@ -475,3 +475,218 @@ async fn volumes_are_isolated_per_adapter_for_sounds_music_and_video() {
     .await;
     assert_eq!(bad, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn discord_join_while_disconnected_returns_503_and_leave_succeeds() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    use soundbot_server::app::{AppState, build_router};
+    use soundbot_server::config::env::Environment;
+    use soundbot_server::infrastructure::db::Database;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = HashMap::from([
+        ("NODE_ENV".to_owned(), "test".to_owned()),
+        ("ADMIN_USERNAME".to_owned(), "admin".to_owned()),
+        ("ADMIN_PASSWORD".to_owned(), "secret123".to_owned()),
+        ("JWT_SECRET".to_owned(), "test-jwt-secret".to_owned()),
+    ]);
+    let env = Environment::from_map(&vars, dir.path()).expect("env");
+    let db = Database::open_in_memory().expect("db");
+    let app = build_router(AppState::new(env, db).expect("state"));
+    let cookie = login_admin(&app).await;
+
+    let (st, _) = json_request(
+        &app,
+        "POST",
+        "/api/discord/join",
+        &cookie,
+        Some(json!({ "guildId": "1234567890", "channelId": "9876543210" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+
+    let (st, status) = json_request(&app, "POST", "/api/discord/leave", &cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(status["connected"], false);
+    assert!(status["activeChannelId"].is_null());
+}
+
+#[tokio::test]
+async fn per_adapter_queue_clear_and_reorder_isolate_sibling_adapters() {
+    use axum::http::StatusCode;
+    use soundbot_server::app::{AppState, build_router};
+    use soundbot_server::config::env::Environment;
+    use soundbot_server::infrastructure::db::Database;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = HashMap::from([
+        ("NODE_ENV".to_owned(), "test".to_owned()),
+        ("ADMIN_USERNAME".to_owned(), "admin".to_owned()),
+        ("ADMIN_PASSWORD".to_owned(), "secret123".to_owned()),
+        ("JWT_SECRET".to_owned(), "test-jwt-secret".to_owned()),
+    ]);
+    let env = Environment::from_map(&vars, dir.path()).expect("env");
+    let db = Database::open_in_memory().expect("db");
+    seed_target_fixtures(&db);
+    let app = build_router(AppState::new(env, db).expect("state"));
+    let cookie = login_admin(&app).await;
+
+    // Clear ONLY Discord's queue; TeamSpeak and Web items must remain untouched.
+    let (st, _) = json_request(&app, "DELETE", "/api/queue?target=discord", &cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, discord_q) = json_request(
+        &app,
+        "GET",
+        "/api/queue?page=1&limit=20&target=discord",
+        &cookie,
+        None,
+    )
+    .await;
+    let (_, ts_q) = json_request(
+        &app,
+        "GET",
+        "/api/queue?page=1&limit=20&target=teamspeak",
+        &cookie,
+        None,
+    )
+    .await;
+    let (_, web_q) = json_request(
+        &app,
+        "GET",
+        "/api/queue?page=1&limit=20&target=web",
+        &cookie,
+        None,
+    )
+    .await;
+
+    assert_eq!(discord_q["meta"]["total"], 0);
+    assert_eq!(ts_q["meta"]["total"], 1);
+    assert_eq!(web_q["meta"]["total"], 1);
+
+    // Invalid history target returns 400; target=all returns all 3 seeded records.
+    let (bad, _) = json_request(
+        &app,
+        "GET",
+        "/api/history?page=1&limit=20&target=invalid_adapter",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(bad, StatusCode::BAD_REQUEST);
+
+    let (ok, all_history) = json_request(
+        &app,
+        "GET",
+        "/api/history?page=1&limit=20&target=all",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(ok, StatusCode::OK);
+    assert_eq!(all_history["meta"]["total"], 3);
+}
+
+#[test]
+fn adapter_volumes_persist_across_restarts_and_resolve_record_applies_target_gain() {
+    use serde_json::json;
+    use soundbot_server::app::AppState;
+    use soundbot_server::config::env::Environment;
+    use soundbot_server::domain::audio::playback::{
+        PlaybackManager, effective_sound_gain, resolve_record,
+    };
+    use soundbot_server::domain::history::MediaTarget;
+    use soundbot_server::domain::video::player::VideoPlayerService;
+    use soundbot_server::infrastructure::db::Database;
+    use soundbot_server::infrastructure::repositories::queue::{
+        MediaQueueRecord, MediaQueueRequestContext,
+    };
+    use soundbot_server::infrastructure::repositories::soundboard::{
+        NewSound, SoundboardRepository,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("volumes.db");
+    let sounds_dir = dir.path().join("sounds");
+    std::fs::create_dir_all(&sounds_dir).unwrap();
+    std::fs::write(sounds_dir.join("airhorn.mp3"), b"fake-audio").unwrap();
+
+    let sound_id = {
+        let db = Database::open(&db_path).expect("db");
+        let repo = SoundboardRepository::new(db.clone());
+        let sound = repo
+            .insert_sound(&NewSound {
+                name: "Airhorn".to_owned(),
+                original_filename: "airhorn.mp3".to_owned(),
+                stored_filename: "airhorn.mp3".to_owned(),
+                file_path: "airhorn.mp3".to_owned(),
+                mime_type: "audio/mpeg".to_owned(),
+                size_bytes: 10,
+                duration_ms: 500,
+                volume: 40,
+            })
+            .unwrap();
+        repo.update_sound_for(sound.id, None, Some(80), Some(MediaTarget::Discord))
+            .unwrap();
+
+        let pm = PlaybackManager::new(db.clone(), 50, 20);
+        pm.set_volume_for(MediaTarget::Discord, 75);
+        pm.set_music_volume_for(MediaTarget::Web, 90);
+
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO adapter_volumes (media_kind, target_adapter, volume) \
+                 VALUES ('video', 'web', 64)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        sound.id
+    };
+
+    // Reopen database to verify persistence across restarts.
+    let db = Database::open(&db_path).expect("reopen db");
+    let vars = HashMap::from([
+        ("NODE_ENV".to_owned(), "test".to_owned()),
+        ("ADMIN_USERNAME".to_owned(), "admin".to_owned()),
+        ("ADMIN_PASSWORD".to_owned(), "secret123".to_owned()),
+        ("JWT_SECRET".to_owned(), "test-jwt-secret".to_owned()),
+        (
+            "DATA_DIR".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        ),
+    ]);
+    let env = Environment::from_map(&vars, dir.path()).expect("env");
+    let state = AppState::new(env, db.clone()).expect("state");
+
+    assert_eq!(state.playback.sound_volume_for(MediaTarget::Discord), 75);
+    assert_eq!(state.playback.sound_volume_for(MediaTarget::TeamSpeak), 50);
+    assert_eq!(state.playback.music_volume_for(MediaTarget::Web), 90);
+
+    let vp = VideoPlayerService::new(true, 50);
+    vp.load_persisted_volumes(&db);
+    assert_eq!(vp.status().volumes_by_target.web, 64);
+
+    let record = MediaQueueRecord {
+        id: "00000000-0000-7000-8000-000000000099".to_owned(),
+        kind: "sound".to_owned(),
+        target_adapter: MediaTarget::Discord,
+        resource_id: Some(sound_id.to_string()),
+        provider: Some("soundboard".to_owned()),
+        payload: json!({ "soundId": sound_id }),
+        request: MediaQueueRequestContext {
+            requested_by: "web".to_owned(),
+            requested_name: Some("admin".to_owned()),
+            source: "web".to_owned(),
+            command_name: None,
+            command_id: None,
+            channel_id: None,
+            correlation_id: None,
+        },
+    };
+    let resolved = resolve_record(&state, &record).expect("resolve sound for discord");
+    assert_eq!(resolved.target_adapter, MediaTarget::Discord);
+    assert!((resolved.volume_gain - effective_sound_gain(75, 80)).abs() < 1e-6);
+}
