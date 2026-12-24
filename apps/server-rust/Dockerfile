@@ -48,6 +48,7 @@ WORKDIR /build/apps/server-rust
 
 # Download and cache Rust dependencies
 COPY apps/server-rust/Cargo.toml apps/server-rust/Cargo.lock ./
+COPY apps/server-rust/patches ./patches
 
 RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
     --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=shared \

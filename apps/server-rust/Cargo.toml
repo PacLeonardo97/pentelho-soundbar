@@ -76,3 +76,9 @@ struct_excessive_bools = "allow"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# Upstream-aligned patch (Snazzah/davey#35) migrating davey 0.1.5 from openmls 0.8 + p256 0.13
+# to openmls 0.10 + p256 0.14 so crypto-bigint 0.5.5 (RUSTSEC-2026-0387) is eliminated from the
+# dependency graph until songbird publishes a release adopting the updated davey crate.
+[patch.crates-io]
+davey = { path = "patches/davey" }
