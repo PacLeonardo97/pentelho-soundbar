@@ -205,7 +205,7 @@ fn seed_target_fixtures(db: &soundbot_server::infrastructure::db::Database) {
 }
 
 #[tokio::test]
-async fn queue_and_history_are_scoped_by_target_adapter_and_video_rejects_discord() {
+async fn queue_and_history_are_scoped_by_target_adapter_including_discord_video() {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use http_body_util::BodyExt;
@@ -296,7 +296,7 @@ async fn queue_and_history_are_scoped_by_target_adapter_and_video_rejects_discor
     assert_eq!(parsed["data"][0]["target_adapter"], "web");
     assert_eq!(parsed["data"][0]["title"], "Web Sound");
 
-    // Video endpoints explicitly reject Discord.
+    // Video endpoints support Discord symmetrically alongside Web and TeamSpeak.
     let res = app
         .clone()
         .oneshot(
@@ -309,7 +309,11 @@ async fn queue_and_history_are_scoped_by_target_adapter_and_video_rejects_discor
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(parsed["meta"]["total"], 1);
+    assert_eq!(parsed["data"][0]["targetAdapter"], "discord");
 }
 
 async fn login_admin(app: &axum::Router) -> String {
@@ -465,15 +469,18 @@ async fn volumes_are_isolated_per_adapter_for_sounds_music_and_video() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(video_status["volumesByTarget"]["web"], 65);
 
-    let (bad, _) = json_request(
+    let (st, discord_video_status) = json_request(
         &app,
         "POST",
         "/api/videos/player/volume",
         &cookie,
-        Some(json!({ "volume": 65, "target": "discord" })),
+        Some(json!({ "volume": 42, "target": "discord" })),
     )
     .await;
-    assert_eq!(bad, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(discord_video_status["volumesByTarget"]["discord"], 42);
+    assert_eq!(discord_video_status["volumesByTarget"]["web"], 65);
+    assert_ne!(discord_video_status["volumesByTarget"]["teamspeak"], 42);
 }
 
 #[tokio::test]

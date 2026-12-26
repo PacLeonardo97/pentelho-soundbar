@@ -796,16 +796,22 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
 
+    use soundbot_server::domain::history::MediaTarget;
     use soundbot_server::domain::media::{VideoDistributor, VideoOutputAdapter, VideoSessionInfo};
+    use soundbot_server::infrastructure::media::webm_stream::LiveWebmStream;
 
     struct RecordingVideoAdapter {
         name: &'static str,
+        target: MediaTarget,
         events: Arc<Mutex<Vec<String>>>,
     }
 
     impl VideoOutputAdapter for RecordingVideoAdapter {
         fn name(&self) -> &'static str {
             self.name
+        }
+        fn target(&self) -> MediaTarget {
+            self.target
         }
         fn on_session_started(&self, session: VideoSessionInfo) {
             self.events
@@ -829,6 +835,7 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
     let dist = VideoDistributor::new();
     dist.register(Arc::new(RecordingVideoAdapter {
         name: "teamspeak",
+        target: MediaTarget::TeamSpeak,
         events: Arc::clone(&events),
     }));
 
@@ -838,16 +845,20 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
         turn_username: String::new(),
         turn_password: String::new(),
     }));
+    let media_stream = Arc::new(LiveWebmStream::new(1280, 720));
 
     dist.notify_session_started(VideoSessionInfo {
         session_id: "sess-a".to_owned(),
         title: "Video A".to_owned(),
+        target: MediaTarget::TeamSpeak,
         publisher: Arc::clone(&publisher),
+        media_stream: Arc::clone(&media_stream),
     });
 
     // Late-joining custom adapter attaches immediately mid-session without touching VideoPlayerService.
     dist.register(Arc::new(RecordingVideoAdapter {
         name: "mobile_app",
+        target: MediaTarget::TeamSpeak,
         events: Arc::clone(&events),
     }));
 
@@ -858,7 +869,9 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
     dist.notify_session_started(VideoSessionInfo {
         session_id: "sess-b".to_owned(),
         title: "Video B".to_owned(),
+        target: MediaTarget::TeamSpeak,
         publisher: Arc::clone(&publisher),
+        media_stream: Arc::clone(&media_stream),
     });
     dist.notify_session_ended("sess-a").await;
     assert_eq!(

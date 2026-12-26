@@ -5,6 +5,7 @@ use crate::config::constants::{
     SERVER_PORT, STORAGE_DATABASE_DIR, STORAGE_DATABASE_FILE, STORAGE_IDENTITY_DIR,
     STORAGE_SOUNDS_DIR, STORAGE_THUMBNAILS_DIR, STORAGE_VIDEOS_DIR,
 };
+use crate::config::discord::DiscordActivityConfig;
 use crate::shared::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +86,7 @@ pub struct Environment {
     pub webrtc_turn_username: String,
     pub webrtc_turn_password: String,
     pub cookie_secure: bool,
+    pub discord_activity: Option<DiscordActivityConfig>,
 }
 
 impl std::fmt::Debug for Environment {
@@ -174,6 +176,7 @@ impl Environment {
             webrtc_turn_username: get("WEBRTC_TURN_USERNAME"),
             webrtc_turn_password: get("WEBRTC_TURN_PASSWORD"),
             cookie_secure,
+            discord_activity: DiscordActivityConfig::from_env(source),
         })
     }
 }

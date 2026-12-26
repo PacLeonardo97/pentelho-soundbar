@@ -12,7 +12,8 @@ use crate::domain::auth::AuthService;
 use crate::domain::auto_channel::AutoChannelManager;
 use crate::domain::host_admin::{HostAdminService, config::HostAdminConfig};
 use crate::domain::media::{
-    AudioDistributor, BrowserAudioAdapter, VideoDistributor, VideoOutputAdapter,
+    AudioDistributor, BrowserAudioAdapter, BrowserVideoAdapter, VideoDistributor,
+    VideoOutputAdapter,
 };
 use crate::domain::now_playing::NowPlayingService;
 use crate::domain::prefetch::MediaPrefetchService;
@@ -22,14 +23,14 @@ use crate::domain::video::player::VideoPlayerService;
 use crate::domain::voice::service::VoiceTriggerService;
 use crate::infrastructure::db::Database;
 use crate::infrastructure::diagnostics::DiagnosticsService;
-use crate::infrastructure::discord::{DiscordAudioAdapter, DiscordManager};
+use crate::infrastructure::discord::{DiscordAudioAdapter, DiscordManager, DiscordVideoAdapter};
 use crate::infrastructure::repositories::settings::SettingsService;
 use crate::infrastructure::teamspeak::audio_adapter::TeamSpeakAudioAdapter;
 use crate::infrastructure::teamspeak::client::TeamSpeakManager;
 use crate::infrastructure::teamspeak::video_adapter::TeamSpeakVideoAdapter;
 use crate::interfaces::http::{
-    audio, auth, diagnostics, discord, events, health, history, host_admin, middleware, music,
-    now_playing, queue, settings, soundboard, teamspeak, video, voice_triggers,
+    activity, audio, auth, diagnostics, discord, events, health, history, host_admin, middleware,
+    music, now_playing, queue, settings, soundboard, teamspeak, video, voice_triggers,
 };
 use crate::interfaces::ws::{self, WsEnvelope};
 use crate::shared::error::AppResult;
@@ -54,6 +55,7 @@ pub struct AppState {
     pub now_playing: NowPlayingService,
     pub video_player: VideoPlayerService,
     pub teamspeak_video: TeamSpeakVideoAdapter,
+    pub discord_video: DiscordVideoAdapter,
     pub torrent: TorrentEngine,
     pub prefetch: MediaPrefetchService,
     pub voice: VoiceTriggerService,
@@ -100,8 +102,11 @@ impl AppState {
         let host_admin = HostAdminService::new(db.clone(), HostAdminConfig::from_process());
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
         let teamspeak_video = TeamSpeakVideoAdapter::new(teamspeak.clone(), ws_tx.clone());
+        let discord_video = DiscordVideoAdapter::new(ws_tx.clone());
         let media_video = VideoDistributor::new();
+        media_video.register(Arc::new(BrowserVideoAdapter::new()) as Arc<dyn VideoOutputAdapter>);
         media_video.register(Arc::new(teamspeak_video.clone()) as Arc<dyn VideoOutputAdapter>);
+        media_video.register(Arc::new(discord_video.clone()) as Arc<dyn VideoOutputAdapter>);
         let diagnostic_tx = ws_tx.clone();
         voice.set_diagnostic_observer(move |diagnostic, fallback_provider| {
             let _ = diagnostic_tx.send(WsEnvelope::new(
@@ -128,6 +133,7 @@ impl AppState {
             now_playing,
             video_player,
             teamspeak_video,
+            discord_video,
             torrent,
             prefetch,
             voice,
@@ -294,6 +300,10 @@ impl AppState {
         discord::get_status,
         discord::join_channel,
         discord::leave_channel,
+        activity::get_activity_config,
+        activity::exchange_activity_token,
+        activity::get_activity_session,
+        activity::stream_activity_media,
         host_admin::get_overview,
         host_admin::get_status,
         host_admin::get_network,
@@ -346,6 +356,12 @@ impl AppState {
         crate::infrastructure::discord::DiscordStatus,
         crate::infrastructure::discord::DiscordGuildInfo,
         crate::infrastructure::discord::DiscordVoiceChannelInfo,
+        activity::ActivityConfigResponse,
+        activity::ActivityTokenExchangeRequest,
+        activity::ActivityViewerUser,
+        activity::ActivityScope,
+        activity::ActivityTokenExchangeResponse,
+        activity::ActivitySessionResponse,
     )),
     info(
         title = "SoundBot API (Rust)",
@@ -366,6 +382,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(soundboard::routes())
         .merge(teamspeak::routes())
         .merge(discord::routes())
+        .merge(activity::routes())
         .merge(host_admin::routes())
         .merge(audio::routes())
         .merge(music::routes())
