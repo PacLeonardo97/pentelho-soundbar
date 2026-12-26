@@ -51,19 +51,23 @@ export const videoApi = {
       undefined,
       { signal },
     ),
-  play: (video: VideoItem, target?: VideoMediaTarget) =>
-    api(
-      "/videos/player/play",
-      "POST",
-      target ? { ...videoRequest(video), target } : videoRequest(video),
-    ),
-  enqueue: (video: VideoItem, target?: VideoMediaTarget) =>
-    api("/videos/queue", "POST", target ? { ...videoRequest(video), target } : videoRequest(video)),
+  play: (video: VideoItem, target: VideoMediaTarget) =>
+    api("/videos/player/play", "POST", { ...videoRequest(video), target }),
+  enqueue: (video: VideoItem, target: VideoMediaTarget) =>
+    api("/videos/queue", "POST", { ...videoRequest(video), target }),
   update: (id: string, title: string, description: string) =>
     api(`/videos/${encodeURIComponent(id)}`, "PATCH", { title, description }),
   remove: (id: string) => api(`/videos/${encodeURIComponent(id)}`, "DELETE"),
-  control: (action: string, body?: unknown) => api(`/videos/player/${action}`, "POST", body),
-  reorder: (ids: string[]) => api("/videos/queue/reorder", "PATCH", { ids }),
+  control: (action: string, body?: unknown, target?: VideoMediaTarget) => {
+    const scoped =
+      target && (action === "next" || action === "shuffle")
+        ? `?target=${encodeURIComponent(target)}`
+        : "";
+
+    return api(`/videos/player/${action}${scoped}`, "POST", body);
+  },
+  reorder: (ids: string[], target?: VideoMediaTarget) =>
+    api("/videos/queue/reorder", "PATCH", target ? { ids, target } : { ids }),
   removeQueue: (id: string) => api(`/videos/queue/${encodeURIComponent(id)}`, "DELETE"),
   clearQueue: (target?: VideoMediaTarget) =>
     api(target ? `/videos/queue?target=${encodeURIComponent(target)}` : "/videos/queue", "DELETE"),

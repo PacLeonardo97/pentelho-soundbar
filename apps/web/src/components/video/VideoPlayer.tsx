@@ -218,8 +218,16 @@ function videoTransportFlags(model: VideoModel, audio: MusicPlayerModel, queueLe
   };
 }
 
-function TransportControls({ model, audio }: { model: VideoModel; audio: MusicPlayerModel }) {
-  const { queue } = useVideoQueue();
+function TransportControls({
+  model,
+  audio,
+  target,
+}: {
+  model: VideoModel;
+  audio: MusicPlayerModel;
+  target: VideoMediaTarget;
+}) {
+  const { queue } = useVideoQueue(target);
   const flags = videoTransportFlags(model, audio, queue.length);
   const dispatch = (videoAction: string, audioAction: string) => () =>
     flags.audioCurrent ? void audio.control(audioAction) : void model.control(videoAction);
@@ -270,8 +278,16 @@ function TransportControls({ model, audio }: { model: VideoModel; audio: MusicPl
   );
 }
 
-function PlaybackOptions({ model, audio }: { model: VideoModel; audio: MusicPlayerModel }) {
-  const { queue } = useVideoQueue();
+function PlaybackOptions({
+  model,
+  audio,
+  target,
+}: {
+  model: VideoModel;
+  audio: MusicPlayerModel;
+  target: VideoMediaTarget;
+}) {
+  const { queue } = useVideoQueue(target);
   const states = ["off", "one", "all"] as const;
   const audioOnly = !model.status?.currentVideo && Boolean(audio.status?.current);
   const repeat = audioOnly ? (audio.status?.repeat ?? "off") : (model.status?.repeat ?? "off");
@@ -401,7 +417,7 @@ function VideoStreamStats({ status }: { status: VideoStatus }) {
 }
 
 export function VideoPlayer({ target = "teamspeak" }: { target?: VideoMediaTarget }) {
-  const model = useVideoPlayer();
+  const model = useVideoPlayer(target);
   const audio = useMusicPlayer(target);
   const audioCurrent = !model.status?.currentVideo ? (audio.status?.current ?? null) : null;
 
@@ -430,8 +446,8 @@ export function VideoPlayer({ target = "teamspeak" }: { target?: VideoMediaTarge
         model.status?.currentVideo && <VideoStreamStats status={model.status} />
       )}
       <Progress status={model.status} />
-      <TransportControls model={model} audio={audio} />
-      <PlaybackOptions model={model} audio={audio} />
+      <TransportControls model={model} audio={audio} target={target} />
+      <PlaybackOptions model={model} audio={audio} target={target} />
       <PlayerSliders model={model} target={target} />
     </Panel>
   );

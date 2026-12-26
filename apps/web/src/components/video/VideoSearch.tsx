@@ -1,11 +1,13 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { Link, Search } from "lucide-react";
 import type { SubmitEvent } from "react";
 
 import { useVideoSearch } from "../../features/video/hooks";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { Button, Panel, SectionHeading } from "../ui";
 
-export function VideoSearch() {
-  const model = useVideoSearch();
+export function VideoSearch({ target }: { target: VideoMediaTarget }) {
+  const model = useVideoSearch(target);
   function submit(event: SubmitEvent) {
     event.preventDefault();
     void model.form.handleSubmit();
@@ -16,7 +18,7 @@ export function VideoSearch() {
       <SectionHeading
         id="video-search-title"
         title="Pesquisar vídeos"
-        description="Encontre vídeos locais ou pesquise por nome e URL no YouTube."
+        description={`Encontre vídeos locais ou pesquise por nome e URL no YouTube para enviar à fila de ${mediaTargetLabel(target)}.`}
       />
       <form
         className="grid items-end gap-4 md:grid-cols-[minmax(0,1fr)_minmax(160px,200px)_auto]"

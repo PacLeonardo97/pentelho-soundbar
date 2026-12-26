@@ -1,3 +1,4 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { useSelector } from "@tanstack/react-form";
 import { FileVideo, Upload } from "lucide-react";
 import { useState } from "react";
@@ -7,6 +8,7 @@ import { useVideoUpload } from "../../features/video/hooks";
 import { useUploadProgress } from "../../features/video/upload";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { videoSize } from "../../types/video";
 import { Modal } from "../Modal";
 import { Button, FileInput, Tabs } from "../ui";
@@ -14,8 +16,16 @@ import { TorrentForm } from "./TorrentForm";
 
 const acceptedVideoTypes = ".mp4,.mkv,.webm,.mov,.avi";
 
-export function VideoUploadModal({ onClose }: { onClose: () => void }) {
-  const model = useVideoUpload();
+export function VideoUploadModal({
+  defaultTarget,
+  onClose,
+  onQueued,
+}: {
+  defaultTarget: VideoMediaTarget;
+  onClose: () => void;
+  onQueued?: (target: VideoMediaTarget) => void;
+}) {
+  const model = useVideoUpload(defaultTarget);
   const { data: torrentEnabled = false } = useApi<{ torrentEnabled?: boolean }, boolean>(
     "/settings",
     (settings) => settings.torrentEnabled === true,
@@ -24,19 +34,32 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
   const activeTab = torrentEnabled ? tab : "file";
 
   const form = useAppForm({
-    defaultValues: { file: null as File | null, title: "", description: "" },
+    defaultValues: {
+      file: null as File | null,
+      title: "",
+      description: "",
+      target: defaultTarget,
+    },
     validators: {
       onSubmit: z.object({
         file: z.custom<File>((value) => value instanceof File),
         title: z.string().trim().min(1),
         description: z.string(),
+        target: z.enum(["web", "teamspeak", "discord"]),
       }),
     },
     onSubmit: async ({ value }) => {
-      if (value.file && (await model.upload(value.file, value.title, value.description))) onClose();
+      if (
+        value.file &&
+        (await model.upload(value.file, value.title, value.description, value.target))
+      ) {
+        onQueued?.(value.target);
+        onClose();
+      }
     },
   });
   const file = useSelector(form.store, (state) => state.values.file);
+  const selectedTarget = useSelector(form.store, (state) => state.values.target);
 
   function select(next: File | undefined) {
     if (!next) return;
@@ -49,8 +72,8 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
       title="Enviar vídeo"
       description={
         activeTab === "torrent"
-          ? "Adicione um vídeo por Magnet Link para transmissão sob demanda na fila."
-          : "O arquivo será enviado integralmente ao servidor, sem conversão no navegador."
+          ? "Adicione um vídeo por Magnet Link para transmissão sob demanda na fila escolhida."
+          : "Envie o vídeo ao servidor e adicione-o automaticamente à fila da plataforma escolhida."
       }
       onClose={onClose}
       closeDisabled={model.uploading}
@@ -86,6 +109,25 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
         aria-labelledby="video-upload-tab"
         hidden={activeTab !== "file"}
       >
+        <div className="mb-4 min-w-0">
+          <form.AppField name="target">
+            {(input) => (
+              <input.SelectInput
+                id="upload-target"
+                label="Destino da reprodução"
+                required
+                disabled={model.uploading}
+              >
+                <option value="web">Web</option>
+                <option value="teamspeak">TeamSpeak</option>
+                <option value="discord">Discord</option>
+              </input.SelectInput>
+            )}
+          </form.AppField>
+          <p className="mt-1.5 text-xs text-indigo-300">
+            O vídeo será enviado para a fila de <strong>{mediaTargetLabel(selectedTarget)}</strong>.
+          </p>
+        </div>
         <FileInput
           variant="dropzone"
           accept={acceptedVideoTypes}
@@ -143,7 +185,7 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
               >
                 {(valid) => (
                   <Button disabled={!valid} onClick={() => void form.handleSubmit()}>
-                    <Upload size={16} /> Enviar vídeo
+                    <Upload size={16} /> Enviar para {mediaTargetLabel(selectedTarget)}
                   </Button>
                 )}
               </form.Subscribe>
@@ -158,7 +200,13 @@ export function VideoUploadModal({ onClose }: { onClose: () => void }) {
           aria-labelledby="video-torrent-tab"
           hidden={activeTab !== "torrent"}
         >
-          <TorrentForm onQueued={onClose} />
+          <TorrentForm
+            defaultTarget={defaultTarget}
+            onQueued={(chosenTarget) => {
+              onQueued?.(chosenTarget);
+              onClose();
+            }}
+          />
         </div>
       )}
     </Modal>

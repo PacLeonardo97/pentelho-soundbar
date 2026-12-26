@@ -1,4 +1,9 @@
-import type { PaginatedResponse, TorrentFileItem, TorrentMetadata } from "@soundbot/shared";
+import type {
+  PaginatedResponse,
+  TorrentFileItem,
+  TorrentMetadata,
+  VideoMediaTarget,
+} from "@soundbot/shared";
 import { useSelector } from "@tanstack/react-form";
 import {
   keepPreviousData,
@@ -12,7 +17,9 @@ import { z } from "zod";
 
 import { useAppForm } from "../../forms/form";
 import { api } from "../../lib/api";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { isValidMagnetLink } from "../../lib/video-validation";
+import { useFeatureUI } from "../../state/feature-ui";
 
 const magnetSchema = z
   .string()
@@ -20,7 +27,13 @@ const magnetSchema = z
   .min(1)
   .max(8192)
   .refine(isValidMagnetLink, "Informe um Magnet Link BitTorrent válido (magnet:?xt=urn:btih:…).");
-export function useTorrentForm(onQueued: () => void) {
+
+const targetSchema = z.enum(["web", "teamspeak", "discord"]);
+
+export function useTorrentForm(
+  defaultTarget: VideoMediaTarget,
+  onQueued: (target: VideoMediaTarget) => void,
+) {
   const client = useQueryClient();
   const controller = useRef<AbortController | null>(null);
   const resolvedMagnet = useRef("");
@@ -63,24 +76,35 @@ export function useTorrentForm(onQueued: () => void) {
       fileIndex: number;
       title?: string;
       description?: string;
+      target: VideoMediaTarget;
     }) => api("/videos/queue", "POST", { provider: "torrent", ...value }),
-    onSuccess: async () => {
+    onSuccess: async (_result, variables) => {
       await Promise.all(
-        ["/videos/queue", "/videos/player", "/videos/history", "/history"].map((key) =>
+        ["/queue", "/videos/queue", "/videos/player", "/videos/history", "/history"].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
         ),
       );
-      onQueued();
+      useFeatureUI
+        .getState()
+        .setVideoNotice(`Vídeo adicionado à fila de ${mediaTargetLabel(variables.target)}.`);
+      onQueued(variables.target);
     },
   });
   const form = useAppForm({
-    defaultValues: { magnet: "", title: "", description: "", fileIndex: "" },
+    defaultValues: {
+      magnet: "",
+      title: "",
+      description: "",
+      fileIndex: "",
+      target: defaultTarget,
+    },
     validators: {
       onSubmit: z.object({
         magnet: magnetSchema,
         title: z.string().max(200),
         description: z.string().max(5000),
         fileIndex: z.string().regex(/^(?:-1|\d+)$/),
+        target: targetSchema,
       }),
     },
     onSubmit: async ({ value }) => {
@@ -91,6 +115,7 @@ export function useTorrentForm(onQueued: () => void) {
           fileIndex: Number(value.fileIndex),
           title: value.title.trim() || undefined,
           description: value.description.trim() || undefined,
+          target: value.target,
         });
       } catch {
         /* Mutation error is displayed in the form. */
@@ -98,6 +123,7 @@ export function useTorrentForm(onQueued: () => void) {
     },
   });
   const magnet = useSelector(form.store, (state) => state.values.magnet);
+  const target = useSelector(form.store, (state) => state.values.target);
   useEffect(() => {
     controller.current?.abort();
   }, [magnet]);
@@ -131,6 +157,7 @@ export function useTorrentForm(onQueued: () => void) {
 
   return {
     form,
+    target,
     resolve: () => resolve.mutate(form.state.values.magnet),
     resolving: resolve.isPending,
     pending: enqueue.isPending,
