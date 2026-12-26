@@ -13,6 +13,7 @@ export default function App() {
     retry: false,
     staleTime: Infinity,
   });
+
   if (session.isPending) return null;
   if (!session.isSuccess)
     return <Login done={() => void client.invalidateQueries({ queryKey: ["/auth/me"] })} />;

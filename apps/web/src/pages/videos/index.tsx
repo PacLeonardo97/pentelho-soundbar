@@ -22,7 +22,7 @@ export function Videos() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <PageHeader
           title="Vídeos"
-          description="Gerencie a biblioteca e controle as transmissões de vídeo no TeamSpeak ou na Web."
+          description="Gerencie a biblioteca e controle as transmissões de vídeo no TeamSpeak, no Discord ou na Web."
         />
         <Button className="mb-6" onClick={() => setUploadOpen(true)}>
           <Upload size={17} /> Enviar vídeo

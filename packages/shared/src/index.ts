@@ -98,9 +98,11 @@ export interface VideoItem {
 export interface VideoPlaybackStatus {
   state: VideoPlaybackState;
   currentVideo: VideoItem | null;
+  target?: MediaTarget;
   position: number;
   duration: number | null;
   volume: number;
+  volumesByTarget?: Record<MediaTarget, number>;
   viewers: number | null;
   resolution: string;
   fps: number;
@@ -113,7 +115,7 @@ export interface VideoPlaybackStatus {
 }
 
 export type MediaTarget = "teamspeak" | "discord" | "web";
-export type VideoMediaTarget = "teamspeak" | "web";
+export type VideoMediaTarget = MediaTarget;
 export type VideoQueueItem = { id: string; video: VideoItem; targetAdapter?: MediaTarget };
 export type MediaQueueKind = "sound" | "music" | "video";
 export interface UnifiedQueueItem {

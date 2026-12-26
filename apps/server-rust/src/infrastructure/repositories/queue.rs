@@ -160,10 +160,30 @@ impl MediaQueueRepository {
     }
 
     pub fn take_next_video(&self) -> AppResult<Option<MediaQueueRecord>> {
+        self.take_next_video_for(None)
+    }
+
+    pub fn take_next_video_for(
+        &self,
+        target: Option<MediaTarget>,
+    ) -> AppResult<Option<MediaQueueRecord>> {
+        let target_str = target.map(MediaTarget::as_str);
         self.db.with_app_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let next = tx
-                .query_row(
+            let next = if let Some(t) = target_str {
+                tx.query_row(
+                    "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                            requested_name, source, channel_id, correlation_id, payload_json, \
+                            metadata_json \
+                     FROM media_queue \
+                     WHERE kind = 'video' AND target_adapter = ?1 \
+                     ORDER BY position ASC, created_at ASC, id ASC LIMIT 1",
+                    params![t],
+                    parse_queue_row,
+                )
+                .optional()?
+            } else {
+                tx.query_row(
                     "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
                             requested_name, source, channel_id, correlation_id, payload_json, \
                             metadata_json \
@@ -173,7 +193,8 @@ impl MediaQueueRepository {
                     [],
                     parse_queue_row,
                 )
-                .optional()?;
+                .optional()?
+            };
             if let Some(ref record) = next {
                 tx.execute("DELETE FROM media_queue WHERE id = ?1", params![record.id])?;
             }

@@ -54,7 +54,7 @@ function mockDefaultApi() {
         position: 0,
         duration: null,
         volume: 50,
-        volumesByTarget: { teamspeak: 50, web: 85 },
+        volumesByTarget: { teamspeak: 50, discord: 60, web: 85 },
         viewers: 0,
         resolution: "1280x720",
         fps: 30,
@@ -160,13 +160,28 @@ describe("Per-adapter tabs on /sounds, /music, and /videos", () => {
     });
   });
 
-  it("renders only TeamSpeak and Web tabs on /videos (no Discord tab)", async () => {
+  it("renders TeamSpeak, Discord, and Web tabs on /videos starting with TeamSpeak", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Videos />);
 
     expect(screen.getByRole("tab", { name: "TeamSpeak" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Discord" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Web" })).toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "Discord" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Discord" }));
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith(
+        "/videos/history?page=1&limit=20&target=discord",
+        "GET",
+        undefined,
+        {
+          signal: expect.any(AbortSignal),
+        },
+      );
+      expect(api).toHaveBeenCalledWith("/queue?page=1&limit=100&target=discord", "GET", undefined, {
+        signal: expect.any(AbortSignal),
+      });
+    });
 
     await user.click(screen.getByRole("tab", { name: "Web" }));
     await waitFor(() => {

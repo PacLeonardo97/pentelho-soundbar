@@ -58,7 +58,10 @@ pub async fn require_auth(
     next: Next,
 ) -> Result<Response, AppError> {
     let path = request.uri().path();
-    if !path.starts_with("/api/") || PUBLIC_API_PATHS.contains(&path) {
+    if !path.starts_with("/api/")
+        || PUBLIC_API_PATHS.contains(&path)
+        || path.starts_with("/api/activity/")
+    {
         return Ok(next.run(request).await);
     }
 

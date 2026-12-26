@@ -46,6 +46,12 @@ export function videoTargetTabs(prefix: string): TabItem<VideoMediaTarget>[] {
       panelId: `${prefix}-panel-teamspeak`,
     },
     {
+      value: "discord",
+      label: "Discord",
+      id: `${prefix}-tab-discord`,
+      panelId: `${prefix}-panel-discord`,
+    },
+    {
       value: "web",
       label: "Web",
       id: `${prefix}-tab-web`,
