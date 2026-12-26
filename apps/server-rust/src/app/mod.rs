@@ -10,6 +10,7 @@ use crate::config::env::Environment;
 use crate::domain::audio::playback::PlaybackManager;
 use crate::domain::auth::AuthService;
 use crate::domain::auto_channel::AutoChannelManager;
+use crate::domain::host_admin::{HostAdminService, config::HostAdminConfig};
 use crate::domain::media::{
     AudioDistributor, BrowserAudioAdapter, VideoDistributor, VideoOutputAdapter,
 };
@@ -27,8 +28,8 @@ use crate::infrastructure::teamspeak::audio_adapter::TeamSpeakAudioAdapter;
 use crate::infrastructure::teamspeak::client::TeamSpeakManager;
 use crate::infrastructure::teamspeak::video_adapter::TeamSpeakVideoAdapter;
 use crate::interfaces::http::{
-    audio, auth, diagnostics, discord, events, health, history, middleware, music, now_playing,
-    queue, settings, soundboard, teamspeak, video, voice_triggers,
+    audio, auth, diagnostics, discord, events, health, history, host_admin, middleware, music,
+    now_playing, queue, settings, soundboard, teamspeak, video, voice_triggers,
 };
 use crate::interfaces::ws::{self, WsEnvelope};
 use crate::shared::error::AppResult;
@@ -56,6 +57,7 @@ pub struct AppState {
     pub torrent: TorrentEngine,
     pub prefetch: MediaPrefetchService,
     pub voice: VoiceTriggerService,
+    pub host_admin: HostAdminService,
     pub diagnostics: DiagnosticsService,
     pub ws_tx: broadcast::Sender<WsEnvelope>,
 }
@@ -95,6 +97,7 @@ impl AppState {
         let _ = torrent.restore_dht_nodes();
         let prefetch = MediaPrefetchService::new();
         let voice = VoiceTriggerService::new(db.clone(), &env.storage.data_root);
+        let host_admin = HostAdminService::new(db.clone(), HostAdminConfig::from_process());
         let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
         let teamspeak_video = TeamSpeakVideoAdapter::new(teamspeak.clone(), ws_tx.clone());
         let media_video = VideoDistributor::new();
@@ -128,6 +131,7 @@ impl AppState {
             torrent,
             prefetch,
             voice,
+            host_admin,
             diagnostics: DiagnosticsService::new(),
             ws_tx,
         })
@@ -290,6 +294,16 @@ impl AppState {
         discord::get_status,
         discord::join_channel,
         discord::leave_channel,
+        host_admin::get_overview,
+        host_admin::get_status,
+        host_admin::get_network,
+        host_admin::get_disk,
+        host_admin::get_containers,
+        host_admin::get_container_logs,
+        host_admin::post_container_control,
+        host_admin::get_dns,
+        host_admin::post_dns_sync,
+        host_admin::get_audit,
     ),
     components(schemas(
         health::HealthResponse,
@@ -352,6 +366,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(soundboard::routes())
         .merge(teamspeak::routes())
         .merge(discord::routes())
+        .merge(host_admin::routes())
         .merge(audio::routes())
         .merge(music::routes())
         .merge(video::routes())

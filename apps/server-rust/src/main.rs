@@ -101,6 +101,7 @@ async fn run_server() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+    state.host_admin.teamspeak_panel.shutdown();
     state.torrent.shutdown().await;
     state.discord.shutdown().await;
     let _ = state.teamspeak.disconnect().await;

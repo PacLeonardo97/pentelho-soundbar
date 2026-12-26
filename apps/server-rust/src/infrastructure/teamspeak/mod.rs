@@ -2,6 +2,7 @@ pub mod audio_adapter;
 pub mod avatar;
 pub mod client;
 pub mod escape;
+pub mod panel_query;
 pub mod protocol;
 pub mod query;
 pub mod stream_signaling;

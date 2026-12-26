@@ -16,6 +16,9 @@ services:
         target: /app/data
         bind:
           create_host_path: false
+      # Opcional no Raspberry Pi quando HOST_ADMIN_ENABLED=true:
+      # - /var/run/docker.sock:/var/run/docker.sock
+      # - /sys/class/thermal:/sys/class/thermal:ro
     healthcheck:
       test: [CMD, curl, -fsS, "http://127.0.0.1:3030/api/health"]
       interval: 10s

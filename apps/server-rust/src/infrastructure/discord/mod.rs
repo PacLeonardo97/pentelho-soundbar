@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serenity::async_trait;
+use serenity::model::application::Interaction;
 use serenity::model::channel::Message;
 use serenity::model::gateway::{GatewayIntents, Ready};
 use serenity::model::guild::Guild;
@@ -511,7 +512,7 @@ struct DiscordGatewayHandler {
 
 #[async_trait]
 impl EventHandler for DiscordGatewayHandler {
-    async fn ready(&self, _ctx: Context, ready: Ready) {
+    async fn ready(&self, ctx: Context, ready: Ready) {
         tracing::info!(bot = %ready.user.name, "connected to Discord Gateway");
         {
             let mut guard = self
@@ -525,6 +526,11 @@ impl EventHandler for DiscordGatewayHandler {
             guard.bot_username = Some(ready.user.name.clone());
             guard.last_error = None;
         }
+        self.state.host_admin.teamspeak_panel.start_with_discord(
+            &self.state.env,
+            Arc::clone(&ctx.http),
+            ready.user.id,
+        );
         self.manager.broadcast_status(&self.state);
     }
 
@@ -603,8 +609,18 @@ impl EventHandler for DiscordGatewayHandler {
         self.manager.broadcast_status(&self.state);
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn message(&self, ctx: Context, msg: Message) {
         if msg.author.bot {
+            return;
+        }
+        if crate::domain::host_admin::discord_commands::try_handle_discord_host_command(
+            &ctx,
+            &msg,
+            &self.state,
+        )
+        .await
+        {
             return;
         }
         let Some(guild_id_raw) = msg.guild_id else {
@@ -623,8 +639,18 @@ impl EventHandler for DiscordGatewayHandler {
         };
 
         match parsed.command.as_str() {
+            "help" => {
+                crate::domain::host_admin::discord_commands::send_discord_help_embed(
+                    &ctx,
+                    &msg,
+                    &self.state,
+                    &prefix,
+                )
+                .await;
+                return;
+            }
             "join" | "entrar" => {
-                let reply = match self
+                let (reply, is_err) = match self
                     .manager
                     .user_voice_channel(guild_id.get(), user_id.get())
                 {
@@ -633,32 +659,55 @@ impl EventHandler for DiscordGatewayHandler {
                         .join_channel(&self.state, guild_id, channel_id)
                         .await
                     {
-                        Ok(status) => format!(
-                            "Conectado ao canal de voz **{}**.",
-                            status.active_channel_name.as_deref().unwrap_or("Discord")
+                        Ok(status) => (
+                            format!(
+                                "Conectado ao canal de voz **{}**.",
+                                status.active_channel_name.as_deref().unwrap_or("Discord")
+                            ),
+                            false,
                         ),
-                        Err(err) => err.to_string(),
+                        Err(err) => (err.to_string(), true),
                     },
-                    None => {
-                        "Entre em um canal de voz primeiro para eu me conectar a você.".to_owned()
-                    }
+                    None => (
+                        "Entre em um canal de voz primeiro para eu me conectar a você.".to_owned(),
+                        true,
+                    ),
                 };
-                let _ = msg.channel_id.say(&ctx.http, reply).await;
+                crate::domain::host_admin::discord_commands::reply_command_embed(
+                    &ctx,
+                    &msg,
+                    "Discord — Voz",
+                    &reply,
+                    is_err,
+                )
+                .await;
                 return;
             }
             "leave" | "sair" => {
-                let reply = match self.manager.leave_channel(&self.state).await {
-                    Ok(_) => "Saí do canal de voz do Discord.".to_owned(),
-                    Err(err) => err.to_string(),
+                let (reply, is_err) = match self.manager.leave_channel(&self.state).await {
+                    Ok(_) => ("Saí do canal de voz do Discord.".to_owned(), false),
+                    Err(err) => (err.to_string(), true),
                 };
-                let _ = msg.channel_id.say(&ctx.http, reply).await;
+                crate::domain::host_admin::discord_commands::reply_command_embed(
+                    &ctx,
+                    &msg,
+                    "Discord — Voz",
+                    &reply,
+                    is_err,
+                )
+                .await;
                 return;
             }
             _ => {}
         }
 
-        // Auto-join caller's voice channel when invoking playback commands if not yet connected.
-        if !self.manager.has_voice_channel()
+        // Auto-join caller's voice channel only for playback/control commands, not read-only queries.
+        let is_read_only_query = matches!(
+            parsed.command.as_str(),
+            "sons" | "queue" | "nowplaying" | "status"
+        );
+        if !is_read_only_query
+            && !self.manager.has_voice_channel()
             && let Some(channel_id) = self
                 .manager
                 .user_voice_channel(guild_id.get(), user_id.get())
@@ -685,16 +734,40 @@ impl EventHandler for DiscordGatewayHandler {
         .await
         {
             Ok(Some(reply)) => {
-                let _ = msg.channel_id.say(&ctx.http, reply).await;
+                let title = match parsed.command.as_str() {
+                    "sons" => "Soundboard — Sons cadastrados",
+                    "queue" => "Fila de reprodução",
+                    "nowplaying" => "Tocando agora",
+                    _ => "Pentelho Soundbar",
+                };
+                crate::domain::host_admin::discord_commands::reply_command_embed(
+                    &ctx, &msg, title, &reply, false,
+                )
+                .await;
             }
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(error = %err, "Discord command dispatch failed");
-                let _ = msg
-                    .channel_id
-                    .say(&ctx.http, format!("Erro ao executar comando: {err}"))
-                    .await;
+                crate::domain::host_admin::discord_commands::reply_command_embed(
+                    &ctx,
+                    &msg,
+                    "Erro no comando",
+                    &format!("Erro ao executar comando: {err}"),
+                    true,
+                )
+                .await;
             }
+        }
+    }
+
+    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        if let Interaction::Component(component) = interaction {
+            crate::domain::host_admin::discord_commands::handle_component_interaction(
+                &ctx,
+                &component,
+                &self.state,
+            )
+            .await;
         }
     }
 }

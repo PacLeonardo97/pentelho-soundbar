@@ -23,13 +23,14 @@ md-5 = "0.11"
 num-bigint = "0.5"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 rand = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
 russh = "0.66"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 scrypt = { version = "0.12", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
-serenity = { version = "0.12.5", default-features = false, features = ["cache", "client", "gateway", "model", "rustls_backend", "voice"] }
+serenity = { version = "0.12.5", default-features = false, features = ["builder", "cache", "client", "gateway", "model", "rustls_backend", "voice"] }
 sha1 = "0.11"
 sha2 = "0.11"
 songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "rustls", "serenity", "tungstenite"] }
@@ -39,6 +40,7 @@ tokio = { version = "1.45", features = ["full"] }
 tower-http = { version = "0.7", features = ["cors", "limit", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2.5"
 utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 uuid = { version = "1.16", features = ["serde", "v4", "v7"] }
