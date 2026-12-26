@@ -1,7 +1,12 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { activityApiPrefix, parseDiscordActivityContext } from "../../src/lib/discord-activity";
+import {
+  activityApiPrefix,
+  activityStreamUrl,
+  isTrustedDiscordOrigin,
+  parseDiscordActivityContext,
+} from "../../src/lib/discord-activity";
 import { DiscordActivityPage } from "../../src/pages/activity";
 
 afterEach(() => {
@@ -12,6 +17,24 @@ describe("DiscordActivityPage and Embedded App helpers", () => {
   it("resolves /.proxy prefix inside Discord Activity iframe hostnames", () => {
     expect(activityApiPrefix("1234567890.discordsays.com")).toBe("/.proxy/api/activity");
     expect(activityApiPrefix("localhost")).toBe("/api/activity");
+  });
+
+  it("never embeds viewer tokens in the Activity stream URL", () => {
+    expect(activityStreamUrl()).toBe("/api/activity/stream");
+    expect(activityStreamUrl()).not.toContain("token=");
+  });
+
+  it("validates postMessage origins against strict HTTPS Discord allowlist", () => {
+    expect(isTrustedDiscordOrigin("https://discord.com")).toBe(true);
+    expect(isTrustedDiscordOrigin("https://ptb.discord.com")).toBe(true);
+    expect(isTrustedDiscordOrigin("https://canary.discord.com")).toBe(true);
+    expect(isTrustedDiscordOrigin("https://123456789.discordsays.com")).toBe(true);
+
+    expect(isTrustedDiscordOrigin("")).toBe(false);
+    expect(isTrustedDiscordOrigin("http://discord.com")).toBe(false);
+    expect(isTrustedDiscordOrigin("https://evil.example.com")).toBe(false);
+    expect(isTrustedDiscordOrigin("https://discord.com.evil.example")).toBe(false);
+    expect(isTrustedDiscordOrigin("https://discordsays.com.evil.example")).toBe(false);
   });
 
   it("parses Discord Activity iframe query parameters only when complete", () => {

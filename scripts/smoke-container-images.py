@@ -150,8 +150,16 @@ def frontend_checks(container):
     response = docker("exec", container, "wget", "-qO-", "http://127.0.0.1/voice-triggers")
     if b"<html" not in response.stdout:
         raise RuntimeError("SPA fallback failed")
+    # Validate public Discord Activity entrypoint on port 81 (default-deny isolation).
+    activity_root = docker("exec", container, "wget", "-qO-", "http://127.0.0.1:81/")
+    if b"<html" not in activity_root.stdout or b"Discord Activity" not in activity_root.stdout:
+        raise RuntimeError("Public Activity entrypoint on port 81 did not serve Activity HTML")
+    for blocked in ["/api/settings", "/api/host-admin/overview", "/api/auth/login", "/ws", "/docs", "//api/settings"]:
+        res = docker("exec", container, "wget", "-S", "-qO-", "http://127.0.0.1:81" + blocked, check=False)
+        if res.returncode == 0 or b"404" not in res.stderr:
+            raise RuntimeError(f"Public Activity entrypoint failed to block {blocked}")
     docker("exec", container, "sh", "-eu", "-c", "test ! -d /app/node_modules; test ! -d /usr/src/app; test ! -d /usr/share/nginx/html/src; ! command -v node; ! command -v npm")
-    return {"nginxConfig": True, "staticApplication": True, "compiledAssets": True, "spaFallback": True}
+    return {"nginxConfig": True, "staticApplication": True, "compiledAssets": True, "spaFallback": True, "activityIsolation": True}
 
 
 def main():

@@ -2,17 +2,21 @@
 //!
 //! Strictly isolated from admin `sid` cookie authentication and administrative APIs:
 //! - Disabled by default unless `DISCORD_ACTIVITY_ENABLED=true` with client credentials.
-//! - Authenticates viewers via server-side Discord `OAuth2` code exchange and short-lived
-//!   HMAC-signed viewer tokens scoped to `(userId, guildId, channelId, instanceId)`.
+//! - Authenticates viewers via server-side Discord `OAuth2` code exchange, live Gateway
+//!   voice-channel participant verification, and revocable short-lived HMAC-SHA256 tokens
+//!   scoped to `(jti, userId, guildId, channelId, instanceId)`.
+//! - Accepts viewer tokens ONLY via `Authorization: Bearer` header (never in URL query
+//!   strings, avoiding exposure in browser history, proxy logs, or diagnostics).
+//! - Supports token rotation (`POST /api/activity/refresh`) for broadcasts longer than
+//!   15 minutes and explicit revocation (`POST /api/activity/revoke`).
 //! - Streams live `video/webm; codecs="vp8, opus"` directly from the shared `LiveWebmStream`
 //!   without duplicate transcoding or Songbird audio duplication.
 
-use std::collections::HashMap;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -20,20 +24,23 @@ use axum::{Json, Router};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::domain::history::MediaTarget;
 use crate::infrastructure::discord::activity_auth::{
-    ActivityViewerClaims, VIEWER_TOKEN_TTL_SECS, sign_viewer_token, unix_now_secs,
-    validate_snowflake, verify_viewer_token,
+    ActivityViewerClaims, VIEWER_TOKEN_TTL_SECS, unix_now_secs, validate_snowflake,
 };
 use crate::infrastructure::media::webm_stream::LiveWebmSubscription;
+use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/activity/config", get(get_activity_config))
         .route("/api/activity/token", post(exchange_activity_token))
+        .route("/api/activity/refresh", post(refresh_activity_token))
+        .route("/api/activity/revoke", post(revoke_activity_token))
         .route("/api/activity/session", get(get_activity_session))
         .route("/api/activity/stream", get(stream_activity_media))
 }
@@ -82,6 +89,13 @@ pub struct ActivityTokenExchangeResponse {
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ActivityTokenRefreshResponse {
+    pub viewer_token: String,
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ActivitySessionResponse {
     pub active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,7 +131,7 @@ fn signing_secret(state: &AppState) -> AppResult<Vec<u8>> {
         AppError::service_unavailable("Discord Activity desativada neste servidor")
     })?;
     let mut secret = Vec::new();
-    secret.extend_from_slice(b"pentelho-discord-activity-v1:");
+    secret.extend_from_slice(b"pentelho-discord-activity-v2:");
     secret.extend_from_slice(cfg.client_secret().as_bytes());
     if !state.env.jwt_secret.is_empty() {
         secret.push(b':');
@@ -126,13 +140,8 @@ fn signing_secret(state: &AppState) -> AppResult<Vec<u8>> {
     Ok(secret)
 }
 
-fn extract_viewer_claims(
-    state: &AppState,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> AppResult<ActivityViewerClaims> {
-    let secret = signing_secret(state)?;
-    let bearer = headers
+fn extract_bearer_token(headers: &HeaderMap) -> AppResult<&str> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|raw| {
@@ -140,28 +149,35 @@ fn extract_viewer_claims(
                 .or_else(|| raw.strip_prefix("bearer "))
         })
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::unauthorized("Token Bearer da Discord Activity ausente"))
+}
 
-    let token = bearer
-        .or_else(|| {
-            query
-                .get("token")
-                .map(String::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .ok_or_else(|| AppError::unauthorized("Token de sessão da Discord Activity ausente"))?;
+fn extract_and_authorize_viewer(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<ActivityViewerClaims> {
+    let secret = signing_secret(state)?;
+    let token = extract_bearer_token(headers)?;
+    let claims = state
+        .discord_video
+        .sessions()
+        .verify_active_session(token, &secret)?;
 
-    let claims = verify_viewer_token(token, &secret)?;
+    let user_id = validate_snowflake(&claims.user_id, "userId")?;
     let guild_id = validate_snowflake(&claims.guild_id, "guildId")?;
     let channel_id = validate_snowflake(&claims.channel_id, "channelId")?;
-    if !state
+
+    // Re-verify live voice-channel membership on every request (prevents stale/cross-channel access).
+    state
         .discord
-        .is_guild_authorized(&state.db, guild_id, Some(channel_id))
-    {
-        return Err(AppError::forbidden(
-            "Servidor ou canal do Discord não autorizado para esta Activity",
-        ));
-    }
+        .verify_voice_participant(guild_id, channel_id, user_id)?;
+    state.discord_video.verify_or_bind_scope(
+        &claims.guild_id,
+        &claims.channel_id,
+        &claims.instance_id,
+    )?;
+
     Ok(claims)
 }
 
@@ -211,14 +227,6 @@ pub async fn exchange_activity_token(
     }
     let guild_id = validate_snowflake(&body.guild_id, "guildId")?;
     let channel_id = validate_snowflake(&body.channel_id, "channelId")?;
-    if !state
-        .discord
-        .is_guild_authorized(&state.db, guild_id, Some(channel_id))
-    {
-        return Err(AppError::forbidden(
-            "Servidor ou canal do Discord não autorizado para esta Activity",
-        ));
-    }
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -266,13 +274,24 @@ pub async fn exchange_activity_token(
         .json()
         .await
         .map_err(|_| AppError::service_unavailable("Resposta de identidade inválida do Discord"))?;
-    let _ = validate_snowflake(&me.id, "userId")?;
+    let user_id = validate_snowflake(&me.id, "userId")?;
+
+    // Verify real voice-channel participation against live Discord Gateway state (fail-closed).
+    state
+        .discord
+        .verify_voice_participant(guild_id, channel_id, user_id)?;
+    state.discord_video.verify_or_bind_scope(
+        &guild_id.to_string(),
+        &channel_id.to_string(),
+        instance_id,
+    )?;
 
     let display_name = me
         .global_name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(me.username);
     let claims = ActivityViewerClaims {
+        jti: Uuid::new_v4().to_string(),
         user_id: me.id.clone(),
         username: display_name.clone(),
         guild_id: guild_id.to_string(),
@@ -281,7 +300,10 @@ pub async fn exchange_activity_token(
         exp: unix_now_secs().saturating_add(VIEWER_TOKEN_TTL_SECS),
     };
     let secret = signing_secret(&state)?;
-    let viewer_token = sign_viewer_token(&claims, &secret)?;
+    let (issued, viewer_token) = state
+        .discord_video
+        .sessions()
+        .issue_session(claims, &secret)?;
 
     Ok(Json(ActivityTokenExchangeResponse {
         access_token: oauth.access_token,
@@ -292,11 +314,62 @@ pub async fn exchange_activity_token(
             username: display_name,
         },
         scope: ActivityScope {
-            guild_id: claims.guild_id,
-            channel_id: claims.channel_id,
-            instance_id: claims.instance_id,
+            guild_id: issued.guild_id,
+            channel_id: issued.channel_id,
+            instance_id: issued.instance_id,
         },
     }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/activity/refresh",
+    responses(
+        (status = 200, body = ActivityTokenRefreshResponse),
+        (status = 401, body = crate::shared::error::ErrorBody),
+        (status = 403, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn refresh_activity_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<ActivityTokenRefreshResponse>> {
+    let _claims = extract_and_authorize_viewer(&state, &headers)?;
+    let secret = signing_secret(&state)?;
+    let old_token = extract_bearer_token(&headers)?;
+    let (_rotated, viewer_token) = state
+        .discord_video
+        .sessions()
+        .rotate_session(old_token, &secret)?;
+
+    Ok(Json(ActivityTokenRefreshResponse {
+        viewer_token,
+        expires_in: VIEWER_TOKEN_TTL_SECS,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/activity/revoke",
+    responses(
+        (status = 200, body = OkResponse),
+        (status = 401, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn revoke_activity_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<OkResponse>> {
+    let secret = signing_secret(&state)?;
+    let token = extract_bearer_token(&headers)?;
+    if let Ok(claims) = state
+        .discord_video
+        .sessions()
+        .verify_active_session(token, &secret)
+    {
+        state.discord_video.sessions().revoke_jti(&claims.jti);
+    }
+    Ok(Json(OkResponse { ok: true }))
 }
 
 #[utoipa::path(
@@ -308,13 +381,11 @@ pub async fn exchange_activity_token(
         (status = 403, body = crate::shared::error::ErrorBody)
     )
 )]
-#[allow(clippy::implicit_hasher)]
 pub async fn get_activity_session(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<ActivitySessionResponse>> {
-    let _claims = extract_viewer_claims(&state, &headers, &query)?;
+    let _claims = extract_and_authorize_viewer(&state, &headers)?;
     let status = state.video_player.status();
     let discord_session = state.discord_video.active_session();
     let is_discord_active =
@@ -367,16 +438,15 @@ pub async fn get_activity_session(
     responses(
         (status = 200, description = "Live VP8+Opus WebM stream for Discord Activity viewers"),
         (status = 401, body = crate::shared::error::ErrorBody),
+        (status = 403, body = crate::shared::error::ErrorBody),
         (status = 404, body = crate::shared::error::ErrorBody)
     )
 )]
-#[allow(clippy::implicit_hasher)]
 pub async fn stream_activity_media(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Response> {
-    let _claims = extract_viewer_claims(&state, &headers, &query)?;
+    let _claims = extract_and_authorize_viewer(&state, &headers)?;
     let Some((session_id, subscription)) = state.discord_video.subscribe_stream() else {
         return Err(AppError::not_found(
             "Nenhuma transmissão de vídeo ativa para o Discord no momento",
@@ -400,6 +470,9 @@ pub async fn stream_activity_media(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
     if let Ok(val) = HeaderValue::from_str(&session_id) {
         response.headers_mut().insert("x-media-session-id", val);
     }

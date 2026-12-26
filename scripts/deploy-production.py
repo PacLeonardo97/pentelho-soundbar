@@ -131,9 +131,19 @@ def transaction(config, *, phase, report=None):
         files = [argument for path in compose_files for argument in ("-f", str(path))]
         return docker("compose", "--project-name", project, *files, "-f", str(override), *args, timeout=timeout)
 
+    def web_exposes_activity_port(image):
+        try:
+            exposed = json.loads(docker("image", "inspect", image))[0].get("Config", {}).get("ExposedPorts") or {}
+            return "81/tcp" in exposed
+        except (DeployError, ValueError, KeyError, IndexError, TypeError):
+            return False
+
     def write_pair(pair):
         validate_pair(pair)
-        atomic(override, {"services": {service: {"image": pair[service]["image"]} for service in SERVICES}})
+        services = {service: {"image": pair[service]["image"]} for service in SERVICES}
+        if web_exposes_activity_port(pair["teamspeak-soundbot-web"]["image"]):
+            services["teamspeak-soundbot-web"]["ports"] = ["127.0.0.1:${ACTIVITY_PORT:-8081}:81"]
+        atomic(override, {"services": services})
 
 
     def ensure_images(pair):

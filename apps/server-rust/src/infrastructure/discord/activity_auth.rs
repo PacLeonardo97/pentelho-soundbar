@@ -1,11 +1,16 @@
-//! Scoped Discord Activity viewer authentication and token verification.
+//! Scoped Discord Activity viewer authentication, session store, renewal, and revocation.
 //!
 //! Strictly isolated from the admin `sid` cookie session:
 //! - Exchanges Discord Embedded App SDK `OAuth2` authorization codes server-side.
-//! - Verifies Discord user identity and guild/channel authorization.
-//! - Issues short-lived HMAC-SHA256 viewer tokens scoped to `(user_id, guild_id, channel_id, instance_id)`.
+//! - Verifies Discord user identity and live guild/voice-channel participation.
+//! - Issues short-lived HMAC-SHA256 viewer tokens bound to a revocable `jti` and
+//!   `(user_id, guild_id, channel_id, instance_id)` scope.
+//! - Supports token rotation (`refresh`) for broadcasts longer than 15 minutes and
+//!   automatic revocation when a participant leaves the voice channel.
 //! - Never grants access to admin, `TeamSpeak`, Docker, or host-admin APIs.
 
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -13,21 +18,154 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 use crate::shared::error::{AppError, AppResult};
 
-const TOKEN_PREFIX: &str = "da1";
+const TOKEN_PREFIX: &str = "da2";
 pub const VIEWER_TOKEN_TTL_SECS: u64 = 15 * 60;
+const MAX_ACTIVE_SESSIONS: usize = 512;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityViewerClaims {
+    pub jti: String,
     pub user_id: String,
     pub username: String,
     pub guild_id: String,
     pub channel_id: String,
     pub instance_id: String,
     pub exp: u64,
+}
+
+#[derive(Debug, Clone)]
+struct StoredActivitySession {
+    user_id: String,
+    guild_id: String,
+    channel_id: String,
+    exp: u64,
+}
+
+/// Bounded in-memory registry of active Discord Activity viewer sessions enabling
+/// deterministic token rotation, explicit revocation, and automatic voice-leave eviction.
+#[derive(Clone, Default)]
+pub struct ActivitySessionStore {
+    sessions: Arc<RwLock<HashMap<String, StoredActivitySession>>>,
+}
+
+impl ActivitySessionStore {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Issues a signed viewer token and registers its `jti` in the active store.
+    pub fn issue_session(
+        &self,
+        mut claims: ActivityViewerClaims,
+        secret: &[u8],
+    ) -> AppResult<(ActivityViewerClaims, String)> {
+        if claims.jti.trim().is_empty() {
+            claims.jti = Uuid::new_v4().to_string();
+        }
+        let token = sign_viewer_token(&claims, secret)?;
+        let now = unix_now_secs();
+        let mut guard = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|_, s| s.exp > now);
+        if guard.len() >= MAX_ACTIVE_SESSIONS
+            && let Some(oldest_jti) = guard
+                .iter()
+                .min_by_key(|(_, s)| s.exp)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_jti);
+        }
+        guard.insert(
+            claims.jti.clone(),
+            StoredActivitySession {
+                user_id: claims.user_id.clone(),
+                guild_id: claims.guild_id.clone(),
+                channel_id: claims.channel_id.clone(),
+                exp: claims.exp,
+            },
+        );
+        drop(guard);
+        Ok((claims, token))
+    }
+
+    /// Verifies cryptographic signature, expiration, and active unrevoked status.
+    pub fn verify_active_session(
+        &self,
+        token: &str,
+        secret: &[u8],
+    ) -> AppResult<ActivityViewerClaims> {
+        let claims = verify_viewer_token(token, secret)?;
+        let now = unix_now_secs();
+        let guard = self
+            .sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(stored) = guard.get(&claims.jti) else {
+            return Err(AppError::unauthorized(
+                "Sessão da Discord Activity revogada ou expirada",
+            ));
+        };
+        if stored.exp <= now
+            || stored.user_id != claims.user_id
+            || stored.guild_id != claims.guild_id
+            || stored.channel_id != claims.channel_id
+        {
+            return Err(AppError::unauthorized(
+                "Sessão da Discord Activity inválida ou expirada",
+            ));
+        }
+        Ok(claims)
+    }
+
+    /// Rotates an active session token to a fresh `jti` and expiration, revoking the old `jti`.
+    pub fn rotate_session(
+        &self,
+        old_token: &str,
+        secret: &[u8],
+    ) -> AppResult<(ActivityViewerClaims, String)> {
+        let old_claims = self.verify_active_session(old_token, secret)?;
+        self.revoke_jti(&old_claims.jti);
+        let next_claims = ActivityViewerClaims {
+            jti: Uuid::new_v4().to_string(),
+            user_id: old_claims.user_id,
+            username: old_claims.username,
+            guild_id: old_claims.guild_id,
+            channel_id: old_claims.channel_id,
+            instance_id: old_claims.instance_id,
+            exp: unix_now_secs().saturating_add(VIEWER_TOKEN_TTL_SECS),
+        };
+        self.issue_session(next_claims, secret)
+    }
+
+    /// Immediately revokes a single session by its `jti`.
+    pub fn revoke_jti(&self, jti: &str) -> bool {
+        self.sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(jti)
+            .is_some()
+    }
+
+    /// Revokes all active Activity sessions belonging to `user_id` in `(guild_id, channel_id)`.
+    pub fn revoke_participant(&self, user_id: &str, guild_id: &str, channel_id: &str) -> usize {
+        let mut guard = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = guard.len();
+        guard.retain(|_, s| {
+            !(s.user_id == user_id && s.guild_id == guild_id && s.channel_id == channel_id)
+        });
+        before.saturating_sub(guard.len())
+    }
 }
 
 /// Validates that a Discord snowflake ID is a non-empty positive 64-bit unsigned integer.
@@ -99,6 +237,9 @@ pub fn verify_viewer_token(token: &str, secret: &[u8]) -> AppResult<ActivityView
             "Sessão da Discord Activity expirada; reconecte",
         ));
     }
+    if claims.jti.trim().is_empty() || claims.jti.len() > 64 {
+        return Err(AppError::unauthorized("Identificador de sessão inválido"));
+    }
     let _ = validate_snowflake(&claims.user_id, "userId")?;
     let _ = validate_snowflake(&claims.guild_id, "guildId")?;
     let _ = validate_snowflake(&claims.channel_id, "channelId")?;
@@ -151,6 +292,7 @@ mod tests {
 
     fn sample_claims(exp: u64) -> ActivityViewerClaims {
         ActivityViewerClaims {
+            jti: Uuid::new_v4().to_string(),
             user_id: "123456789012345678".to_owned(),
             username: "viewer".to_owned(),
             guild_id: "987654321098765432".to_owned(),
@@ -161,12 +303,28 @@ mod tests {
     }
 
     #[test]
-    fn signs_and_verifies_scoped_viewer_token() {
+    fn signs_verifies_rotates_and_revokes_scoped_viewer_sessions() {
         let secret = b"super-secret-signing-key";
+        let store = ActivitySessionStore::new();
         let claims = sample_claims(unix_now_secs() + 300);
-        let token = sign_viewer_token(&claims, secret).expect("sign");
-        let verified = verify_viewer_token(&token, secret).expect("verify");
-        assert_eq!(verified, claims);
+        let (issued, token) = store.issue_session(claims, secret).expect("issue");
+        let verified = store.verify_active_session(&token, secret).expect("verify");
+        assert_eq!(verified, issued);
+
+        let (rotated, next_token) = store.rotate_session(&token, secret).expect("rotate");
+        assert_ne!(rotated.jti, issued.jti);
+        assert!(store.verify_active_session(&token, secret).is_err());
+        assert_eq!(
+            store
+                .verify_active_session(&next_token, secret)
+                .expect("verify rotated"),
+            rotated
+        );
+
+        let revoked =
+            store.revoke_participant(&rotated.user_id, &rotated.guild_id, &rotated.channel_id);
+        assert_eq!(revoked, 1);
+        assert!(store.verify_active_session(&next_token, secret).is_err());
     }
 
     #[test]

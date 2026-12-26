@@ -302,6 +302,8 @@ impl AppState {
         discord::leave_channel,
         activity::get_activity_config,
         activity::exchange_activity_token,
+        activity::refresh_activity_token,
+        activity::revoke_activity_token,
         activity::get_activity_session,
         activity::stream_activity_media,
         host_admin::get_overview,
@@ -361,6 +363,7 @@ impl AppState {
         activity::ActivityViewerUser,
         activity::ActivityScope,
         activity::ActivityTokenExchangeResponse,
+        activity::ActivityTokenRefreshResponse,
         activity::ActivitySessionResponse,
     )),
     info(

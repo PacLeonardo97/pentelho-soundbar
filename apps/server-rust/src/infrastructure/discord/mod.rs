@@ -407,6 +407,97 @@ impl DiscordManager {
         }
     }
 
+    /// Verifies that `user_id` is currently an active participant in `(guild_id, channel_id)`
+    /// via live Discord Gateway voice state (fail-closed: never trusts unverified frontend claims).
+    /// When the bot is currently in a specific voice channel, also enforces that the viewer's
+    /// `(guild_id, channel_id)` matches the bot's active voice channel.
+    pub fn verify_voice_participant(
+        &self,
+        guild_id: u64,
+        channel_id: u64,
+        user_id: u64,
+    ) -> AppResult<()> {
+        let guard = self
+            .inner
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.connected {
+            return Err(AppError::service_unavailable(
+                "Gateway do Discord desconectado; não é possível validar a presença no canal de voz",
+            ));
+        }
+        let Some(snap) = guard.guilds.get(&guild_id) else {
+            return Err(AppError::forbidden(
+                "Servidor do Discord não autorizado para esta Activity",
+            ));
+        };
+        if !snap.voice_channels.contains_key(&channel_id) {
+            return Err(AppError::forbidden(
+                "Canal de voz do Discord não encontrado ou não autorizado",
+            ));
+        }
+        if snap.user_voice.get(&user_id).copied() != Some(channel_id) {
+            return Err(AppError::forbidden(
+                "Você precisa estar conectado ao canal de voz correspondente no Discord",
+            ));
+        }
+        if let (Some(active_gid), Some(active_cid)) =
+            (guard.active_guild_id, guard.active_channel_id)
+            && (active_gid != guild_id || active_cid != channel_id)
+        {
+            return Err(AppError::forbidden(
+                "A transmissão ativa pertence a outro servidor ou canal de voz",
+            ));
+        }
+        drop(guard);
+        Ok(())
+    }
+
+    /// Records a Gateway voice presence snapshot (used by deterministic integration tests).
+    #[doc(hidden)]
+    pub fn seed_gateway_voice_presence(
+        &self,
+        guild_id: u64,
+        channel_id: u64,
+        user_id: Option<u64>,
+        set_bot_active: bool,
+    ) {
+        let mut guard = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.enabled = true;
+        guard.connected = true;
+        let snap = guard.guilds.entry(guild_id).or_default();
+        if snap.name.is_empty() {
+            snap.name = format!("Guild-{guild_id}");
+        }
+        snap.voice_channels
+            .insert(channel_id, format!("Voice-{channel_id}"));
+        if let Some(uid) = user_id {
+            snap.user_voice.insert(uid, channel_id);
+        }
+        if set_bot_active {
+            guard.active_guild_id = Some(guild_id);
+            guard.active_channel_id = Some(channel_id);
+        }
+    }
+
+    /// Removes a user from tracked voice presence (used by deterministic integration tests).
+    #[doc(hidden)]
+    pub fn remove_gateway_voice_presence(&self, guild_id: u64, user_id: u64) {
+        let mut guard = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(snap) = guard.guilds.get_mut(&guild_id) {
+            snap.user_voice.remove(&user_id);
+        }
+    }
+
     /// Returns `true` if `guild_id` (and optionally `channel_id`) is known to the connected bot
     /// or has been previously authorized and persisted in `discord_guilds`.
     #[must_use]
@@ -618,6 +709,7 @@ impl EventHandler for DiscordGatewayHandler {
             return;
         };
         let mut bot_disconnected = false;
+        let mut departed_channel: Option<u64> = None;
         {
             let mut guard = self
                 .manager
@@ -626,10 +718,15 @@ impl EventHandler for DiscordGatewayHandler {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(snap) = guard.guilds.get_mut(&guild_id.get()) {
+                let prev_channel = snap.user_voice.get(&new.user_id.get()).copied();
                 if let Some(ch_id) = new.channel_id {
                     snap.user_voice.insert(new.user_id.get(), ch_id.get());
+                    if prev_channel.is_some_and(|old| old != ch_id.get()) {
+                        departed_channel = prev_channel;
+                    }
                 } else {
                     snap.user_voice.remove(&new.user_id.get());
+                    departed_channel = prev_channel;
                 }
             }
             if guard.bot_user_id == Some(new.user_id.get()) {
@@ -642,6 +739,13 @@ impl EventHandler for DiscordGatewayHandler {
                     bot_disconnected = true;
                 }
             }
+        }
+        if let Some(old_ch) = departed_channel {
+            self.state.discord_video.revoke_participant_sessions(
+                new.user_id.get(),
+                guild_id.get(),
+                old_ch,
+            );
         }
         if bot_disconnected {
             self.manager.clear_stream();

@@ -2,15 +2,17 @@ import { Eye, Loader2, Maximize, Minimize, RefreshCw, Tv, Volume2, VolumeX } fro
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Slider } from "../../components/Slider";
-import { Button } from "../../components/ui";
+import { Button } from "../../components/ui/Button";
 import {
   type ActivityAuthSession,
   type ActivitySessionSnapshot,
+  activityStreamUrl,
   authenticateDiscordActivity,
-  buildActivityStreamUrl,
   fetchActivityConfig,
   fetchActivitySession,
   parseDiscordActivityContext,
+  refreshActivityToken,
+  revokeActivityToken,
 } from "../../lib/discord-activity";
 import { videoTime } from "../../types/video";
 
@@ -25,6 +27,8 @@ type StreamStatus = "idle" | "buffering" | "playing" | "autoplay_blocked" | "rec
 
 const VOLUME_STORAGE_KEY = "soundbot.activity.volume";
 const MUTED_STORAGE_KEY = "soundbot.activity.muted";
+const WEBM_MIME = 'video/webm; codecs="vp8, opus"';
+const MAX_BACK_BUFFER_SECONDS = 30;
 
 function readInitialVolume(): number {
   try {
@@ -42,6 +46,99 @@ function readInitialMuted(): boolean {
     return window.localStorage.getItem(MUTED_STORAGE_KEY) === "true";
   } catch {
     return false;
+  }
+}
+
+function waitForBufferUpdate(sourceBuffer: SourceBuffer): Promise<void> {
+  if (!sourceBuffer.updating) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const onEnd = () => {
+      sourceBuffer.removeEventListener("updateend", onEnd);
+      resolve();
+    };
+
+    sourceBuffer.addEventListener("updateend", onEnd);
+  });
+}
+
+async function pumpWebmStreamToMse(
+  videoEl: HTMLVideoElement,
+  viewerToken: string,
+  signal: AbortSignal,
+  onAutoplayBlocked: () => void,
+) {
+  if (typeof MediaSource === "undefined" || !MediaSource.isTypeSupported(WEBM_MIME)) {
+    throw new Error("Navegador sem suporte a MediaSource WebM (VP8/Opus).");
+  }
+
+  const mediaSource = new MediaSource();
+  const objectUrl = URL.createObjectURL(mediaSource);
+  videoEl.src = objectUrl;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onOpen = () => {
+        mediaSource.removeEventListener("sourceopen", onOpen);
+        resolve();
+      };
+
+      const onAbort = () => {
+        mediaSource.removeEventListener("sourceopen", onOpen);
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+
+      mediaSource.addEventListener("sourceopen", onOpen);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+
+    const sourceBuffer = mediaSource.addSourceBuffer(WEBM_MIME);
+    sourceBuffer.mode = "sequence";
+
+    const response = await fetch(activityStreamUrl(), {
+      headers: { Authorization: `Bearer ${viewerToken}` },
+      signal,
+      cache: "no-store",
+    });
+    if (!response.ok || !response.body) {
+      throw new Error(`Falha ao abrir stream de vídeo (${response.status}).`);
+    }
+
+    const reader = response.body.getReader();
+    let startedPlayback = false;
+
+    while (!signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      if (!value || value.byteLength === 0) continue;
+
+      await waitForBufferUpdate(sourceBuffer);
+      if (signal.aborted) break;
+
+      sourceBuffer.appendBuffer(value);
+      await waitForBufferUpdate(sourceBuffer);
+
+      if (!startedPlayback) {
+        startedPlayback = true;
+        void videoEl.play().catch(onAutoplayBlocked);
+      }
+
+      if (videoEl.currentTime > MAX_BACK_BUFFER_SECONDS && sourceBuffer.buffered.length > 0) {
+        const start = sourceBuffer.buffered.start(0);
+        const pruneEnd = videoEl.currentTime - MAX_BACK_BUFFER_SECONDS;
+        if (pruneEnd > start + 2) {
+          sourceBuffer.remove(start, pruneEnd);
+          await waitForBufferUpdate(sourceBuffer);
+        }
+      }
+    }
+
+    if (mediaSource.readyState === "open" && !sourceBuffer.updating) {
+      mediaSource.endOfStream();
+    }
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -187,10 +284,10 @@ function ActivityStageOverlays({
 }
 
 function ActivityVideoStage({
-  auth,
+  viewerToken,
   session,
 }: {
-  auth: ActivityAuthSession;
+  viewerToken: string;
   session: ActivitySessionSnapshot | null;
 }) {
   const [streamStatus, setStreamStatus] = useState<StreamStatus>("idle");
@@ -201,6 +298,8 @@ function ActivityVideoStage({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const tokenRef = useRef(viewerToken);
+  tokenRef.current = viewerToken;
 
   useEffect(() => {
     const el = videoRef.current;
@@ -226,17 +325,13 @@ function ActivityVideoStage({
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
   }, []);
 
-  const active = Boolean(session?.active && session.sessionId);
-  const activeStreamUrl =
-    session?.active && session.sessionId
-      ? buildActivityStreamUrl(auth.viewerToken, `${session.sessionId}-${streamNonce}`)
-      : null;
+  const activeSessionId = session?.active && session.sessionId ? session.sessionId : null;
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
 
-    if (!activeStreamUrl) {
+    if (!activeSessionId) {
       el.removeAttribute("src");
       el.load();
       setStreamStatus("idle");
@@ -244,12 +339,24 @@ function ActivityVideoStage({
       return;
     }
 
+    const controller = new AbortController();
+    let retryTimer: number | undefined;
     setStreamStatus("buffering");
-    el.src = activeStreamUrl;
-    void el.play().catch(() => {
+
+    void pumpWebmStreamToMse(el, tokenRef.current, controller.signal, () => {
       setStreamStatus("autoplay_blocked");
+    }).catch(() => {
+      if (!controller.signal.aborted) {
+        setStreamStatus("reconnecting");
+        retryTimer = window.setTimeout(() => setStreamNonce((n) => n + 1), 2000);
+      }
     });
-  }, [activeStreamUrl]);
+
+    return () => {
+      controller.abort();
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+    };
+  }, [activeSessionId, streamNonce]);
 
   async function toggleFullscreen() {
     const node = stageRef.current;
@@ -287,17 +394,11 @@ function ActivityVideoStage({
           className="h-full w-full object-contain"
           onPlaying={() => setStreamStatus("playing")}
           onWaiting={() => setStreamStatus("buffering")}
-          onError={() => {
-            if (active) {
-              setStreamStatus("reconnecting");
-              window.setTimeout(() => setStreamNonce((n) => n + 1), 2000);
-            }
-          }}
         >
           <track kind="captions" />
         </video>
         <ActivityStageOverlays
-          active={active}
+          active={Boolean(activeSessionId)}
           streamStatus={streamStatus}
           onUnlock={() => void unlockPlayback()}
         />
@@ -330,7 +431,7 @@ function ActivityVideoStage({
         </div>
 
         <div className="flex items-center gap-2">
-          {active && (
+          {activeSessionId && (
             <button
               type="button"
               aria-label="Reconectar vídeo"
@@ -357,6 +458,7 @@ function ActivityVideoStage({
 export function DiscordActivityPage() {
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [session, setSession] = useState<ActivitySessionSnapshot | null>(null);
+  const viewerToken = phase.kind === "ready" ? phase.auth.viewerToken : null;
 
   const bootstrap = useCallback(async () => {
     setPhase({ kind: "loading" });
@@ -391,16 +493,16 @@ export function DiscordActivityPage() {
   }, [bootstrap]);
 
   useEffect(() => {
-    if (phase.kind !== "ready") return;
+    if (!viewerToken) return;
 
     let cancelled = false;
     const controller = new AbortController();
 
     async function poll() {
-      if (phase.kind !== "ready") return;
+      if (!viewerToken) return;
 
       try {
-        const snap = await fetchActivitySession(phase.auth.viewerToken, controller.signal);
+        const snap = await fetchActivitySession(viewerToken, controller.signal);
         if (!cancelled) setSession(snap);
       } catch (err) {
         if (!cancelled && !controller.signal.aborted) {
@@ -414,23 +516,56 @@ export function DiscordActivityPage() {
 
     void poll();
 
-    const timer = window.setInterval(() => {
+    const pollTimer = window.setInterval(() => {
       void poll();
     }, 3000);
+
+    // Renew viewer token proactively every 10 minutes (before 15-minute TTL expires).
+    const refreshTimer = window.setInterval(
+      () => {
+        void refreshActivityToken(viewerToken, controller.signal)
+          .then((refreshed) => {
+            if (cancelled) return;
+
+            setPhase((current) =>
+              current.kind === "ready"
+                ? {
+                    kind: "ready",
+                    auth: {
+                      ...current.auth,
+                      viewerToken: refreshed.viewerToken,
+                      expiresIn: refreshed.expiresIn,
+                    },
+                  }
+                : current,
+            );
+          })
+          .catch(() => undefined);
+      },
+      10 * 60 * 1000,
+    );
+
+    const onUnload = () => {
+      void revokeActivityToken(viewerToken);
+    };
+
+    window.addEventListener("pagehide", onUnload);
 
     return () => {
       cancelled = true;
       controller.abort();
-      window.clearInterval(timer);
+      window.clearInterval(pollTimer);
+      window.clearInterval(refreshTimer);
+      window.removeEventListener("pagehide", onUnload);
     };
-  }, [phase]);
+  }, [viewerToken]);
 
   return (
     <main className="flex min-h-screen flex-col bg-[#0b1220] text-slate-100">
       <ActivityHeader phase={phase} session={session} />
       <section className="flex flex-1 flex-col items-center justify-center p-4">
         {phase.kind === "ready" ? (
-          <ActivityVideoStage auth={phase.auth} session={session} />
+          <ActivityVideoStage viewerToken={phase.auth.viewerToken} session={session} />
         ) : (
           <ActivityStatusNotice phase={phase} onRetry={() => void bootstrap()} />
         )}

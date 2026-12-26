@@ -1,9 +1,17 @@
 /**
- * Discord Embedded App SDK RPC bridge and scoped Activity API client.
+ * Hardened Discord Embedded App SDK RPC bridge and scoped Activity API client.
  *
- * Operates exclusively against `/api/activity/*` (prefixed with `/.proxy` inside
- * Discord's official `*.discordsays.com` sandbox iframe) and never touches admin
- * cookies or administrative endpoints.
+ * Security properties:
+ * - Operates exclusively against `/api/activity/*` (or `/.proxy/api/activity/*` inside
+ *   Discord's official `*.discordsays.com` iframe proxy).
+ * - Validates `event.source === window.parent` and an explicit HTTPS Discord origin
+ *   allowlist on every `postMessage` frame, pinning the verified parent origin after handshake.
+ * - Sends viewer tokens ONLY in the `Authorization: Bearer` header (never in URL query params).
+ * - Supports background token rotation (`refresh`) for streams longer than 15 minutes and
+ *   explicit revocation (`revoke`) on page teardown.
+ *
+ * Note: `@discord/embedded-app-sdk@2.5.0` was audited and intentionally not added because it
+ * depends on a nested vulnerable `zod <4.6.6` (GHSA-mrhx-c7xc-m3w5, high severity, no fix).
  */
 
 export interface DiscordActivityContext {
@@ -27,6 +35,11 @@ export interface ActivityAuthSession {
   scope: { guildId: string; channelId: string; instanceId: string };
 }
 
+export interface ActivityRefreshResponse {
+  viewerToken: string;
+  expiresIn: number;
+}
+
 export interface ActivitySessionSnapshot {
   active: boolean;
   sessionId?: string;
@@ -42,6 +55,30 @@ export interface ActivitySessionSnapshot {
 
 const RPC_OP_HANDSHAKE = 0;
 const RPC_OP_FRAME = 1;
+
+const EXACT_DISCORD_ORIGINS = new Set([
+  "https://discord.com",
+  "https://ptb.discord.com",
+  "https://canary.discord.com",
+  "https://discordapp.com",
+]);
+
+export function isTrustedDiscordOrigin(origin: string): boolean {
+  if (!origin) return false;
+
+  if (EXACT_DISCORD_ORIGINS.has(origin)) return true;
+
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "https:") return false;
+
+    const host = parsed.hostname.toLowerCase();
+
+    return host.endsWith(".discord.com") || host.endsWith(".discordsays.com");
+  } catch {
+    return false;
+  }
+}
 
 export function activityApiPrefix(hostname = window.location.hostname): string {
   return hostname.endsWith(".discordsays.com") ? "/.proxy/api/activity" : "/api/activity";
@@ -97,6 +134,36 @@ export async function exchangeActivityCode(
   return (await res.json()) as ActivityAuthSession;
 }
 
+export async function refreshActivityToken(
+  viewerToken: string,
+  signal?: AbortSignal,
+): Promise<ActivityRefreshResponse> {
+  const res = await fetch(`${activityApiPrefix()}/refresh`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${viewerToken}` },
+    signal,
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? `Falha ao renovar sessão da Activity (${res.status}).`);
+  }
+
+  return (await res.json()) as ActivityRefreshResponse;
+}
+
+export async function revokeActivityToken(viewerToken: string): Promise<void> {
+  try {
+    await fetch(`${activityApiPrefix()}/revoke`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${viewerToken}` },
+      keepalive: true,
+    });
+  } catch {
+    // Best-effort revocation on unload.
+  }
+}
+
 export async function fetchActivitySession(
   viewerToken: string,
   signal?: AbortSignal,
@@ -114,10 +181,8 @@ export async function fetchActivitySession(
   return (await res.json()) as ActivitySessionSnapshot;
 }
 
-export function buildActivityStreamUrl(viewerToken: string, sessionId: string): string {
-  const params = new URLSearchParams({ token: viewerToken, s: sessionId });
-
-  return `${activityApiPrefix()}/stream?${params.toString()}`;
+export function activityStreamUrl(): string {
+  return `${activityApiPrefix()}/stream`;
 }
 
 interface RpcEnvelope {
@@ -128,6 +193,29 @@ interface RpcEnvelope {
     code?: string;
     message?: string;
   };
+}
+
+function isTrustedParentFrameEvent(event: MessageEvent, pinnedOrigin?: string): boolean {
+  if (event.source !== window.parent) return false;
+
+  if (!isTrustedDiscordOrigin(event.origin)) return false;
+
+  if (pinnedOrigin && event.origin !== pinnedOrigin) return false;
+
+  return Array.isArray(event.data) && event.data.length >= 2;
+}
+
+function resolveInitialHandshakeOrigin(): string {
+  try {
+    if (document.referrer) {
+      const refOrigin = new URL(document.referrer).origin;
+      if (isTrustedDiscordOrigin(refOrigin)) return refOrigin;
+    }
+  } catch {
+    // Fallback to Discord primary origin if referrer is stripped.
+  }
+
+  return "https://discord.com";
 }
 
 /**
@@ -142,16 +230,17 @@ export async function authenticateDiscordActivity(
     throw new Error("A Activity precisa ser aberta dentro de um canal de voz do Discord.");
   }
 
-  await sendDiscordHandshake(clientId, ctx.frameId);
-
-  const code = await requestDiscordAuthorizeCode(clientId);
+  const parentOrigin = await sendDiscordHandshake(clientId, ctx.frameId);
+  const code = await requestDiscordAuthorizeCode(clientId, parentOrigin);
   const session = await exchangeActivityCode(code, ctx);
-  await completeDiscordAuthenticate(session.accessToken);
+  await completeDiscordAuthenticate(session.accessToken, parentOrigin);
 
   return session;
 }
 
-function sendDiscordHandshake(clientId: string, frameId: string): Promise<void> {
+function sendDiscordHandshake(clientId: string, frameId: string): Promise<string> {
+  const initialTarget = resolveInitialHandshakeOrigin();
+
   return new Promise((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       window.removeEventListener("message", onMessage);
@@ -159,25 +248,25 @@ function sendDiscordHandshake(clientId: string, frameId: string): Promise<void> 
     }, 10_000);
 
     function onMessage(event: MessageEvent) {
-      if (!Array.isArray(event.data) || event.data.length < 2) return;
+      if (!isTrustedParentFrameEvent(event)) return;
 
       const [opcode, payload] = event.data as [number, RpcEnvelope];
       if (opcode === RPC_OP_FRAME && payload?.cmd === "DISPATCH" && payload?.evt === "READY") {
         window.clearTimeout(timeout);
         window.removeEventListener("message", onMessage);
-        resolve();
+        resolve(event.origin);
       }
     }
 
     window.addEventListener("message", onMessage);
     window.parent.postMessage(
       [RPC_OP_HANDSHAKE, { v: 1, encoding: "json", client_id: clientId, frame_id: frameId }],
-      "*",
+      initialTarget,
     );
   });
 }
 
-function requestDiscordAuthorizeCode(clientId: string): Promise<string> {
+function requestDiscordAuthorizeCode(clientId: string, parentOrigin: string): Promise<string> {
   const nonce = crypto.randomUUID();
 
   return new Promise((resolve, reject) => {
@@ -187,10 +276,11 @@ function requestDiscordAuthorizeCode(clientId: string): Promise<string> {
     }, 15_000);
 
     function onMessage(event: MessageEvent) {
-      if (!Array.isArray(event.data) || event.data.length < 2) return;
+      if (!isTrustedParentFrameEvent(event, parentOrigin)) return;
 
       const [opcode, payload] = event.data as [number, RpcEnvelope];
       if (opcode !== RPC_OP_FRAME || payload?.nonce !== nonce) return;
+
       window.clearTimeout(timeout);
       window.removeEventListener("message", onMessage);
       if (payload.evt === "ERROR") {
@@ -225,12 +315,12 @@ function requestDiscordAuthorizeCode(clientId: string): Promise<string> {
           nonce,
         },
       ],
-      "*",
+      parentOrigin,
     );
   });
 }
 
-function completeDiscordAuthenticate(accessToken: string): Promise<void> {
+function completeDiscordAuthenticate(accessToken: string, parentOrigin: string): Promise<void> {
   const nonce = crypto.randomUUID();
 
   return new Promise((resolve, reject) => {
@@ -240,10 +330,11 @@ function completeDiscordAuthenticate(accessToken: string): Promise<void> {
     }, 10_000);
 
     function onMessage(event: MessageEvent) {
-      if (!Array.isArray(event.data) || event.data.length < 2) return;
+      if (!isTrustedParentFrameEvent(event, parentOrigin)) return;
 
       const [opcode, payload] = event.data as [number, RpcEnvelope];
       if (opcode !== RPC_OP_FRAME || payload?.nonce !== nonce) return;
+
       window.clearTimeout(timeout);
       window.removeEventListener("message", onMessage);
       if (payload.evt === "ERROR") {
@@ -265,7 +356,7 @@ function completeDiscordAuthenticate(accessToken: string): Promise<void> {
           nonce,
         },
       ],
-      "*",
+      parentOrigin,
     );
   });
 }

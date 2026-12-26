@@ -385,3 +385,76 @@ RepoDigest da imagem realmente executada e resolve a revisão pelo índice GHCR
 **desse digest**, nunca pela posição atual da tag. O par só é autorizado após
 verificação de uma revisão comum. A fase de aplicação verifica novamente que os
 digests em execução ainda são os capturados antes de usar essa identidade.
+
+---
+
+## Discord Activity (Vídeo no Discord com Isolamento Público/Privado)
+
+A reprodução de vídeo destinada ao **Discord** (`MediaTarget::Discord`) reutiliza a
+mesma factory (`VideoDistributor` / `VideoOutputAdapter`), fila por destino, volume
+persistido, histórico, prefetch e pipeline `StreamForge` já usados por Web e
+TeamSpeak, entregando o stream VP8 + Opus (`video/webm; codecs="vp8, opus"`) em
+tempo real sem transcodificação duplicada e sem acionar o Songbird.
+
+### Arquitetura pública vs. privada
+
+O container `teamspeak-soundbot-web` (NGINX) expõe dois pontos de entrada
+independentes, sem criar outro container NGINX e sem publicar a porta interna do
+backend (`3030`):
+
+| Entrada          | Porta interna                         | Publicação padrão no Compose                          | Escopo                                                                                                   |
+| ---------------- | ------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Painel privado   | `80` (`apps/web/nginx.conf`)          | `${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8080}:80` | Painel administrativo, `/api/*` e `/ws` (restrito à LAN / VPN privada)                                   |
+| Discord Activity | `81` (`apps/web/nginx-activity.conf`) | `127.0.0.1:${ACTIVITY_PORT:-8081}:81`                 | Exclusivamente bundle isolado da Activity e `/api/activity/*` (apenas loopback local para túnel reverso) |
+
+### Rotas públicas permitidas na porta `81` (bloqueio por padrão)
+
+Todas as demais rotas (`/api/*`, `/ws`, `/docs`, `/api/host-admin/*`, `/api/settings`,
+`/api/auth/*`, `/api/videos/*`, barras duplicadas, caminhos codificados e arquivos
+internos) retornam `404`, inclusive com cookie administrativo válido (`Cookie` é
+removido pelo NGINX em todos os repasses da porta `81`):
+
+- `GET /` e `GET /activity` — documento HTML isolado da Discord Activity (`/usr/share/nginx/activity`, sem bundles administrativos `main-*.js` ou `forms-*.js`).
+- `GET /assets/*` — apenas os assets estritamente referenciados por `activity.html`.
+- `GET /api/activity/config` — retorna `{ enabled, clientId }` (nunca expõe segredos).
+- `POST /api/activity/token` — troca server-side do código OAuth2 do Discord + validação de presença no canal de voz + emissão de token Bearer HMAC-SHA256 revogável.
+- `POST /api/activity/refresh` — renovação com rotação de `jti` para transmissões superiores a 15 minutos.
+- `POST /api/activity/revoke` — revogação explícita da sessão do espectador.
+- `GET /api/activity/session` — estado sanitizado da transmissão Discord ativa (`Authorization: Bearer`).
+- `GET /api/activity/stream` — stream progressivo `video/webm; codecs="vp8, opus"` consumido via MSE com `Authorization: Bearer` (nunca via query string).
+
+### Variáveis de ambiente (opcionais — desabilitada por padrão)
+
+```dotenv
+ACTIVITY_PORT=8081
+DISCORD_ACTIVITY_ENABLED=false
+DISCORD_ACTIVITY_CLIENT_ID=
+DISCORD_ACTIVITY_CLIENT_SECRET=
+```
+
+### Configuração do Discord Developer Portal e Cloudflare Tunnel
+
+1. **Discord Developer Portal:** na aplicação existente do bot, ative **Activities** e configure o **URL Mapping** raiz (`/`) para o domínio HTTPS público da Activity (ex.: `https://activity.seu-dominio.exemplo`).
+2. **Cloudflare Tunnel:** encaminhe o hostname público (ex.: `activity.seu-dominio.exemplo`) exclusivamente para `http://127.0.0.1:8081` no host. Nunca aponte o túnel público para a porta privada (`8080`) nem para o backend (`3030`).
+3. **Abertura no Discord:** em um canal de voz do servidor, execute `<prefix> watch` (ou `assistir` / `activity`) para o bot gerar o convite oficial da Embedded Application.
+
+### Validação após deploy
+
+1. Confirme que o painel privado continua acessível em `http://<WEB_BIND_ADDRESS>:<WEB_PORT>/`.
+2. No host, valide o isolamento da entrada pública em loopback:
+   - `curl -fsS http://127.0.0.1:8081/` retorna o HTML da Activity.
+   - `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8081/api/settings` retorna `404`.
+   - `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8081/api/host-admin/overview` retorna `404`.
+   - `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8081/ws` retorna `404`.
+3. Com `DISCORD_ACTIVITY_ENABLED=true`, abra a Activity no Discord com dois participantes no mesmo canal de voz, inicie um vídeo no destino **Discord** e confirme sincronização, entrada tardia, volume local independente e reconexão.
+
+### Desativação e rollback
+
+- **Desativação imediata:** defina `DISCORD_ACTIVITY_ENABLED=false` no `.env` e reinicie o backend. Todas as rotas `/api/activity/*` passam a responder `503` sem afetar TeamSpeak, Web ou Discord Voice.
+- **Rollback de deploy:** o `deploy-production.py` detecta `81/tcp` nos metadados da imagem web; ao realizar rollback para uma revisão anterior sem a porta `81`, o override `.cd-images.json` remove automaticamente o mapeamento adicional preservando o acesso privado na porta `80`.
+
+### Requisitos de segurança e limitações conhecidas
+
+- **Presença real no canal de voz (fail-closed):** o backend valida `guildId`, `channelId` e `userId` contra o estado ao vivo do Gateway Discord (e revoga automaticamente sessões quando o participante sai do canal). Se o Gateway estiver desconectado, as requisições autenticadas falham fechadas (`503`).
+- **Limitação oficial da API Discord (`instance_id`):** a API pública de bots do Discord não expõe listagem de `instance_id` ativos por canal; o backend vincula a transmissão Discord ativa ao primeiro escopo `(guildId, channelId, instanceId)` autorizado no canal de voz e bloqueia acessos cruzados de outros servidores, canais ou instâncias (`403`).
+- **Auditoria do SDK cliente:** `@discord/embedded-app-sdk@2.5.0` depende transitivamente de `zod <4.6.6` (vulnerabilidade alta `GHSA-mrhx-c7xc-m3w5` sem correção upstream). Para manter zero vulnerabilidades em produção, o cliente utiliza ponte RPC tipada com validação estrita de `event.source === window.parent`, allowlist HTTPS de origens Discord (`*.discord.com` / `*.discordsays.com`), fixação de `targetOrigin` após handshake e zero tokens em URLs.
