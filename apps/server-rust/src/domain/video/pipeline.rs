@@ -25,6 +25,7 @@ use crate::app::AppState;
 use crate::config::constants::{
     VIDEO_DEFAULT_BITRATE_KBPS, VIDEO_DEFAULT_FPS, VIDEO_DEFAULT_HEIGHT, VIDEO_DEFAULT_WIDTH,
 };
+use crate::infrastructure::media::webm_stream::LiveWebmStream;
 use crate::infrastructure::media::webrtc_publisher::WebRtcPublisher;
 use crate::shared::error::{AppError, AppResult};
 
@@ -67,6 +68,7 @@ impl PipelineHandle {
 pub(super) async fn spawn_pipeline(
     state: AppState,
     publisher: Arc<WebRtcPublisher>,
+    media_stream: Arc<LiveWebmStream>,
     stop: Arc<AtomicBool>,
     media: BroadcastMediaSource,
     history: String,
@@ -80,6 +82,7 @@ pub(super) async fn spawn_pipeline(
         state,
         ffmpeg: crate::infrastructure::streamforge_media::video()?.clone(),
         publisher,
+        media_stream,
         stop,
         media,
         history,
@@ -106,6 +109,7 @@ struct Runtime {
     state: AppState,
     ffmpeg: streamforge_rs::ffmpeg::Ffmpeg,
     publisher: Arc<WebRtcPublisher>,
+    media_stream: Arc<LiveWebmStream>,
     stop: Arc<AtomicBool>,
     media: BroadcastMediaSource,
     history: String,
@@ -376,12 +380,14 @@ impl Runtime {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .rewrite_packet(RtpTrackKind::Video, &bytes);
-                if !rewritten.is_empty() && self.publisher.write_video_rtp(&rewritten).await.is_ok()
-                {
-                    self.position.store(
-                        (self.offset + elapsed.as_secs_f64()).to_bits(),
-                        Ordering::SeqCst,
-                    );
+                if !rewritten.is_empty() {
+                    self.media_stream.push_video_rtp(&rewritten);
+                    if self.publisher.write_video_rtp(&rewritten).await.is_ok() {
+                        self.position.store(
+                            (self.offset + elapsed.as_secs_f64()).to_bits(),
+                            Ordering::SeqCst,
+                        );
+                    }
                 }
             }
             MixedAvPacket::Audio { bytes } => {
@@ -391,6 +397,7 @@ impl Runtime {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .rewrite_packet(RtpTrackKind::Audio, &bytes);
                 if !rewritten.is_empty() {
+                    self.media_stream.push_audio_rtp(&rewritten);
                     let _ = self.publisher.write_audio_rtp(&rewritten).await;
                 }
             }

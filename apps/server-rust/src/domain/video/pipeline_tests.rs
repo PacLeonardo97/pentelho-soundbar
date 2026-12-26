@@ -143,6 +143,12 @@ async fn setup() -> (tempfile::TempDir, Runtime, MediaCapture, Peer) {
         })
         .unwrap(),
         publisher: publisher.clone(),
+        media_stream: Arc::new(
+            crate::infrastructure::media::webm_stream::LiveWebmStream::new(
+                VIDEO_DEFAULT_WIDTH,
+                VIDEO_DEFAULT_HEIGHT,
+            ),
+        ),
         stop: Arc::new(AtomicBool::new(false)),
         media: BroadcastMediaSource::LocalFile {
             path: path.to_string_lossy().into_owned(),

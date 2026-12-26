@@ -53,6 +53,13 @@ impl QueueManager {
         self.repo.take_next_video()
     }
 
+    pub fn dequeue_video_for(
+        &self,
+        target: Option<MediaTarget>,
+    ) -> AppResult<Option<MediaQueueRecord>> {
+        self.repo.take_next_video_for(target)
+    }
+
     pub fn peek(&self) -> AppResult<Option<MediaQueueRecord>> {
         self.repo.peek()
     }

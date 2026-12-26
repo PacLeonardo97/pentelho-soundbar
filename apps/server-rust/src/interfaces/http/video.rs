@@ -53,26 +53,14 @@ pub struct PlayVideoRequest {
 fn parse_video_target(query: &HashMap<String, String>) -> AppResult<Option<MediaTarget>> {
     match query.get("target").map(String::as_str) {
         Some(raw) if !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case("all") => {
-            let parsed = raw.parse::<MediaTarget>()?;
-            if parsed == MediaTarget::Discord {
-                return Err(AppError::bad_request(
-                    "Transmissão de vídeo não é suportada no Discord",
-                ));
-            }
-            Ok(Some(parsed))
+            Ok(Some(raw.parse::<MediaTarget>()?))
         }
         _ => Ok(None),
     }
 }
 
-fn validate_video_target(target: Option<MediaTarget>) -> AppResult<MediaTarget> {
-    let resolved = target.unwrap_or(MediaTarget::TeamSpeak);
-    if resolved == MediaTarget::Discord {
-        return Err(AppError::bad_request(
-            "Transmissão de vídeo não é suportada no Discord",
-        ));
-    }
-    Ok(resolved)
+fn validate_video_target(target: Option<MediaTarget>) -> MediaTarget {
+    target.unwrap_or(MediaTarget::TeamSpeak)
 }
 
 fn default_local() -> String {
@@ -298,7 +286,7 @@ pub async fn enqueue_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<OkResponse>> {
-    let target = validate_video_target(body.target)?;
+    let target = validate_video_target(body.target);
     let item = resolve_video_item(&state, &body).await?;
     let current_state = state.video_player.status().state;
     let is_idle = matches!(
@@ -396,7 +384,7 @@ pub async fn play_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
-    let target = validate_video_target(body.target)?;
+    let target = validate_video_target(body.target);
     let item = resolve_video_item(&state, &body).await?;
     let status = state
         .video_player
@@ -421,7 +409,7 @@ pub async fn video_volume(
     State(state): State<AppState>,
     Json(body): Json<VideoVolumeRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
-    let target = validate_video_target(body.target)?;
+    let target = validate_video_target(body.target);
     if body.volume > 100 {
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
@@ -449,9 +437,15 @@ pub async fn resume_video(State(state): State<AppState>) -> AppResult<Json<Video
 }
 
 #[utoipa::path(post, path = "/api/videos/player/next", responses((status = 200, body = VideoPlaybackStatus)))]
-pub async fn next_video(State(state): State<AppState>) -> AppResult<Json<VideoPlaybackStatus>> {
+#[allow(clippy::implicit_hasher)]
+pub async fn next_video(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<VideoPlaybackStatus>> {
+    let requested_target = parse_video_target(&query)?;
+    let active_target = requested_target.or_else(|| state.video_player.status().target);
     let _ = state.video_player.stop_broadcast(&state).await;
-    if let Some(next_record) = state.queue.dequeue_video()?
+    if let Some(next_record) = state.queue.dequeue_video_for(active_target)?
         && let Ok(next_item) = serde_json::from_value::<VideoItem>(next_record.payload)
     {
         crate::domain::queue::broadcast_queue_changed(&state);

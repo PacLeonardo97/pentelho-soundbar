@@ -431,9 +431,14 @@ async fn attach_pipeline(
         crate::domain::history::MediaTarget::TeamSpeak,
     );
     let stop = Arc::new(AtomicBool::new(false));
+    let media_stream = Arc::new(LiveWebmStream::new(
+        VIDEO_DEFAULT_WIDTH,
+        VIDEO_DEFAULT_HEIGHT,
+    ));
     let controls = super::super::pipeline::spawn_pipeline(
         state.clone(),
         Arc::clone(publisher),
+        Arc::clone(&media_stream),
         Arc::clone(&stop),
         BroadcastMediaSource::LocalFile {
             path: path.to_string_lossy().into_owned(),
@@ -445,7 +450,9 @@ async fn attach_pipeline(
     .expect("pipeline");
     *state.video_player.session.lock().await = Some(ActiveBroadcast {
         session_id: Uuid::new_v4().to_string(),
+        target: crate::domain::history::MediaTarget::TeamSpeak,
         publisher: Arc::clone(publisher),
+        media_stream,
         stop_flag: stop,
         history_id: history.clone(),
         controls,

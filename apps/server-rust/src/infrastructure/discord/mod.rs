@@ -10,7 +10,11 @@
 //!   frames from `AudioDistributor` (sounds, music, and video audio tracks) via DCA1
 //!   direct Opus passthrough.
 
+pub mod activity_auth;
 pub mod dca_stream;
+pub mod video_adapter;
+
+pub use self::video_adapter::DiscordVideoAdapter;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -403,6 +407,133 @@ impl DiscordManager {
         }
     }
 
+    /// Verifies that `user_id` is currently an active participant in `(guild_id, channel_id)`
+    /// via live Discord Gateway voice state (fail-closed: never trusts unverified frontend claims).
+    /// When the bot is currently in a specific voice channel, also enforces that the viewer's
+    /// `(guild_id, channel_id)` matches the bot's active voice channel.
+    pub fn verify_voice_participant(
+        &self,
+        guild_id: u64,
+        channel_id: u64,
+        user_id: u64,
+    ) -> AppResult<()> {
+        let guard = self
+            .inner
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.connected {
+            return Err(AppError::service_unavailable(
+                "Gateway do Discord desconectado; não é possível validar a presença no canal de voz",
+            ));
+        }
+        let Some(snap) = guard.guilds.get(&guild_id) else {
+            return Err(AppError::forbidden(
+                "Servidor do Discord não autorizado para esta Activity",
+            ));
+        };
+        if !snap.voice_channels.contains_key(&channel_id) {
+            return Err(AppError::forbidden(
+                "Canal de voz do Discord não encontrado ou não autorizado",
+            ));
+        }
+        if snap.user_voice.get(&user_id).copied() != Some(channel_id) {
+            return Err(AppError::forbidden(
+                "Você precisa estar conectado ao canal de voz correspondente no Discord",
+            ));
+        }
+        if let (Some(active_gid), Some(active_cid)) =
+            (guard.active_guild_id, guard.active_channel_id)
+            && (active_gid != guild_id || active_cid != channel_id)
+        {
+            return Err(AppError::forbidden(
+                "A transmissão ativa pertence a outro servidor ou canal de voz",
+            ));
+        }
+        drop(guard);
+        Ok(())
+    }
+
+    /// Records a Gateway voice presence snapshot (used by deterministic integration tests).
+    #[doc(hidden)]
+    pub fn seed_gateway_voice_presence(
+        &self,
+        guild_id: u64,
+        channel_id: u64,
+        user_id: Option<u64>,
+        set_bot_active: bool,
+    ) {
+        let mut guard = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.enabled = true;
+        guard.connected = true;
+        let snap = guard.guilds.entry(guild_id).or_default();
+        if snap.name.is_empty() {
+            snap.name = format!("Guild-{guild_id}");
+        }
+        snap.voice_channels
+            .insert(channel_id, format!("Voice-{channel_id}"));
+        if let Some(uid) = user_id {
+            snap.user_voice.insert(uid, channel_id);
+        }
+        if set_bot_active {
+            guard.active_guild_id = Some(guild_id);
+            guard.active_channel_id = Some(channel_id);
+        }
+    }
+
+    /// Removes a user from tracked voice presence (used by deterministic integration tests).
+    #[doc(hidden)]
+    pub fn remove_gateway_voice_presence(&self, guild_id: u64, user_id: u64) {
+        let mut guard = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(snap) = guard.guilds.get_mut(&guild_id) {
+            snap.user_voice.remove(&user_id);
+        }
+    }
+
+    /// Returns `true` if `guild_id` (and optionally `channel_id`) is known to the connected bot
+    /// or has been previously authorized and persisted in `discord_guilds`.
+    #[must_use]
+    pub fn is_guild_authorized(
+        &self,
+        db: &crate::infrastructure::db::Database,
+        guild_id: u64,
+        channel_id: Option<u64>,
+    ) -> bool {
+        let (connected, known_in_gateway) = {
+            let guard = self
+                .inner
+                .state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let known = guard.guilds.get(&guild_id).is_some_and(|snap| {
+                channel_id.is_none_or(|cid| {
+                    snap.voice_channels.is_empty() || snap.voice_channels.contains_key(&cid)
+                })
+            });
+            (guard.connected, known)
+        };
+        if connected {
+            return known_in_gateway;
+        }
+        db.with_conn(|conn| {
+            let exists: i64 = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM discord_guilds WHERE guild_id = ?1)",
+                rusqlite::params![guild_id.to_string()],
+                |row| row.get(0),
+            )?;
+            Ok(exists == 1)
+        })
+        .unwrap_or(false)
+    }
+
     fn user_voice_channel(&self, guild_id: u64, user_id: u64) -> Option<NonZeroU64> {
         let guard = self
             .inner
@@ -578,6 +709,7 @@ impl EventHandler for DiscordGatewayHandler {
             return;
         };
         let mut bot_disconnected = false;
+        let mut departed_channel: Option<u64> = None;
         {
             let mut guard = self
                 .manager
@@ -586,10 +718,15 @@ impl EventHandler for DiscordGatewayHandler {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(snap) = guard.guilds.get_mut(&guild_id.get()) {
+                let prev_channel = snap.user_voice.get(&new.user_id.get()).copied();
                 if let Some(ch_id) = new.channel_id {
                     snap.user_voice.insert(new.user_id.get(), ch_id.get());
+                    if prev_channel.is_some_and(|old| old != ch_id.get()) {
+                        departed_channel = prev_channel;
+                    }
                 } else {
                     snap.user_voice.remove(&new.user_id.get());
+                    departed_channel = prev_channel;
                 }
             }
             if guard.bot_user_id == Some(new.user_id.get()) {
@@ -602,6 +739,13 @@ impl EventHandler for DiscordGatewayHandler {
                     bot_disconnected = true;
                 }
             }
+        }
+        if let Some(old_ch) = departed_channel {
+            self.state.discord_video.revoke_participant_sessions(
+                new.user_id.get(),
+                guild_id.get(),
+                old_ch,
+            );
         }
         if bot_disconnected {
             self.manager.clear_stream();
@@ -692,6 +836,85 @@ impl EventHandler for DiscordGatewayHandler {
                     &ctx,
                     &msg,
                     "Discord — Voz",
+                    &reply,
+                    is_err,
+                )
+                .await;
+                return;
+            }
+            "watch" | "assistir" | "activity" => {
+                let (reply, is_err) = match self.state.env.discord_activity.as_ref() {
+                    None => (
+                        "A Discord Activity de vídeo está desativada. Configure DISCORD_ACTIVITY_ENABLED, DISCORD_ACTIVITY_CLIENT_ID e DISCORD_ACTIVITY_CLIENT_SECRET no servidor.".to_owned(),
+                        true,
+                    ),
+                    Some(activity_cfg) => {
+                        let target_channel = self
+                            .manager
+                            .user_voice_channel(guild_id.get(), user_id.get())
+                            .or_else(|| {
+                                self.manager
+                                    .status()
+                                    .active_channel_id
+                                    .and_then(|raw| raw.parse::<NonZeroU64>().ok())
+                            });
+                        match (
+                            target_channel,
+                            activity_cfg.client_id().parse::<u64>().ok().and_then(NonZeroU64::new),
+                        ) {
+                            (None, _) => (
+                                "Entre em um canal de voz primeiro para abrir a Activity de vídeo.".to_owned(),
+                                true,
+                            ),
+                            (_, None) => (
+                                "DISCORD_ACTIVITY_CLIENT_ID inválido no servidor.".to_owned(),
+                                true,
+                            ),
+                            (Some(channel_id), Some(app_id)) => {
+                                let invite_builder = serenity::builder::CreateInvite::new()
+                                    .max_age(3600)
+                                    .max_uses(0)
+                                    .target_type(
+                                        serenity::model::invite::InviteTargetType::EmbeddedApplication,
+                                    )
+                                    .target_application_id(serenity::model::id::ApplicationId::new(
+                                        app_id.get(),
+                                    ));
+                                match ChannelId::new(channel_id.get())
+                                    .create_invite(&ctx.http, invite_builder)
+                                    .await
+                                {
+                                    Ok(invite) => {
+                                        let current_title = self
+                                            .state
+                                            .discord_video
+                                            .active_session()
+                                            .map_or_default(|s| {
+                                                format!("\nTocando agora: **{}**", s.title)
+                                            });
+                                        (
+                                            format!(
+                                                "Clique no link oficial para abrir a Discord Activity neste canal de voz:\nhttps://discord.gg/{}{current_title}",
+                                                invite.code
+                                            ),
+                                            false,
+                                        )
+                                    }
+                                    Err(err) => (
+                                        format!(
+                                            "Não foi possível criar o convite da Discord Activity (verifique a permissão Criar Convite): {err}"
+                                        ),
+                                        true,
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                };
+                crate::domain::host_admin::discord_commands::reply_command_embed(
+                    &ctx,
+                    &msg,
+                    "Discord — Vídeo (Activity)",
                     &reply,
                     is_err,
                 )
