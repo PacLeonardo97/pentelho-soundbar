@@ -1,20 +1,26 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { HostAdminPanel } from "./HostAdminPanel";
+import { HostAdminPanel } from "../../src/components/diagnostics/HostAdminPanel";
+import { api } from "../../src/lib/api";
 
-const mockApi = vi.fn();
+vi.mock("../../src/lib/api", () => ({ api: vi.fn() }));
 
-vi.mock("../../lib/api", () => ({
-  api: (...args: unknown[]) => mockApi(...args),
-}));
+let client: QueryClient;
 
-function renderPanel() {
-  const client = new QueryClient({
+beforeEach(() => {
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  vi.mocked(api).mockReset();
+});
 
+afterEach(() => {
+  client.clear();
+});
+
+function renderPanel() {
   return render(
     <QueryClientProvider client={client}>
       <HostAdminPanel />
@@ -23,10 +29,6 @@ function renderPanel() {
 }
 
 describe("HostAdminPanel", () => {
-  afterEach(() => {
-    mockApi.mockReset();
-  });
-
   it("renders non-docker sections and explains docker commands are unavailable outside Docker", async () => {
     const responses: Record<string, unknown> = {
       "/host-admin/overview": {
@@ -67,7 +69,7 @@ describe("HostAdminPanel", () => {
       "/host-admin/disk": { scope: "host", entries: [] },
       "/host-admin/audit?limit=20": [],
     };
-    mockApi.mockImplementation((path: string) => Promise.resolve(responses[path] ?? {}));
+    vi.mocked(api).mockImplementation((path: string) => Promise.resolve(responses[path] ?? {}));
 
     renderPanel();
 
@@ -78,7 +80,7 @@ describe("HostAdminPanel", () => {
   });
 
   it("renders clean disabled state when HOST_ADMIN_ENABLED is false", async () => {
-    mockApi.mockResolvedValueOnce({
+    vi.mocked(api).mockResolvedValueOnce({
       enabled: false,
       runningInDocker: true,
       dockerAvailable: false,
@@ -168,7 +170,7 @@ describe("HostAdminPanel", () => {
       "/host-admin/audit?limit=20": [],
     };
 
-    mockApi.mockImplementation((path: string) => Promise.resolve(responses[path] ?? {}));
+    vi.mocked(api).mockImplementation((path: string) => Promise.resolve(responses[path] ?? {}));
 
     renderPanel();
 
