@@ -47,7 +47,7 @@ pub struct PlayVideoRequest {
     pub title: Option<String>,
     pub description: Option<String>,
     #[serde(default)]
-    pub target: Option<MediaTarget>,
+    pub target: Option<String>,
 }
 
 fn parse_video_target(query: &HashMap<String, String>) -> AppResult<Option<MediaTarget>> {
@@ -59,8 +59,21 @@ fn parse_video_target(query: &HashMap<String, String>) -> AppResult<Option<Media
     }
 }
 
-fn validate_video_target(target: Option<MediaTarget>) -> MediaTarget {
-    target.unwrap_or(MediaTarget::TeamSpeak)
+fn require_video_target(target: Option<&str>) -> AppResult<MediaTarget> {
+    let raw = target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::bad_request("Destino da reprodução obrigatório (web, teamspeak ou discord)")
+        })?;
+    raw.parse::<MediaTarget>()
+}
+
+fn parse_optional_video_target(target: Option<&str>) -> AppResult<Option<MediaTarget>> {
+    match target.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(raw) => Ok(Some(raw.parse::<MediaTarget>()?)),
+    }
 }
 
 fn default_local() -> String {
@@ -78,7 +91,7 @@ pub struct VideoSeekRequest {
 pub struct VideoVolumeRequest {
     pub volume: u8,
     #[serde(default)]
-    pub target: Option<MediaTarget>,
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -97,6 +110,8 @@ pub struct TorrentResolveRequest {
 #[serde(deny_unknown_fields)]
 pub struct VideoReorderRequest {
     pub ids: Vec<Uuid>,
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -286,7 +301,7 @@ pub async fn enqueue_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<OkResponse>> {
-    let target = validate_video_target(body.target);
+    let target = require_video_target(body.target.as_deref())?;
     let item = resolve_video_item(&state, &body).await?;
     let current_state = state.video_player.status().state;
     let is_idle = matches!(
@@ -337,8 +352,9 @@ pub async fn reorder_video_queue(
     State(state): State<AppState>,
     Json(body): Json<VideoReorderRequest>,
 ) -> AppResult<Json<OkResponse>> {
+    let target = parse_optional_video_target(body.target.as_deref())?;
     let ids: Vec<String> = body.ids.into_iter().map(|i| i.to_string()).collect();
-    state.queue.reorder(&state, &ids)?;
+    state.queue.reorder_for(&state, &ids, target)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -384,7 +400,7 @@ pub async fn play_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
-    let target = validate_video_target(body.target);
+    let target = require_video_target(body.target.as_deref())?;
     let item = resolve_video_item(&state, &body).await?;
     let status = state
         .video_player
@@ -409,7 +425,8 @@ pub async fn video_volume(
     State(state): State<AppState>,
     Json(body): Json<VideoVolumeRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
-    let target = validate_video_target(body.target);
+    let target =
+        parse_optional_video_target(body.target.as_deref())?.unwrap_or(MediaTarget::TeamSpeak);
     if body.volume > 100 {
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
@@ -464,8 +481,13 @@ pub async fn previous_video(State(state): State<AppState>) -> Json<VideoPlayback
 }
 
 #[utoipa::path(post, path = "/api/videos/player/shuffle", responses((status = 200, body = OkResponse)))]
-pub async fn shuffle_video(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    state.queue.shuffle(&state)?;
+#[allow(clippy::implicit_hasher)]
+pub async fn shuffle_video(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<OkResponse>> {
+    let target = parse_video_target(&query)?;
+    state.queue.shuffle_for(&state, target)?;
     Ok(Json(OkResponse { ok: true }))
 }
 

@@ -96,7 +96,7 @@ const metadata = (value: VideoStatus) => ({
   receivedAt: 0,
   torrent: undefined,
 });
-export function useVideoStatus() {
+export function useVideoStatus(target: VideoMediaTarget = "teamspeak") {
   const status = useQuery({
     queryKey: ["/videos/player"],
     queryFn: ({ signal }) => videoApi.player(signal),
@@ -105,5 +105,5 @@ export function useVideoStatus() {
     staleTime: 15000,
   });
 
-  return { ...useVideoActions(), status: status.data, loading: status.isPending };
+  return { ...useVideoActions(target), status: status.data, loading: status.isPending };
 }

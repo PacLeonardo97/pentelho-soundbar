@@ -1,9 +1,18 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
+
 import { useTorrentForm } from "../../features/video/torrent";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { videoSize } from "../../types/video";
 import { Alert, Button, StatusBadge } from "../ui";
 
-export function TorrentForm({ onQueued }: { onQueued: () => void }) {
-  const model = useTorrentForm(onQueued);
+export function TorrentForm({
+  defaultTarget,
+  onQueued,
+}: {
+  defaultTarget: VideoMediaTarget;
+  onQueued: (target: VideoMediaTarget) => void;
+}) {
+  const model = useTorrentForm(defaultTarget, onQueued);
   const form = model.form;
 
   return (
@@ -14,6 +23,25 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
         void form.handleSubmit();
       }}
     >
+      <div className="min-w-0">
+        <form.AppField name="target">
+          {(input) => (
+            <input.SelectInput
+              id="torrent-target"
+              label="Destino da reprodução"
+              required
+              disabled={model.pending}
+            >
+              <option value="web">Web</option>
+              <option value="teamspeak">TeamSpeak</option>
+              <option value="discord">Discord</option>
+            </input.SelectInput>
+          )}
+        </form.AppField>
+        <p className="mt-1.5 text-xs text-indigo-300">
+          O vídeo será enviado para a fila de <strong>{mediaTargetLabel(model.target)}</strong>.
+        </p>
+      </div>
       <form.AppField name="magnet">
         {(input) => (
           <input.TextArea
@@ -65,7 +93,6 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
                   <input.SelectInput
                     label="Arquivo de vídeo"
                     id="torrent-file"
-
                     required
                     disabled={!model.valid || model.pending}
                   >
@@ -136,7 +163,9 @@ export function TorrentForm({ onQueued }: { onQueued: () => void }) {
             type="submit"
             disabled={!model.valid || !selected || model.pending || model.resolving}
           >
-            {model.pending ? "Adicionando…" : "Adicionar à fila"}
+            {model.pending
+              ? "Adicionando…"
+              : `Adicionar à fila (${mediaTargetLabel(model.target)})`}
           </Button>
         )}
       </form.Subscribe>

@@ -107,6 +107,7 @@ if (fixture === "sounds") {
           }}
         >
           <VideoUploadModal
+            defaultTarget="teamspeak"
             onClose={() => {
               queued++;
             }}

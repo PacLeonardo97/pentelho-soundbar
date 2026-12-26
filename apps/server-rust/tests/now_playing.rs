@@ -968,7 +968,8 @@ async fn video_broadcast_runs_without_teamspeak_and_survives_teamspeak_stream_st
                 .header(header::COOKIE, &cookie)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    json!({ "provider": "local", "videoId": video_id }).to_string(),
+                    json!({ "provider": "local", "videoId": video_id, "target": "web" })
+                        .to_string(),
                 ))
                 .expect("play"),
         )

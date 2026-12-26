@@ -121,18 +121,38 @@ impl MediaQueueRepository {
     }
 
     pub fn peek(&self) -> AppResult<Option<MediaQueueRecord>> {
+        self.peek_for(None)
+    }
+
+    pub fn peek_for(&self, target: Option<MediaTarget>) -> AppResult<Option<MediaQueueRecord>> {
+        let target_str = target.map(MediaTarget::as_str);
         self.db.with_app_conn(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
-                            requested_name, source, channel_id, correlation_id, payload_json, \
-                            metadata_json \
-                     FROM media_queue \
-                     ORDER BY position ASC, id ASC LIMIT 1",
-                    [],
-                    parse_queue_row,
-                )
-                .optional()?)
+            if let Some(t) = target_str {
+                Ok(conn
+                    .query_row(
+                        "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                                requested_name, source, channel_id, correlation_id, payload_json, \
+                                metadata_json \
+                         FROM media_queue \
+                         WHERE target_adapter = ?1 \
+                         ORDER BY position ASC, id ASC LIMIT 1",
+                        params![t],
+                        parse_queue_row,
+                    )
+                    .optional()?)
+            } else {
+                Ok(conn
+                    .query_row(
+                        "SELECT id, kind, target_adapter, resource_id, provider, requested_by, \
+                                requested_name, source, channel_id, correlation_id, payload_json, \
+                                metadata_json \
+                         FROM media_queue \
+                         ORDER BY position ASC, id ASC LIMIT 1",
+                        [],
+                        parse_queue_row,
+                    )
+                    .optional()?)
+            }
         })
     }
 

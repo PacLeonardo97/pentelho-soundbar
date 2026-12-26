@@ -322,7 +322,7 @@ async fn bug4_youtube_url_with_timestamp_normalization_and_validation() {
         Method::POST,
         "/api/videos/queue",
         Some(&cookie),
-        Some(json!({ "provider": "youtube" })),
+        Some(json!({ "provider": "youtube", "target": "teamspeak" })),
     )
     .await;
     assert_eq!(s_missing, StatusCode::BAD_REQUEST);
@@ -335,7 +335,8 @@ async fn bug4_youtube_url_with_timestamp_normalization_and_validation() {
         Some(&cookie),
         Some(json!({
             "provider": "youtube",
-            "sourceUrl": "https://evil.example/watch?v=BZmHecQXjcY&t=1s"
+            "sourceUrl": "https://evil.example/watch?v=BZmHecQXjcY&t=1s",
+            "target": "teamspeak"
         })),
     )
     .await;

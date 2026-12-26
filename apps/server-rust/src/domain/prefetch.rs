@@ -218,8 +218,13 @@ impl MediaPrefetchService {
             return;
         }
 
+        let active_target = if is_video_active {
+            state.video_player.status().target
+        } else {
+            None
+        };
         let head = MediaQueueRepository::new(state.db.clone())
-            .peek()
+            .peek_for(active_target)
             .ok()
             .flatten();
         let Some(record) = head else {

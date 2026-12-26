@@ -514,3 +514,174 @@ async fn activity_enforces_voice_presence_scope_binding_refresh_revoke_and_admin
             .any(|w| w == [0x1F, 0x43, 0xB6, 0x75])
     );
 }
+
+async fn login_admin(app: &axum::Router) -> String {
+    let login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "username": "admin", "password": "secret123" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    login
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn video_endpoints_reject_missing_or_invalid_target_and_isolate_all_three_queues() {
+    let (_dir, state) = build_test_state(&[]);
+    let app = build_router(state.clone());
+    let cookie = login_admin(&app).await;
+
+    // 1. Missing or invalid target must return 400 (no silent fallback to TeamSpeak).
+    for (uri, payload) in [
+        (
+            "/api/videos/queue",
+            json!({ "provider": "torrent", "title": "Sem destino" }),
+        ),
+        (
+            "/api/videos/queue",
+            json!({ "provider": "torrent", "title": "Destino invalido", "target": "twitch" }),
+        ),
+        ("/api/videos/player/play", json!({ "provider": "local" })),
+        (
+            "/api/videos/player/play",
+            json!({ "provider": "local", "target": "invalid_platform" }),
+        ),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {uri}"
+        );
+    }
+
+    let bad_query = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/videos/queue?target=invalid_platform")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Keep player active so POST /api/videos/queue persists items into each platform's queue.
+    let active_video: soundbot_server::infrastructure::repositories::video::VideoItem =
+        serde_json::from_value(json!({
+            "id": "00000000-0000-7000-8000-000000000099",
+            "title": "Active Video",
+            "description": "",
+            "provider": "local",
+            "mimeType": "video/mp4",
+            "duration": 60.0,
+            "sizeBytes": 0,
+            "width": 1280,
+            "height": 720,
+            "fps": 24.0,
+            "thumbnailUrl": "",
+            "createdAt": "",
+            "sourceUrl": null
+        }))
+        .unwrap();
+    state.video_player.start(active_video);
+
+    for (target, title) in [
+        ("web", "Video Web"),
+        ("teamspeak", "Video TeamSpeak"),
+        ("discord", "Video Discord"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/videos/queue")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "provider": "torrent",
+                            "title": title,
+                            "sourceUrl": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+                            "target": target
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "enqueue for {target}");
+    }
+
+    // 3. Each platform's queue returns exclusively its own video and targetAdapter.
+    for (target, expected_title) in [
+        ("web", "Video Web"),
+        ("teamspeak", "Video TeamSpeak"),
+        ("discord", "Video Discord"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/videos/queue?page=1&limit=20&target={target}"))
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(parsed["meta"]["total"], 1);
+        assert_eq!(parsed["data"][0]["targetAdapter"], target);
+        assert_eq!(parsed["data"][0]["title"], expected_title);
+    }
+
+    // 4. Prefetch peek_for strictly respects the active platform's queue.
+    let discord_head = state
+        .queue
+        .repo()
+        .peek_for(Some(MediaTarget::Discord))
+        .unwrap()
+        .expect("discord head");
+    assert_eq!(discord_head.target_adapter, MediaTarget::Discord);
+    assert_eq!(discord_head.payload["title"], "Video Discord");
+}

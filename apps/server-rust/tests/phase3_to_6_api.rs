@@ -196,7 +196,7 @@ async fn video_player_torrent_and_openapi_endpoints_work() {
         Method::POST,
         "/api/videos/player/play",
         Some(&cookie),
-        Some(json!({ "provider": "local", "videoId": video_id })),
+        Some(json!({ "provider": "local", "videoId": video_id, "target": "teamspeak" })),
     )
     .await;
     assert_eq!(s, StatusCode::OK);

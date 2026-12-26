@@ -41,7 +41,7 @@ export function Videos() {
         className="grid gap-4 sm:gap-6"
       >
         <VideoNotices />
-        <VideoSearch />
+        <VideoSearch target={target} />
         <div className="grid items-start gap-4 sm:gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.9fr)]">
           <div className="grid min-w-0 gap-4 sm:gap-6">
             <VideoSearchResults target={target} />
@@ -54,7 +54,13 @@ export function Videos() {
           </div>
         </div>
       </div>
-      {uploadOpen && <VideoUploadModal onClose={() => setUploadOpen(false)} />}
+      {uploadOpen && (
+        <VideoUploadModal
+          defaultTarget={target}
+          onQueued={(chosenTarget) => setTarget(chosenTarget)}
+          onClose={() => setUploadOpen(false)}
+        />
+      )}
     </div>
   );
 }
