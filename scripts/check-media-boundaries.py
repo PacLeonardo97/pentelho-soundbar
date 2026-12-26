@@ -23,6 +23,10 @@ NETWORK_OWNERS = {
     "src/infrastructure/teamspeak/protocol/connection.rs",  # TeamSpeak wire protocol.
     "src/infrastructure/hardware/capabilities/detection.rs",  # Explicit host socket probes.
 }
+HOST_AGENT_OWNERS = {
+    "src/host_agent/docker.rs",  # Isolated Host Agent Docker CLI operations.
+    "src/host_agent/system.rs",  # Isolated Host Agent system probes (df/ip/ifconfig).
+}
 VOICE_PROVIDER_OWNERS = {
     "src/domain/voice/bootstrap.rs",  # Explicit native Vosk/Piper runtime setup and validation.
     "src/domain/voice/vosk.rs",  # Application-owned offline Vosk STT runner.
@@ -173,7 +177,7 @@ def inspect_source(source: str, path: str) -> tuple[set[str], str]:
             rules.add("backend-api")
         if t in command_names and code[i + 1:i + 4] == ["::", "new", "("]:
             executable = code[i + 4] if i + 4 < len(code) else ""
-            if path in VOICE_PROVIDER_OWNERS:
+            if path in VOICE_PROVIDER_OWNERS or path in HOST_AGENT_OWNERS:
                 if executable in {'"ffmpeg"', '"ffprobe"'}:
                     rules.add("media-process")
             elif executable not in {'"yt-dlp"', '"curl"'}:

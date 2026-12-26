@@ -15,6 +15,7 @@ const MIGRATION_004: &str = include_str!("../../migrations/004_voice_native_kws.
 const MIGRATION_005: &str = include_str!("../../migrations/005_discord_guilds.sql");
 const MIGRATION_006: &str = include_str!("../../migrations/006_media_target_adapter.sql");
 const MIGRATION_007: &str = include_str!("../../migrations/007_adapter_volumes.sql");
+const MIGRATION_008: &str = include_str!("../../migrations/008_host_admin_state.sql");
 
 /// Incremental migrations after the consolidated v2 baseline.
 const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[
@@ -24,6 +25,7 @@ const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[
     (5, MIGRATION_005),
     (6, MIGRATION_006),
     (7, MIGRATION_007),
+    (8, MIGRATION_008),
 ];
 
 #[derive(Debug, Clone)]

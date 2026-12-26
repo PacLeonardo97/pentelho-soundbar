@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Download, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
+import { HostAdminPanel } from "../../components/diagnostics/HostAdminPanel";
 import { MetricsHistoryChart } from "../../components/diagnostics/MetricsHistoryChart";
 import { ResourceCards } from "../../components/diagnostics/ResourceCards";
 import { StructuredLogsPanel } from "../../components/diagnostics/StructuredLogsPanel";
@@ -29,7 +30,7 @@ import type {
   SubsystemHealthStatus,
 } from "../../types/diagnostics";
 
-type DiagnosticsTab = "overview" | "subsystems" | "history" | "logs";
+type DiagnosticsTab = "overview" | "subsystems" | "host" | "history" | "logs";
 
 const overallBanner: Record<SubsystemHealthStatus, { label: string; tone: StatusBadgeTone }> = {
   healthy: {
@@ -135,6 +136,14 @@ function DiagnosticsTabContent({
   onRefreshLogs: () => void;
   isFetchingLogs: boolean;
 }) {
+  if (activeTab === "host") {
+    return (
+      <div id="diag-panel-host">
+        <HostAdminPanel />
+      </div>
+    );
+  }
+
   if (activeTab === "history") {
     return (
       <div id="diag-panel-history">
@@ -224,6 +233,12 @@ export function Diagnostics() {
       label: `Subsistemas & Workers (${snapshot?.subsystems.length ?? 0})`,
       id: "diag-tab-subsystems",
       panelId: "diag-panel-subsystems",
+    },
+    {
+      value: "host",
+      label: "Host & Serviços",
+      id: "diag-tab-host",
+      panelId: "diag-panel-host",
     },
     {
       value: "history",

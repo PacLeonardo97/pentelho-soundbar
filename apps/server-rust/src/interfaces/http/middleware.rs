@@ -68,6 +68,7 @@ pub async fn require_auth(
     let session = state.auth.authenticate_cookie(sid)?;
 
     if (path.starts_with("/api/voice-triggers")
+        || path.starts_with("/api/host-admin")
         || (request.method() == Method::PATCH && ADMIN_PATCH_PATHS.contains(&path)))
         && session.role != "admin"
     {
