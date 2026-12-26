@@ -266,12 +266,41 @@ impl VideoPlayerService {
             self.update_torrent_metrics(Some(metrics.clone()));
             broadcast_torrent_metrics(state, &video.id, metrics);
         }
-        if video.duration <= 0.0
+        if (video.duration <= 0.0 || video.fps <= 0.0 || video.width == 0 || video.height == 0)
             && let BroadcastMediaSource::TorrentStream(stream) = &media_source
         {
             match stream.probe().await {
                 Ok(info) => {
-                    video.duration = info.duration_secs;
+                    if video.duration <= 0.0 && info.duration_secs > 0.0 {
+                        video.duration = info.duration_secs;
+                    }
+                    if video.fps <= 0.0
+                        && let Some(fps) = info.fps.filter(|fps| fps.is_finite() && *fps > 0.0)
+                    {
+                        video.fps = fps;
+                    }
+                    if video.width == 0
+                        && let Some(width) = info.width
+                    {
+                        video.width = i64::from(width);
+                    }
+                    if video.height == 0
+                        && let Some(height) = info.height
+                    {
+                        video.height = i64::from(height);
+                    }
+                    tracing::debug!(
+                        video_id = %video.id,
+                        duration_secs = info.duration_secs,
+                        fps = ?info.fps,
+                        bitrate_bps = ?info.bitrate_bps,
+                        pixel_format = ?info.pixel_format,
+                        profile = ?info.profile,
+                        is_hdr = info.is_hdr,
+                        audio_language = ?info.audio_language,
+                        audio_channel_layout = ?info.audio_channel_layout,
+                        "Probed torrent media track metadata via StreamForge"
+                    );
                 }
                 Err(error) => {
                     tracing::warn!(%error,"Torrent media duration unavailable; seek remains disabled");

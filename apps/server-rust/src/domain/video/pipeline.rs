@@ -196,6 +196,18 @@ impl Runtime {
                     return Ok(());
                 }
                 self.discard_feedback();
+                let quality_events = self.adaptation.drain_quality_events();
+                let dropped_events = self.adaptation.dropped_quality_events();
+                for change in &quality_events {
+                    tracing::info!(
+                        target: "soundbot::video::adaptation",
+                        previous_bitrate_bps = ?change.previous_bitrate_bps,
+                        bitrate_bps = ?change.bitrate_bps,
+                        reason = %change.reason,
+                        dropped_events,
+                        "StreamForge emitted video quality transition"
+                    );
+                }
                 tracing::info!(
                     target: "soundbot::video::adaptation",
                     ?action,
