@@ -206,7 +206,7 @@ async fn now_playing_audio_stream_valid_ogg_opus_multi_listener_and_mid_stream_j
             );
             assert_eq!(mime_type, "audio/ogg; codecs=opus");
         }
-        other @ NowPlayingTransport::WebRtc { .. } => {
+        other @ (NowPlayingTransport::WebRtc { .. } | NowPlayingTransport::HttpWebm { .. }) => {
             panic!("expected HttpOggOpus transport, got {other:?}")
         }
     }

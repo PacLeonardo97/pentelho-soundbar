@@ -1,14 +1,16 @@
 use std::collections::HashMap;
+use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -22,11 +24,19 @@ use crate::infrastructure::music_provider::{
     resolve_youtube_video_with_ytdlp, search_youtube_videos_with_ytdlp,
 };
 use crate::infrastructure::repositories::queue::{MediaQueueRecord, MediaQueueRequestContext};
-use crate::infrastructure::repositories::video::{VideoHistoryItem, VideoItem, VideoRepository};
+use crate::infrastructure::repositories::video::{
+    NewVideo, VideoHistoryItem, VideoItem, VideoRepository,
+};
+use crate::infrastructure::video_probe::{generate_thumbnail, probe_video};
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::pagination::{PaginatedResponse, Pagination};
 use crate::shared::security::assert_scoped_path;
+
+/// Maximum uploaded video file size (2 GiB), matching NGINX `client_max_body_size 2049m`.
+const MAX_VIDEO_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_VIDEO_MULTIPART_BYTES: usize = 2_148_532_224;
+const ALLOWED_VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi"];
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -117,6 +127,10 @@ pub struct VideoReorderRequest {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/videos", get(list_videos))
+        .route(
+            "/api/videos/upload",
+            post(upload_video).layer(DefaultBodyLimit::max(MAX_VIDEO_MULTIPART_BYTES)),
+        )
         .route("/api/videos/search", get(search_videos))
         .route(
             "/api/videos/queue",
@@ -148,6 +162,220 @@ pub fn routes() -> Router<AppState> {
             get(get_video).patch(update_video).delete(delete_video),
         )
         .route("/api/videos/{id}/thumbnail", get(video_thumbnail))
+}
+
+/// RAII guard deleting an incomplete temporary upload file if the request fails or is cancelled.
+struct TempUploadGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempUploadGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempUploadGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn extension_for_video(filename: &str) -> AppResult<&'static str> {
+    let ext = FsPath::new(filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map_or_default(str::to_ascii_lowercase);
+    ALLOWED_VIDEO_EXTENSIONS
+        .iter()
+        .copied()
+        .find(|allowed| *allowed == ext)
+        .ok_or_else(|| {
+            AppError::bad_request(
+                "Formato de vídeo não suportado. Envie um arquivo MP4, MKV, WebM, MOV ou AVI.",
+            )
+        })
+}
+
+fn mime_for_video_ext(ext: &str) -> &'static str {
+    match ext {
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        _ => "video/mp4",
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/videos/upload",
+    responses(
+        (status = 200, body = VideoItem),
+        (status = 400, body = crate::shared::error::ErrorBody),
+        (status = 413, body = crate::shared::error::ErrorBody)
+    )
+)]
+#[allow(clippy::too_many_lines)]
+pub async fn upload_video(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> AppResult<(StatusCode, Json<VideoItem>)> {
+    if !state.settings.application().video_local_enabled {
+        return Err(AppError::service_unavailable(
+            "Biblioteca local de vídeos desativada nas configurações",
+        ));
+    }
+
+    let video_id = Uuid::now_v7().to_string();
+    let temp_path = state
+        .env
+        .storage
+        .videos_dir
+        .join(format!(".upload-{video_id}.tmp"));
+    assert_scoped_path(&state.env.storage.videos_dir, &temp_path)?;
+    let mut temp_guard = TempUploadGuard::new(temp_path.clone());
+
+    let mut title_field: Option<String> = None;
+    let mut description_field = String::new();
+    let mut original_filename: Option<String> = None;
+    let mut detected_ext: Option<&'static str> = None;
+    let mut written_bytes: u64 = 0;
+
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::bad_request(format!("Falha ao ler upload multipart: {err}")))?
+    {
+        match field.name() {
+            Some("title") => {
+                let text = field.text().await.map_err(|_| {
+                    AppError::bad_request("Título inválido no formulário de upload")
+                })?;
+                title_field = Some(text);
+            }
+            Some("description") => {
+                description_field = field.text().await.map_err(|_| {
+                    AppError::bad_request("Descrição inválida no formulário de upload")
+                })?;
+            }
+            Some("file") => {
+                let filename = field
+                    .file_name()
+                    .map(ToOwned::to_owned)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| AppError::bad_request("Nome do arquivo de vídeo ausente"))?;
+                let ext = extension_for_video(&filename)?;
+                original_filename = Some(filename);
+                detected_ext = Some(ext);
+
+                let mut out = tokio::fs::File::create(&temp_path).await?;
+                while let Some(chunk) = field.chunk().await.map_err(|err| {
+                    AppError::bad_request(format!("Upload interrompido ou inválido: {err}"))
+                })? {
+                    written_bytes = written_bytes.saturating_add(chunk.len() as u64);
+                    if written_bytes > MAX_VIDEO_UPLOAD_BYTES {
+                        return Err(AppError::payload_too_large(
+                            "O vídeo excede o limite máximo de 2 GB.",
+                        ));
+                    }
+                    out.write_all(&chunk).await?;
+                }
+                out.flush().await?;
+                out.sync_data().await?;
+            }
+            _ => {}
+        }
+    }
+
+    let Some(ext) = detected_ext else {
+        return Err(AppError::bad_request(
+            "Selecione um arquivo de vídeo para enviar.",
+        ));
+    };
+    if written_bytes == 0 {
+        return Err(AppError::bad_request(
+            "O arquivo de vídeo enviado está vazio.",
+        ));
+    }
+
+    let title = title_field
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            original_filename.as_deref().and_then(|name| {
+                FsPath::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+        })
+        .ok_or_else(|| AppError::bad_request("Título do vídeo obrigatório"))?;
+    if title.len() > 200 {
+        return Err(AppError::bad_request("Título excede 200 caracteres"));
+    }
+    let description = description_field.trim().to_owned();
+    if description.len() > 5000 {
+        return Err(AppError::bad_request("Descrição excede 5000 caracteres"));
+    }
+
+    // Validate actual media content and extract metadata via StreamForge ffprobe.
+    let probe = probe_video(&temp_path).await.map_err(|_| {
+        AppError::bad_request(
+            "Arquivo inválido ou corrompido: nenhuma trilha de vídeo reconhecida.",
+        )
+    })?;
+
+    let stored_filename = format!("{video_id}.{ext}");
+    let final_path = state.env.storage.videos_dir.join(&stored_filename);
+    assert_scoped_path(&state.env.storage.videos_dir, &final_path)?;
+    tokio::fs::rename(&temp_path, &final_path).await?;
+    temp_guard.disarm();
+
+    let thumb_path = state
+        .env
+        .storage
+        .thumbnails_dir
+        .join(format!("{video_id}.jpg"));
+    if assert_scoped_path(&state.env.storage.thumbnails_dir, &thumb_path).is_ok() {
+        let thumb_video_path = final_path.clone();
+        tokio::spawn(async move {
+            if let Err(err) = generate_thumbnail(&thumb_video_path, &thumb_path).await {
+                tracing::debug!(error = %err, "video thumbnail generation skipped");
+            }
+        });
+    }
+
+    let size_bytes = i64::try_from(written_bytes).unwrap_or(i64::MAX);
+    let repo = VideoRepository::new(state.db.clone());
+    let inserted = match repo.insert(&NewVideo {
+        id: video_id,
+        title,
+        description,
+        stored_filename,
+        mime_type: mime_for_video_ext(ext).to_owned(),
+        duration: probe.duration_secs,
+        width: i64::from(probe.width.unwrap_or(0)),
+        height: i64::from(probe.height.unwrap_or(0)),
+        fps: probe.fps.unwrap_or(0.0),
+        size_bytes,
+    }) {
+        Ok(item) => item,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&final_path).await;
+            return Err(err);
+        }
+    };
+
+    Ok((StatusCode::CREATED, Json(inserted)))
 }
 
 #[utoipa::path(get, path = "/api/videos", responses((status = 200, body = PaginatedResponse<VideoItem>)))]

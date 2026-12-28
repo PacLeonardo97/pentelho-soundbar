@@ -23,6 +23,8 @@ use tokio::sync::broadcast;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::domain::history::MediaTarget;
+
 /// Maximum simultaneous HTTP Ogg/Opus browser listeners to bound Raspberry Pi 5 memory/bandwidth.
 pub const MAX_BROWSER_AUDIO_LISTENERS: usize = 16;
 
@@ -77,6 +79,13 @@ pub enum NowPlayingTransport {
         ice_url: String,
         disconnect_url_template: String,
     },
+    #[serde(rename_all = "camelCase")]
+    HttpWebm {
+        stream_url: String,
+        mime_type: String,
+        audio_codec: String,
+        video_codec: String,
+    },
 }
 
 /// Sanitized snapshot of the media currently played by the bot for browser consumption.
@@ -87,6 +96,8 @@ pub struct NowPlayingSnapshot {
     pub active: bool,
     pub session_id: Option<String>,
     pub media_type: Option<NowPlayingMediaType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<MediaTarget>,
     pub state: NowPlayingState,
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,6 +124,7 @@ impl NowPlayingSnapshot {
             active: false,
             session_id: None,
             media_type: None,
+            target: None,
             state: NowPlayingState::Idle,
             title: None,
             artist: None,
@@ -143,11 +155,12 @@ pub struct AudioSessionMeta {
     pub duration_ms: Option<u64>,
 }
 
-/// Metadata supplied when starting a new video (`WebRTC`) browser session.
+/// Metadata supplied when starting a new video browser session.
 #[derive(Debug, Clone)]
 pub struct VideoSessionMeta {
     pub title: String,
     pub source: String,
+    pub target: Option<MediaTarget>,
     pub requested_by: Option<String>,
     pub duration_ms: Option<u64>,
     pub state: NowPlayingState,
@@ -265,6 +278,7 @@ impl NowPlayingService {
                 active: true,
                 session_id: Some(session_id),
                 media_type: Some(meta.media_type),
+                target: None,
                 state: NowPlayingState::Playing,
                 title: Some(meta.title),
                 artist: meta.artist,
@@ -482,11 +496,13 @@ impl NowPlayingService {
         Ok((active_id.to_string(), self.audio_tx.subscribe(), guard))
     }
 
-    /// Starts a new video session backed by the shared `StreamForge` `WebRtcPublisher`.
+    /// Starts a new video session backed by the shared `StreamForge` publisher / `WebM` muxer.
     pub fn start_video_session(&self, meta: VideoSessionMeta) -> NowPlayingSnapshot {
         let session_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
-        let transport = meta.transport_ready.then(video_webrtc_transport);
+        let transport = meta
+            .transport_ready
+            .then(|| video_transport_for_target(meta.target));
 
         let previous_audio = {
             let mut guard = self
@@ -499,6 +515,7 @@ impl NowPlayingService {
                 active: true,
                 session_id: Some(session_id),
                 media_type: Some(NowPlayingMediaType::Video),
+                target: meta.target,
                 state: meta.state,
                 title: Some(meta.title),
                 artist: None,
@@ -526,7 +543,7 @@ impl NowPlayingService {
         self.snapshot()
     }
 
-    /// Marks the active video session as `Playing` with its live `WebRtc` transport attached.
+    /// Marks the active video session as `Playing` with its live transport attached.
     /// If no video session was pre-started in `Connecting` state, creates one now.
     pub fn activate_video_transport(&self, meta: VideoSessionMeta) -> NowPlayingSnapshot {
         let updated_existing = {
@@ -538,12 +555,13 @@ impl NowPlayingService {
                 && guard.snapshot.media_type == Some(NowPlayingMediaType::Video)
             {
                 guard.snapshot.state = NowPlayingState::Playing;
+                guard.snapshot.target = meta.target.or(guard.snapshot.target);
                 guard.snapshot.title = Some(meta.title.clone());
                 guard.snapshot.source = Some(meta.source.clone());
                 if let Some(dur) = meta.duration_ms.filter(|&d| d > 0) {
                     guard.snapshot.duration_ms = Some(dur);
                 }
-                guard.snapshot.transport = Some(video_webrtc_transport());
+                guard.snapshot.transport = Some(video_transport_for_target(guard.snapshot.target));
                 guard.snapshot.updated_at = Utc::now().to_rfc3339();
                 true
             } else {
@@ -638,6 +656,19 @@ pub enum AudioSubscribeError {
     NoActiveAudio,
     SessionMismatch,
     TooManyListeners { max: usize },
+}
+
+fn video_transport_for_target(target: Option<MediaTarget>) -> NowPlayingTransport {
+    if target == Some(MediaTarget::Discord) {
+        NowPlayingTransport::HttpWebm {
+            stream_url: "/api/now-playing/video/stream".to_owned(),
+            mime_type: "video/webm; codecs=\"vp8, opus\"".to_owned(),
+            audio_codec: "opus".to_owned(),
+            video_codec: "vp8".to_owned(),
+        }
+    } else {
+        video_webrtc_transport()
+    }
 }
 
 fn video_webrtc_transport() -> NowPlayingTransport {

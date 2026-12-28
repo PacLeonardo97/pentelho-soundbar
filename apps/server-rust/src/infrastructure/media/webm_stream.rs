@@ -4,12 +4,14 @@
 //! `StreamForge`'s `MixedAvSession` without any duplicate `FFmpeg` transcoding, producing a
 //! standards-compliant `video/webm; codecs="vp8, opus"` byte stream suitable for HTTP
 //! streaming / `MediaSource` Extensions (MSE) consumers with keyframe-aligned late-joiner
-//! buffering and bounded memory.
+//! buffering, strictly monotonic Cluster timecodes, and bounded memory.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
 use tokio::sync::broadcast;
+use utoipa::ToSchema;
 
 /// Bounded per-session live chunk broadcast capacity (~4-5 seconds at 24 fps + 50 audio pkt/s).
 const STREAM_BROADCAST_CAPACITY: usize = 384;
@@ -17,6 +19,23 @@ const STREAM_BROADCAST_CAPACITY: usize = 384;
 const MAX_GOP_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum VP8 frame assembly buffer size (1 MiB) to guard against malformed streams.
 const MAX_VP8_FRAME_BYTES: usize = 1024 * 1024;
+
+/// Real server-side metrics observed by the live `WebM` muxer (never fabricated).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebmStreamMetrics {
+    pub video_frames: u64,
+    pub video_keyframes: u64,
+    pub audio_frames: u64,
+    pub bytes_muxed: u64,
+    pub viewers: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_video_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_audio_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub av_skew_ms: Option<i64>,
+}
 
 /// A live `WebM` subscription returning the initialization segment, the latest keyframe-aligned
 /// cluster chunks (for instant late-joiner playback), a live chunk receiver, and a RAII viewer
@@ -42,9 +61,12 @@ struct MuxerState {
     vp8_buf: Vec<u8>,
     vp8_ts: Option<u32>,
     vp8_active: bool,
+    started_with_keyframe: bool,
     video_base_ts: Option<u32>,
     audio_base_ts: Option<u32>,
     cluster_timecode_ms: Option<u64>,
+    last_video_ms: Option<u64>,
+    last_audio_ms: Option<u64>,
     gop_chunks: Vec<Arc<[u8]>>,
     gop_bytes: usize,
 }
@@ -55,9 +77,12 @@ impl MuxerState {
             vp8_buf: Vec::with_capacity(32 * 1024),
             vp8_ts: None,
             vp8_active: false,
+            started_with_keyframe: false,
             video_base_ts: None,
             audio_base_ts: None,
             cluster_timecode_ms: None,
+            last_video_ms: None,
+            last_audio_ms: None,
             gop_chunks: Vec::new(),
             gop_bytes: 0,
         }
@@ -71,6 +96,10 @@ pub struct LiveWebmStream {
     tx: broadcast::Sender<Arc<[u8]>>,
     viewers: Arc<AtomicUsize>,
     closed: AtomicBool,
+    video_frames: AtomicU64,
+    video_keyframes: AtomicU64,
+    audio_frames: AtomicU64,
+    bytes_muxed: AtomicU64,
 }
 
 impl LiveWebmStream {
@@ -85,6 +114,10 @@ impl LiveWebmStream {
             tx,
             viewers: Arc::new(AtomicUsize::new(0)),
             closed: AtomicBool::new(false),
+            video_frames: AtomicU64::new(0),
+            video_keyframes: AtomicU64::new(0),
+            audio_frames: AtomicU64::new(0),
+            bytes_muxed: AtomicU64::new(0),
         }
     }
 
@@ -92,6 +125,33 @@ impl LiveWebmStream {
     #[must_use]
     pub fn viewer_count(&self) -> usize {
         self.viewers.load(Ordering::SeqCst)
+    }
+
+    /// Returns real server-side muxer metrics for diagnostics.
+    #[must_use]
+    pub fn metrics(&self) -> WebmStreamMetrics {
+        let (last_video_ms, last_audio_ms) = {
+            let guard = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (guard.last_video_ms, guard.last_audio_ms)
+        };
+        #[allow(clippy::cast_possible_wrap)]
+        let av_skew_ms = match (last_video_ms, last_audio_ms) {
+            (Some(v), Some(a)) => Some((v as i64).saturating_sub(a as i64)),
+            _ => None,
+        };
+        WebmStreamMetrics {
+            video_frames: self.video_frames.load(Ordering::Relaxed),
+            video_keyframes: self.video_keyframes.load(Ordering::Relaxed),
+            audio_frames: self.audio_frames.load(Ordering::Relaxed),
+            bytes_muxed: self.bytes_muxed.load(Ordering::Relaxed),
+            viewers: self.viewer_count(),
+            last_video_ms,
+            last_audio_ms,
+            av_skew_ms,
+        }
     }
 
     /// Returns `true` once the underlying media session has ended.
@@ -167,8 +227,25 @@ impl LiveWebmStream {
         guard.vp8_active = false;
 
         let is_keyframe = (frame[0] & 0x01) == 0;
+        if !guard.started_with_keyframe {
+            if !is_keyframe {
+                // Drop leading interframes until the first VP8 keyframe so decoders always start cleanly.
+                return;
+            }
+            guard.started_with_keyframe = true;
+        }
+
         let base_ts = *guard.video_base_ts.get_or_insert(parsed.timestamp);
-        let ts_ms = u64::from(parsed.timestamp.wrapping_sub(base_ts)) / 90;
+        let raw_ts_ms = u64::from(parsed.timestamp.wrapping_sub(base_ts)) / 90;
+        let ts_ms = guard
+            .last_video_ms
+            .map_or(raw_ts_ms, |prev| raw_ts_ms.max(prev.saturating_add(1)));
+        guard.last_video_ms = Some(ts_ms);
+
+        self.video_frames.fetch_add(1, Ordering::Relaxed);
+        if is_keyframe {
+            self.video_keyframes.fetch_add(1, Ordering::Relaxed);
+        }
 
         self.emit_frame_locked(&mut guard, 1, ts_ms, is_keyframe, is_keyframe, &frame);
     }
@@ -189,13 +266,31 @@ impl LiveWebmStream {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let base_ts = *guard.audio_base_ts.get_or_insert(parsed.timestamp);
-        let ts_ms = u64::from(parsed.timestamp.wrapping_sub(base_ts)) / 48;
-
-        // Avoid emitting audio before the first video cluster so late joiners always start on a cluster.
-        if guard.cluster_timecode_ms.is_none() {
+        // Wait until the first VP8 keyframe opens the first cluster so A/V start aligned at t=0.
+        let Some(cluster_ts) = guard.cluster_timecode_ms else {
+            return;
+        };
+        if !guard.started_with_keyframe {
             return;
         }
+
+        let base_ts = *guard.audio_base_ts.get_or_insert(parsed.timestamp);
+        let raw_ts_ms = u64::from(parsed.timestamp.wrapping_sub(base_ts)) / 48;
+        // Drop audio packets whose timestamp predates the current video keyframe cluster so
+        // stream 1 DTS stays strictly monotonically increasing without duplicate timestamps.
+        if raw_ts_ms < cluster_ts {
+            return;
+        }
+        let ts_ms = guard
+            .last_audio_ms
+            .map_or(raw_ts_ms, |prev| raw_ts_ms.max(prev.saturating_add(1)));
+        guard.last_audio_ms = Some(ts_ms);
+
+        self.audio_frames.fetch_add(1, Ordering::Relaxed);
+
+        // Audio packets NEVER start a new cluster; if audio lags slightly behind a fresh video
+        // keyframe cluster timecode, its relative timecode is clamped to 0 inside that cluster
+        // to preserve strictly monotonic WebM cluster timestamps for Chromium MSE.
         self.emit_frame_locked(&mut guard, 2, ts_ms, true, false, parsed.payload);
     }
 
@@ -208,7 +303,6 @@ impl LiveWebmStream {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.gop_chunks.clear();
         guard.gop_bytes = 0;
-        // Send an empty sentinel chunk so idle receivers wake up and observe `is_closed()`.
         let _ = self.tx.send(Arc::from(Vec::<u8>::new().into_boxed_slice()));
     }
 
@@ -221,16 +315,19 @@ impl LiveWebmStream {
         start_new_gop: bool,
         payload: &[u8],
     ) {
-        let need_new_cluster = start_new_gop
-            || guard.cluster_timecode_ms.is_none()
-            || guard
-                .cluster_timecode_ms
-                .is_some_and(|c| ts_ms < c || ts_ms.saturating_sub(c) > 30_000);
+        let cluster_exceeded = guard
+            .cluster_timecode_ms
+            .is_some_and(|c| ts_ms.saturating_sub(c) > 30_000);
+        let need_new_cluster =
+            start_new_gop || guard.cluster_timecode_ms.is_none() || cluster_exceeded;
 
         let mut chunk = Vec::with_capacity(payload.len() + 32);
         if need_new_cluster {
-            guard.cluster_timecode_ms = Some(ts_ms);
-            append_cluster_header(&mut chunk, ts_ms);
+            let monotonic_cluster_ts = guard
+                .cluster_timecode_ms
+                .map_or(ts_ms, |prev| ts_ms.max(prev));
+            guard.cluster_timecode_ms = Some(monotonic_cluster_ts);
+            append_cluster_header(&mut chunk, monotonic_cluster_ts);
             if start_new_gop || guard.gop_chunks.is_empty() {
                 guard.gop_chunks.clear();
                 guard.gop_bytes = 0;
@@ -238,10 +335,14 @@ impl LiveWebmStream {
         }
 
         let cluster_ts = guard.cluster_timecode_ms.unwrap_or(ts_ms);
-        let rel_ms = i16::try_from(ts_ms.saturating_sub(cluster_ts)).unwrap_or(0);
+        // Clamp negative delta (when audio arrives slightly behind a newly opened video cluster)
+        // to 0 so SimpleBlock timestamps stay non-negative and MSE never rejects the cluster.
+        let rel_ms = i16::try_from(ts_ms.saturating_sub(cluster_ts).min(32_767)).unwrap_or(32_767);
         append_simple_block(&mut chunk, track_number, rel_ms, block_keyframe, payload);
 
         let shared: Arc<[u8]> = Arc::from(chunk.into_boxed_slice());
+        self.bytes_muxed
+            .fetch_add(shared.len() as u64, Ordering::Relaxed);
         if guard.gop_bytes.saturating_add(shared.len()) <= MAX_GOP_BUFFER_BYTES {
             guard.gop_bytes += shared.len();
             guard.gop_chunks.push(Arc::clone(&shared));
@@ -506,7 +607,7 @@ mod tests {
     #[test]
     fn builds_valid_webm_init_segment_with_vp8_and_opus_tracks() {
         let init = build_webm_init_segment(1280, 720);
-        assert_eq!(&init[0..4], &[0x1A, 0x45, 0xDF, 0xA3]); // EBML magic
+        assert_eq!(&init[0..4], &[0x1A, 0x45, 0xDF, 0xA3]);
         assert!(init.windows(4).any(|w| w == b"webm"));
         assert!(init.windows(5).any(|w| w == b"V_VP8"));
         assert!(init.windows(6).any(|w| w == b"A_OPUS"));
@@ -514,20 +615,37 @@ mod tests {
     }
 
     #[test]
-    fn reassembles_vp8_keyframe_and_delivers_gop_to_late_joiners() {
+    fn reassembles_vp8_keyframe_and_never_creates_backwards_clusters_for_lagging_audio() {
         let stream = LiveWebmStream::new(1280, 720);
-        // Keyframe split across two RTP packets (bit 0 == 0 -> keyframe).
+        // Leading interframe before first keyframe must be dropped.
+        stream.push_video_rtp(&make_vp8_rtp(80_000, true, true, &[0x11, 0x01]));
+        assert_eq!(stream.metrics().video_frames, 0);
+
+        // First keyframe at t=0.
         stream.push_video_rtp(&make_vp8_rtp(90_000, false, true, &[0x10, 0x01, 0x02]));
         stream.push_video_rtp(&make_vp8_rtp(90_000, true, false, &[0x03, 0x04]));
-        // Audio packet in same cluster.
+        // Audio at t=0.
         stream.push_audio_rtp(&make_opus_rtp(48_000, &[0xFC, 0xAA, 0xBB]));
+        // Second keyframe at t=2000ms.
+        stream.push_video_rtp(&make_vp8_rtp(270_000, true, true, &[0x10, 0x05, 0x06]));
+        // Audio lagging behind at t=1980ms MUST be dropped rather than emitting a backwards
+        // cluster or duplicate DTS; subsequent audio at t=2020ms is emitted as a SimpleBlock.
+        stream.push_audio_rtp(&make_opus_rtp(48_000 + 1980 * 48, &[0xFC, 0xCC]));
+        assert_eq!(stream.metrics().audio_frames, 1);
+        stream.push_audio_rtp(&make_opus_rtp(48_000 + 2020 * 48, &[0xFC, 0xDD]));
 
         let late_joiner = stream.subscribe().expect("open stream");
         assert_eq!(stream.viewer_count(), 1);
-        assert_eq!(&late_joiner.init_segment[0..4], &[0x1A, 0x45, 0xDF, 0xA3]);
         assert_eq!(late_joiner.gop_chunks.len(), 2);
-        // First GOP chunk starts with Cluster ID 0x1F43B675.
+        // First chunk in GOP starts with Cluster ID; second (valid audio) is a SimpleBlock (0xA3), NOT a new Cluster!
         assert_eq!(&late_joiner.gop_chunks[0][0..4], &[0x1F, 0x43, 0xB6, 0x75]);
+        assert_eq!(late_joiner.gop_chunks[1][0], 0xA3);
+
+        let metrics = stream.metrics();
+        assert_eq!(metrics.video_frames, 2);
+        assert_eq!(metrics.video_keyframes, 2);
+        assert_eq!(metrics.audio_frames, 2);
+        assert!(metrics.bytes_muxed > 0);
 
         drop(late_joiner);
         assert_eq!(stream.viewer_count(), 0);

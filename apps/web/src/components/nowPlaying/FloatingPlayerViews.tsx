@@ -2,6 +2,7 @@ import {
   AlertCircle,
   AudioLines,
   GripHorizontal,
+  ListVideo,
   LoaderCircle,
   Maximize,
   Maximize2,
@@ -21,6 +22,7 @@ import type { FloatingSize } from "../../features/now-playing/preferences";
 import type { OverlayInfo } from "../../features/now-playing/status";
 import type { LocalPlaybackState } from "../../features/now-playing/useNowPlayingPlayback";
 import { cx } from "../../lib/class-names";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { formatMediaTime, type NowPlayingSnapshot } from "../../types/nowPlaying";
 import { StatusBadge, type StatusBadgeTone } from "../StatusBadge";
 import { Button } from "../ui";
@@ -44,6 +46,7 @@ const stateMeta: Record<string, { label: string; tone: StatusBadgeTone }> = {
 
 export function FloatingPlayerChrome({
   state,
+  target,
   size,
   minimized,
   canResize,
@@ -55,6 +58,7 @@ export function FloatingPlayerChrome({
   onClose,
 }: {
   state: string;
+  target?: string | null;
   size: FloatingSize;
   minimized: boolean;
   canResize: boolean;
@@ -81,6 +85,14 @@ export function FloatingPlayerChrome({
         <StatusBadge tone={badge.tone} pulse={state === "playing"}>
           {badge.label}
         </StatusBadge>
+        {target && (
+          <span
+            data-testid="floating-player-target"
+            className="truncate rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-200"
+          >
+            {mediaTargetLabel(target)}
+          </span>
+        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
@@ -330,11 +342,13 @@ function FloatingControlsBar({
   muted,
   isFullscreen,
   canNativePip,
+  queuesOpen,
   onToggleListening,
   onToggleMute,
   onVolumeChange,
   onToggleFullscreen,
   onNativePip,
+  onToggleQueues,
 }: {
   isVideo: boolean;
   canListen: boolean;
@@ -343,25 +357,40 @@ function FloatingControlsBar({
   muted: boolean;
   isFullscreen: boolean;
   canNativePip: boolean;
+  queuesOpen: boolean;
   onToggleListening: () => void;
   onToggleMute: () => void;
   onVolumeChange: (value: number) => void;
   onToggleFullscreen: () => void;
   onNativePip: () => void;
+  onToggleQueues: () => void;
 }) {
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2">
-      <Button
-        type="button"
-        variant={listening ? "secondary" : "primary"}
-        className="h-8 px-3 text-xs"
-        disabled={!canListen}
-        aria-pressed={listening}
-        onClick={onToggleListening}
-      >
-        {listening ? <Pause size={14} /> : <Play size={14} />}
-        {listening ? "Parar" : "Assistir"}
-      </Button>
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-1.5">
+        <Button
+          type="button"
+          variant={listening ? "secondary" : "primary"}
+          className="h-8 px-3 text-xs"
+          disabled={!canListen}
+          aria-pressed={listening}
+          onClick={onToggleListening}
+        >
+          {listening ? <Pause size={14} /> : <Play size={14} />}
+          {listening ? "Parar" : "Assistir"}
+        </Button>
+
+        <Button
+          type="button"
+          variant={queuesOpen ? "secondary" : "subtle"}
+          className="h-8 px-2.5 text-xs"
+          aria-expanded={queuesOpen}
+          onClick={onToggleQueues}
+        >
+          <ListVideo size={14} aria-hidden="true" />
+          Filas de reprodução
+        </Button>
+      </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
         <FloatingVolumeControl
@@ -451,12 +480,14 @@ export function FloatingExpandedBody({
   muted,
   isFullscreen,
   canNativePip,
+  queuesOpen,
   onToggleListening,
   onToggleMute,
   onVolumeChange,
   onRetry,
   onToggleFullscreen,
   onNativePip,
+  onToggleQueues,
 }: {
   snapshot: NowPlayingSnapshot;
   isVideo: boolean;
@@ -469,12 +500,14 @@ export function FloatingExpandedBody({
   muted: boolean;
   isFullscreen: boolean;
   canNativePip: boolean;
+  queuesOpen: boolean;
   onToggleListening: () => void;
   onToggleMute: () => void;
   onVolumeChange: (value: number) => void;
   onRetry: () => void;
   onToggleFullscreen: () => void;
   onNativePip: () => void;
+  onToggleQueues: () => void;
 }) {
   const showBanner = Boolean(overlay && (overlay.kind === "error" || (!isVideo && listening)));
   const displayTitle = snapshot.title ?? "Título indisponível";
@@ -531,11 +564,13 @@ export function FloatingExpandedBody({
         muted={muted}
         isFullscreen={isFullscreen}
         canNativePip={canNativePip}
+        queuesOpen={queuesOpen}
         onToggleListening={onToggleListening}
         onToggleMute={onToggleMute}
         onVolumeChange={onVolumeChange}
         onToggleFullscreen={onToggleFullscreen}
         onNativePip={onNativePip}
+        onToggleQueues={onToggleQueues}
       />
 
       {showBanner && overlay && (

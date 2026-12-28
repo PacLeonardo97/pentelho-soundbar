@@ -6,14 +6,18 @@ import { nowPlayingQueryOptions } from "../../features/now-playing/queries";
 import { resolveStatusSummary } from "../../features/now-playing/status";
 import { useFloatingDrag } from "../../features/now-playing/useFloatingDrag";
 import { useNowPlayingPlayback } from "../../features/now-playing/useNowPlayingPlayback";
+import { api, DEBUG } from "../../lib/api";
 import { cx } from "../../lib/class-names";
 import { useFloatingPlayerStore } from "../../state/floating-player";
+import type { NowPlayingSnapshot, NowPlayingVideoDiagnostics } from "../../types/nowPlaying";
 import {
   FloatingExpandedBody,
   FloatingMediaStage,
   FloatingMiniBody,
   FloatingPlayerChrome,
 } from "./FloatingPlayerViews";
+import { FloatingQueuesPanel } from "./FloatingQueuesPanel";
+import { VideoDiagnosticsPanel } from "./VideoDiagnosticsPanel";
 
 const cornerClasses: Record<FloatingCorner, string> = {
   "top-left": "top-4 left-4",
@@ -63,6 +67,93 @@ function toggleVideoPip(video: HTMLVideoElement | null) {
   }
 }
 
+function isVideoSnapshot(snapshot: NowPlayingSnapshot | undefined): boolean {
+  if (!snapshot) return false;
+
+  return (
+    snapshot.hasVideo ||
+    snapshot.transport?.kind === "web_rtc" ||
+    snapshot.transport?.kind === "http_webm"
+  );
+}
+
+function buildFallbackDiagnostics(
+  snapshot: NowPlayingSnapshot,
+  isVideo: boolean,
+): NowPlayingVideoDiagnostics | null {
+  if (!isVideo) return null;
+
+  const transport = snapshot.transport;
+
+  return {
+    active: snapshot.active,
+    sessionId: snapshot.sessionId,
+    target: snapshot.target ?? null,
+    transport: transport?.kind ?? null,
+    state: snapshot.state,
+    resolution: null,
+    fps: null,
+    bitrateKbps: null,
+    viewers: snapshot.listeners,
+    audioCodec: transport && "audioCodec" in transport ? transport.audioCodec : null,
+    videoCodec: transport && "videoCodec" in transport ? transport.videoCodec : null,
+    webm: null,
+  };
+}
+
+function computeWidthClass(minimized: boolean, isSound: boolean, size: FloatingSize): string {
+  if (minimized) return "w-[300px]";
+  if (isSound) return "w-[320px]";
+
+  return sizeWidthClasses[size];
+}
+
+function useFullscreenSync(
+  stageRef: React.RefObject<HTMLDivElement | null>,
+  videoRef: React.RefObject<HTMLVideoElement | null>,
+): boolean {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const current = document.fullscreenElement;
+      setIsFullscreen(
+        Boolean(current && (current === stageRef.current || current === videoRef.current)),
+      );
+    };
+
+    document.addEventListener("fullscreenchange", syncFullscreen);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+    };
+  }, [stageRef, videoRef]);
+
+  return isFullscreen;
+}
+
+function useVideoDiagnosticsQuery(
+  sessionId: string | null,
+  enabled: boolean,
+  refetchOpen: boolean,
+) {
+  return useQuery({
+    queryKey: ["/now-playing/video/diagnostics", sessionId],
+    queryFn: ({ signal }) =>
+      api<NowPlayingVideoDiagnostics>("/now-playing/video/diagnostics", "GET", undefined, {
+        signal,
+      }),
+    enabled,
+    refetchInterval: refetchOpen ? 2000 : false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+}
+
+function canListenToTransport(snapshot: NowPlayingSnapshot): boolean {
+  return Boolean(snapshot.transport && snapshot.transport.kind !== "unsupported");
+}
+
 export function FloatingMediaPlayer() {
   const { data: snapshot } = useQuery(nowPlayingQueryOptions());
   const preferences = useFloatingPlayerStore((s) => s.preferences);
@@ -78,12 +169,20 @@ export function FloatingMediaPlayer() {
 
   const widgetRef = useRef<HTMLElement>(null);
   const videoStageRef = useRef<HTMLDivElement>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [queuesOpen, setQueuesOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const drag = useFloatingDrag(widgetRef, setCorner);
 
   const sessionId = snapshot?.active ? snapshot.sessionId : null;
   const isVisible = Boolean(sessionId && dismissedSessionId !== sessionId);
   const effectiveListening = isVisible && listening;
+  const isVideo = isVideoSnapshot(snapshot);
+
+  const { data: serverDiagnostics, isFetching: diagnosticsLoading } = useVideoDiagnosticsQuery(
+    sessionId,
+    Boolean(isVisible && isVideo && diagnosticsOpen && !preferences.minimized && !DEBUG),
+    diagnosticsOpen,
+  );
 
   useEffect(() => {
     if (!sessionId && listening) {
@@ -97,44 +196,27 @@ export function FloatingMediaPlayer() {
     preferences,
   });
 
-  useEffect(() => {
-    const syncFullscreen = () => {
-      const current = document.fullscreenElement;
-      setIsFullscreen(
-        Boolean(
-          current && (current === videoStageRef.current || current === playback.videoRef.current),
-        ),
-      );
-    };
-
-    document.addEventListener("fullscreenchange", syncFullscreen);
-
-    return () => {
-      document.removeEventListener("fullscreenchange", syncFullscreen);
-    };
-  }, [playback.videoRef]);
+  const isFullscreen = useFullscreenSync(videoStageRef, playback.videoRef);
 
   if (!isVisible || !snapshot || !sessionId) {
     return null;
   }
 
-  const isVideo = snapshot.hasVideo || snapshot.transport?.kind === "web_rtc";
   const isSound = snapshot.mediaType === "sound";
-  const canListen = Boolean(snapshot.transport && snapshot.transport.kind !== "unsupported");
+  const canListen = canListenToTransport(snapshot);
   const overlay = resolveStatusSummary(
     snapshot,
     effectiveListening,
     playback.status.state,
     playback.status.message,
   );
-  const widthClass = preferences.minimized
-    ? "w-[300px]"
-    : isSound
-      ? "w-[320px]"
-      : sizeWidthClasses[preferences.size];
+  const widthClass = computeWidthClass(preferences.minimized, isSound, preferences.size);
 
   const handleToggleFullscreen = () =>
     toggleVideoFullscreen(videoStageRef.current, playback.videoRef.current);
+
+  const fallbackServerDiagnostics =
+    serverDiagnostics ?? buildFallbackDiagnostics(snapshot, isVideo);
 
   return (
     <aside
@@ -154,6 +236,7 @@ export function FloatingMediaPlayer() {
     >
       <FloatingPlayerChrome
         state={snapshot.state}
+        target={snapshot.target}
         size={preferences.size}
         minimized={preferences.minimized}
         canResize={!preferences.minimized && !isSound}
@@ -192,25 +275,41 @@ export function FloatingMediaPlayer() {
           onVolumeChange={setVolume}
         />
       ) : (
-        <FloatingExpandedBody
-          snapshot={snapshot}
-          isVideo={isVideo}
-          isSound={isSound}
-          canListen={canListen}
-          listening={effectiveListening}
-          playbackState={playback.status.state}
-          overlay={overlay}
-          volume={preferences.volume}
-          muted={preferences.muted}
-          isFullscreen={isFullscreen}
-          canNativePip={supportsNativePip(playback.videoRef.current)}
-          onToggleListening={() => setListening(!effectiveListening)}
-          onToggleMute={toggleMute}
-          onVolumeChange={setVolume}
-          onRetry={playback.retry}
-          onToggleFullscreen={handleToggleFullscreen}
-          onNativePip={() => toggleVideoPip(playback.videoRef.current)}
-        />
+        <>
+          <FloatingExpandedBody
+            snapshot={snapshot}
+            isVideo={isVideo}
+            isSound={isSound}
+            canListen={canListen}
+            listening={effectiveListening}
+            playbackState={playback.status.state}
+            overlay={overlay}
+            volume={preferences.volume}
+            muted={preferences.muted}
+            isFullscreen={isFullscreen}
+            canNativePip={supportsNativePip(playback.videoRef.current)}
+            queuesOpen={queuesOpen}
+            onToggleListening={() => setListening(!effectiveListening)}
+            onToggleMute={toggleMute}
+            onVolumeChange={setVolume}
+            onRetry={playback.retry}
+            onToggleFullscreen={handleToggleFullscreen}
+            onNativePip={() => toggleVideoPip(playback.videoRef.current)}
+            onToggleQueues={() => setQueuesOpen((prev) => !prev)}
+          />
+
+          <FloatingQueuesPanel open={queuesOpen} snapshot={snapshot} />
+
+          {isVideo && (
+            <VideoDiagnosticsPanel
+              open={diagnosticsOpen}
+              onToggle={() => setDiagnosticsOpen((prev) => !prev)}
+              server={fallbackServerDiagnostics}
+              player={playback.playerMetrics}
+              loading={diagnosticsLoading}
+            />
+          )}
+        </>
       )}
     </aside>
   );

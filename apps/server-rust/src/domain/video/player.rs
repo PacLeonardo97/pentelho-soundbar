@@ -16,7 +16,9 @@ use crate::domain::history::MediaTarget;
 use crate::domain::media::VideoSessionInfo;
 use crate::domain::prefetch::{PrefetchedVideoMedia, video_prefetch_key};
 use crate::domain::torrent::engine::{TorrentHttpStream, TorrentPlaybackMetrics};
-use crate::infrastructure::media::webm_stream::LiveWebmStream;
+use crate::infrastructure::media::webm_stream::{
+    LiveWebmStream, LiveWebmSubscription, WebmStreamMetrics,
+};
 use crate::infrastructure::media::webrtc_publisher::{ConsumerKind, IceConfig, WebRtcPublisher};
 use crate::infrastructure::music_provider::normalize_youtube_video_url;
 use crate::infrastructure::repositories::queue::MediaQueueRepository;
@@ -245,6 +247,7 @@ impl VideoPlayerService {
                 .start_video_session(crate::domain::now_playing::VideoSessionMeta {
                     title: video.title.clone(),
                     source: video.provider.clone(),
+                    target: Some(target),
                     requested_by: None,
                     duration_ms: secs_to_ms_opt(video.duration),
                     state: crate::domain::now_playing::NowPlayingState::Connecting,
@@ -359,6 +362,7 @@ impl VideoPlayerService {
             crate::domain::now_playing::VideoSessionMeta {
                 title: video.title.clone(),
                 source: video.provider.clone(),
+                target: Some(target),
                 requested_by: None,
                 duration_ms: secs_to_ms_opt(video.duration),
                 state: crate::domain::now_playing::NowPlayingState::Playing,
@@ -429,6 +433,21 @@ impl VideoPlayerService {
         if let Some(publisher) = publisher {
             self.sync_viewer_counts(state, &publisher).await;
         }
+    }
+
+    /// Subscribes an authenticated private viewer to the active live `WebM` stream
+    /// without starting any duplicate encoder or pipeline.
+    pub async fn subscribe_active_webm_stream(&self) -> Option<(String, LiveWebmSubscription)> {
+        let guard = self.session.lock().await;
+        let session = guard.as_ref()?;
+        let sub = session.media_stream.subscribe()?;
+        Some((session.session_id.clone(), sub))
+    }
+
+    /// Returns real server-side `WebM` muxer metrics for the active video session.
+    pub async fn active_webm_metrics(&self) -> Option<WebmStreamMetrics> {
+        let guard = self.session.lock().await;
+        guard.as_ref().map(|s| s.media_stream.metrics())
     }
 
     pub async fn stop_broadcast(&self, state: &AppState) -> VideoPlaybackStatus {

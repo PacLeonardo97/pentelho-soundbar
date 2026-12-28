@@ -40,6 +40,8 @@ export interface ActivityRefreshResponse {
   expiresIn: number;
 }
 
+import type { WebmServerMetrics } from "../types/nowPlaying";
+
 export interface ActivitySessionSnapshot {
   active: boolean;
   sessionId?: string;
@@ -49,8 +51,10 @@ export interface ActivitySessionSnapshot {
   duration?: number | null;
   resolution: string;
   fps: number;
+  bitrateKbps?: number;
   viewers: number;
   streamUrl?: string;
+  serverMetrics?: WebmServerMetrics | null;
 }
 
 const RPC_OP_HANDSHAKE = 0;
