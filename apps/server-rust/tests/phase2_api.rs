@@ -173,6 +173,7 @@ async fn history_pagination_and_torrent_enrichment_work() {
             requested_by: "admin".to_owned(),
             requested_name: Some("Admin".to_owned()),
             source: HistorySource::Web,
+            target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
             channel_id: None,
             provider: Some("soundboard".to_owned()),
             error_message: None,
@@ -197,6 +198,7 @@ async fn history_pagination_and_torrent_enrichment_work() {
             requested_by: "admin".to_owned(),
             requested_name: None,
             source: HistorySource::Web,
+            target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
             channel_id: None,
             provider: Some("torrent".to_owned()),
             error_message: None,
@@ -254,6 +256,7 @@ async fn unified_queue_reorder_shuffle_and_delete_work() {
             &MediaQueueRecord {
                 id: id.clone(),
                 kind: "sound".to_owned(),
+                target_adapter: soundbot_server::domain::history::MediaTarget::TeamSpeak,
                 resource_id: Some(sound_id.to_string()),
                 provider: Some("soundboard".to_owned()),
                 payload: json!({ "soundId": sound_id }),

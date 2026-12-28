@@ -146,8 +146,10 @@ pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -
     };
 
     let playback_for_gain = state.playback.clone();
-    let live_gain: streamforge_rs::ffmpeg::opus_stream::GainFn =
-        Arc::new(move || f32::from(playback_for_gain.status().music_volume.min(100)) / 100.0);
+    let target_for_gain = audio.target_adapter;
+    let live_gain: streamforge_rs::ffmpeg::opus_stream::GainFn = Arc::new(move || {
+        f32::from(playback_for_gain.music_volume_for(target_for_gain).min(100)) / 100.0
+    });
 
     let cancel_for_enc = cancel.clone();
     let is_music = audio.is_music;
@@ -285,10 +287,12 @@ pub(super) async fn stream_opus_audio(state: &AppState, audio: &ResolvedAudio) -
             break;
         }
 
-        // Platform-agnostic non-blocking N-consumer fan-out (TeamSpeak, Browser, future adapters).
-        let _ = state
-            .media_audio
-            .dispatch_opus_frame(&Arc::from(packet.data));
+        // Route Opus frames to the target output adapter (`teamspeak`, `discord`, or `browser`).
+        let adapter_name = audio.target_adapter.audio_adapter_name();
+        let _ = state.media_audio.dispatch_to(
+            crate::domain::media::AudioTargets::Only(&[adapter_name]),
+            &Arc::from(packet.data),
+        );
 
         frames_sent = frames_sent.saturating_add(1);
         elapsed_ms = elapsed_ms.saturating_add(20);
@@ -450,12 +454,14 @@ mod tests {
                 requested_by: "tester".to_owned(),
                 requested_name: Some("Tester".to_owned()),
                 source: "test".to_owned(),
+                target_adapter: crate::domain::history::MediaTarget::TeamSpeak,
                 title: Some("Stalled Stream".to_owned()),
             },
             input_source: "https://example.com/stalled-audio".to_owned(),
             duration_ms: 60_000,
             volume_gain: 1.0,
             is_music: true,
+            target_adapter: crate::domain::history::MediaTarget::TeamSpeak,
         };
 
         let stop_state = state.clone();

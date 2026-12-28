@@ -16,6 +16,9 @@ services:
         target: /app/data
         bind:
           create_host_path: false
+      # Opcional no Raspberry Pi quando HOST_ADMIN_ENABLED=true:
+      # - /var/run/docker.sock:/var/run/docker.sock
+      # - /sys/class/thermal:/sys/class/thermal:ro
     healthcheck:
       test: [CMD, curl, -fsS, "http://127.0.0.1:3030/api/health"]
       interval: 10s
@@ -30,6 +33,7 @@ services:
       teamspeak-soundbot-server: { condition: service_healthy }
     ports:
       - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8080}:80"
+      - "127.0.0.1:${ACTIVITY_PORT:-8081}:81"
     networks:
       - internal
       - teamspeak6_default

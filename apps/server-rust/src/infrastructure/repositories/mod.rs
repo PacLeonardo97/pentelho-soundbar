@@ -1,4 +1,5 @@
 pub mod dht;
+pub mod discord;
 pub mod events;
 pub mod history;
 pub mod music;

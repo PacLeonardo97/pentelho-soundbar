@@ -1,6 +1,7 @@
 pub mod audio_probe;
 pub mod db;
 pub mod diagnostics;
+pub mod discord;
 pub mod hardware;
 pub mod media;
 pub mod music_provider;

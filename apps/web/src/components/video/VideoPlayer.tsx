@@ -1,3 +1,4 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { useQuery } from "@tanstack/react-query";
 import {
   AudioLines,
@@ -19,6 +20,7 @@ import { useVideoQueue } from "../../features/video/hooks";
 import { type MusicPlayerModel, useMusicPlayer } from "../../hooks/useMusicPlayer";
 import { useVideoPlayer, type VideoModel } from "../../hooks/useVideoPlayer";
 import { cx } from "../../lib/class-names";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { videoApi } from "../../lib/video-api";
 import { usePlaybackTimeline } from "../../state/playback-timeline";
 import type { QueueItem } from "../../types/music";
@@ -64,7 +66,7 @@ function AudioMetadata({
   audioCurrent: QueueItem;
   audioPaused?: boolean;
 }) {
-  const kind = audioCurrent.musicId ? "MÚSICA" : "SOUNDBOARD";
+  const kind = audioCurrent.musicId ? "MÚSICA" : "SONS";
 
   return (
     <div className="grid min-w-0 content-center gap-2">
@@ -134,7 +136,7 @@ function PlayerSummary({
     <>
       {status?.simulation && (
         <div className={cx("mb-4 rounded-lg border px-3 py-2 text-xs", videoTone.simulation)}>
-          Modo de preview: os controles usam dados isolados de desenvolvimento.
+          Modo de demonstração: os controles usam dados isolados de desenvolvimento.
         </div>
       )}
       <div className="grid gap-4 rounded-xl border border-[#344763] bg-[#1c2940] p-4 sm:grid-cols-[150px_minmax(0,1fr)]">
@@ -145,7 +147,7 @@ function PlayerSummary({
             {audioCurrent.musicId ? <ListMusic size={34} /> : <AudioLines size={34} />}
           </div>
         ) : (
-          <div className="grid aspect-video place-items-center rounded-lg bg-[#253657] text-sm text-slate-500">
+          <div className="grid aspect-video place-items-center rounded-lg bg-[#253657] text-sm text-slate-400">
             Sem mídia
           </div>
         )}
@@ -216,8 +218,16 @@ function videoTransportFlags(model: VideoModel, audio: MusicPlayerModel, queueLe
   };
 }
 
-function TransportControls({ model, audio }: { model: VideoModel; audio: MusicPlayerModel }) {
-  const { queue } = useVideoQueue();
+function TransportControls({
+  model,
+  audio,
+  target,
+}: {
+  model: VideoModel;
+  audio: MusicPlayerModel;
+  target: VideoMediaTarget;
+}) {
+  const { queue } = useVideoQueue(target);
   const flags = videoTransportFlags(model, audio, queue.length);
   const dispatch = (videoAction: string, audioAction: string) => () =>
     flags.audioCurrent ? void audio.control(audioAction) : void model.control(videoAction);
@@ -268,8 +278,16 @@ function TransportControls({ model, audio }: { model: VideoModel; audio: MusicPl
   );
 }
 
-function PlaybackOptions({ model, audio }: { model: VideoModel; audio: MusicPlayerModel }) {
-  const { queue } = useVideoQueue();
+function PlaybackOptions({
+  model,
+  audio,
+  target,
+}: {
+  model: VideoModel;
+  audio: MusicPlayerModel;
+  target: VideoMediaTarget;
+}) {
+  const { queue } = useVideoQueue(target);
   const states = ["off", "one", "all"] as const;
   const audioOnly = !model.status?.currentVideo && Boolean(audio.status?.current);
   const repeat = audioOnly ? (audio.status?.repeat ?? "off") : (model.status?.repeat ?? "off");
@@ -304,27 +322,36 @@ function PlaybackOptions({ model, audio }: { model: VideoModel; audio: MusicPlay
   );
 }
 
-function PlayerSliders({ model }: { model: VideoModel }) {
+function PlayerSliders({ model, target }: { model: VideoModel; target: VideoMediaTarget }) {
   const status = model.status;
   const { snapshot, tick } = usePosition();
   const savedVolume =
     useQuery({
       queryKey: ["/videos/player"],
       queryFn: ({ signal }) => videoApi.player(signal),
-      select: (value) => value.volume,
+      select: (value) => value.volumesByTarget?.[target] ?? value.volume,
       staleTime: 15000,
     }).data ?? 50;
   const [seekDraft, setSeek] = useState<number | null>(null);
-  const [volumeDraft, setVolume] = useState<number | null>(null);
+  const [volumeDraftState, setVolumeDraftState] = useState<{
+    target: VideoMediaTarget;
+    value: number;
+  } | null>(null);
+  const volumeDraft = volumeDraftState?.target === target ? volumeDraftState.value : null;
   const seek =
     seekDraft ?? (tick?.id === status?.currentVideo?.id ? (tick?.position ?? snapshot) : snapshot);
   const volume = volumeDraft ?? savedVolume;
   async function commit(kind: "seek" | "volume") {
     const draft = kind === "seek" ? seekDraft : volumeDraft;
     if (draft === null || model.busy) return;
-    if (await model.control(kind, kind === "seek" ? { position: draft } : { volume: draft })) {
+    if (
+      await model.control(kind, kind === "seek" ? { position: draft } : { volume: draft, target })
+    ) {
       if (kind === "seek") setSeek((current) => (current === draft ? null : current));
-      else setVolume((current) => (current === draft ? null : current));
+      else
+        setVolumeDraftState((current) =>
+          current && current.target === target && current.value === draft ? null : current,
+        );
     }
   }
 
@@ -348,7 +375,7 @@ function PlayerSliders({ model }: { model: VideoModel }) {
       <div className="grid gap-2">
         <span id="video-volume-label" className="flex justify-between text-sm text-slate-300">
           <span className="flex items-center gap-2">
-            <Volume2 size={16} /> Volume
+            <Volume2 size={16} /> Volume ({mediaTargetLabel(target)})
           </span>
           <strong className="tabular-nums">{volume}%</strong>
         </span>
@@ -358,7 +385,7 @@ function PlayerSliders({ model }: { model: VideoModel }) {
           max={100}
           value={volume}
           disabled={model.busy}
-          onChange={(event) => setVolume(Number(event.target.value))}
+          onChange={(event) => setVolumeDraftState({ target, value: Number(event.target.value) })}
           onPointerUp={() => void commit("volume")}
           onKeyUp={() => void commit("volume")}
         />
@@ -381,7 +408,7 @@ function VideoStreamStats({ status }: { status: VideoStatus }) {
       <span>{status.resolution || "Resolução padrão"}</span>
       <span>{status.fps} FPS</span>
       <span>{status.bitrateKbps} kbps</span>
-      <span>{status.seekable ? "Seek habilitado" : "Fluxo contínuo"}</span>
+      <span>{status.seekable ? "Avanço livre" : "Fluxo contínuo"}</span>
       {status.duration && status.duration > 0 ? (
         <span>Duração: {videoTime(status.duration)}</span>
       ) : null}
@@ -389,17 +416,17 @@ function VideoStreamStats({ status }: { status: VideoStatus }) {
   );
 }
 
-export function VideoPlayer() {
-  const model = useVideoPlayer();
-  const audio = useMusicPlayer();
+export function VideoPlayer({ target = "teamspeak" }: { target?: VideoMediaTarget }) {
+  const model = useVideoPlayer(target);
+  const audio = useMusicPlayer(target);
   const audioCurrent = !model.status?.currentVideo ? (audio.status?.current ?? null) : null;
 
   return (
     <Panel aria-labelledby="video-player-title">
       <SectionHeading
         id="video-player-title"
-        title="Player atual"
-        description="Controle remoto da transmissão ativa no TeamSpeak 6."
+        title="Reprodução atual"
+        description={`Controle a transmissão ativa em ${mediaTargetLabel(target)}.`}
       >
         <span
           className={cx(
@@ -419,9 +446,9 @@ export function VideoPlayer() {
         model.status?.currentVideo && <VideoStreamStats status={model.status} />
       )}
       <Progress status={model.status} />
-      <TransportControls model={model} audio={audio} />
-      <PlaybackOptions model={model} audio={audio} />
-      <PlayerSliders model={model} />
+      <TransportControls model={model} audio={audio} target={target} />
+      <PlaybackOptions model={model} audio={audio} target={target} />
+      <PlayerSliders model={model} target={target} />
     </Panel>
   );
 }

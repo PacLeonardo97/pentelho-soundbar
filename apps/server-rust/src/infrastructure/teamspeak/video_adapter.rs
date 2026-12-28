@@ -390,6 +390,10 @@ impl VideoOutputAdapter for TeamSpeakVideoAdapter {
         "teamspeak"
     }
 
+    fn target(&self) -> crate::domain::history::MediaTarget {
+        crate::domain::history::MediaTarget::TeamSpeak
+    }
+
     fn on_session_started(&self, session: VideoSessionInfo) {
         let my_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         *self

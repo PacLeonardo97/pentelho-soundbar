@@ -605,7 +605,7 @@ async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_an
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use soundbot_server::domain::media::{
-        AudioDistributor, AudioOutputAdapter, BrowserAudioAdapter,
+        AudioDistributor, AudioOutputAdapter, AudioTargets, BrowserAudioAdapter,
     };
     use soundbot_server::domain::now_playing::NowPlayingService;
 
@@ -650,8 +650,8 @@ async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_an
         fail: AtomicBool::new(false),
         received: AtomicUsize::new(0),
     });
-    let app_adapter = Arc::new(MockAdapter {
-        name: "mobile_app",
+    let discord = Arc::new(MockAdapter {
+        name: "discord",
         available: AtomicBool::new(true),
         fail: AtomicBool::new(false),
         received: AtomicUsize::new(0),
@@ -660,32 +660,42 @@ async fn audio_distributor_isolates_adapter_failures_across_browser_teamspeak_an
     let distributor = AudioDistributor::new();
     distributor.register(Arc::clone(&ts) as Arc<dyn AudioOutputAdapter>);
     distributor.register(Arc::new(BrowserAudioAdapter::new(now_playing.clone())));
-    distributor.register(Arc::clone(&app_adapter) as Arc<dyn AudioOutputAdapter>);
+    distributor.register(Arc::clone(&discord) as Arc<dyn AudioOutputAdapter>);
 
-    // 1. Browser + App while TeamSpeak is disconnected.
+    // 1. Browser + Discord while TeamSpeak is disconnected.
     let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x01]));
     assert_eq!(enqueued, 2);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(ts.received.load(Ordering::SeqCst), 0);
-    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 1);
+    assert_eq!(discord.received.load(Ordering::SeqCst), 1);
     assert!(browser_rx.try_recv().is_ok());
 
-    // 2. Simultaneous: TeamSpeak connects and receives alongside Browser + App.
+    // 2. Simultaneous: TeamSpeak connects and receives alongside Browser + Discord.
     ts.available.store(true, Ordering::SeqCst);
     let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x02]));
     assert_eq!(enqueued, 3);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(ts.received.load(Ordering::SeqCst), 1);
-    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 2);
+    assert_eq!(discord.received.load(Ordering::SeqCst), 2);
     assert!(browser_rx.try_recv().is_ok());
 
-    // 3. Fault isolation: TeamSpeak fails mid-stream -> Browser + App still receive uninterrupted.
+    // 3. Fault isolation: TeamSpeak fails mid-stream -> Browser + Discord still receive uninterrupted.
     ts.fail.store(true, Ordering::SeqCst);
     let enqueued = distributor.dispatch_opus_frame(&Arc::from([0xf8u8, 0x03]));
     assert_eq!(enqueued, 3);
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    assert_eq!(app_adapter.received.load(Ordering::SeqCst), 3);
+    assert_eq!(discord.received.load(Ordering::SeqCst), 3);
     assert!(browser_rx.try_recv().is_ok());
+
+    // A future explicit selection must not leak audio to other connected outputs.
+    let enqueued =
+        distributor.dispatch_to(AudioTargets::Only(&["discord"]), &Arc::from([0xf8u8, 0x04]));
+    assert_eq!(enqueued, 1);
+    let enqueued = distributor.dispatch_to(AudioTargets::Only(&[]), &Arc::from([0xf8u8, 0x05]));
+    assert_eq!(enqueued, 0);
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    assert_eq!(discord.received.load(Ordering::SeqCst), 4);
+    assert!(browser_rx.try_recv().is_err());
 
     distributor.shutdown();
 }
@@ -786,16 +796,22 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
 
+    use soundbot_server::domain::history::MediaTarget;
     use soundbot_server::domain::media::{VideoDistributor, VideoOutputAdapter, VideoSessionInfo};
+    use soundbot_server::infrastructure::media::webm_stream::LiveWebmStream;
 
     struct RecordingVideoAdapter {
         name: &'static str,
+        target: MediaTarget,
         events: Arc<Mutex<Vec<String>>>,
     }
 
     impl VideoOutputAdapter for RecordingVideoAdapter {
         fn name(&self) -> &'static str {
             self.name
+        }
+        fn target(&self) -> MediaTarget {
+            self.target
         }
         fn on_session_started(&self, session: VideoSessionInfo) {
             self.events
@@ -819,6 +835,7 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
     let dist = VideoDistributor::new();
     dist.register(Arc::new(RecordingVideoAdapter {
         name: "teamspeak",
+        target: MediaTarget::TeamSpeak,
         events: Arc::clone(&events),
     }));
 
@@ -828,16 +845,20 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
         turn_username: String::new(),
         turn_password: String::new(),
     }));
+    let media_stream = Arc::new(LiveWebmStream::new(1280, 720));
 
     dist.notify_session_started(VideoSessionInfo {
         session_id: "sess-a".to_owned(),
         title: "Video A".to_owned(),
+        target: MediaTarget::TeamSpeak,
         publisher: Arc::clone(&publisher),
+        media_stream: Arc::clone(&media_stream),
     });
 
     // Late-joining custom adapter attaches immediately mid-session without touching VideoPlayerService.
     dist.register(Arc::new(RecordingVideoAdapter {
         name: "mobile_app",
+        target: MediaTarget::TeamSpeak,
         events: Arc::clone(&events),
     }));
 
@@ -848,7 +869,9 @@ async fn video_distributor_supports_generic_adapters_mid_session_reconnect_and_s
     dist.notify_session_started(VideoSessionInfo {
         session_id: "sess-b".to_owned(),
         title: "Video B".to_owned(),
+        target: MediaTarget::TeamSpeak,
         publisher: Arc::clone(&publisher),
+        media_stream: Arc::clone(&media_stream),
     });
     dist.notify_session_ended("sess-a").await;
     assert_eq!(
@@ -945,7 +968,8 @@ async fn video_broadcast_runs_without_teamspeak_and_survives_teamspeak_stream_st
                 .header(header::COOKIE, &cookie)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    json!({ "provider": "local", "videoId": video_id }).to_string(),
+                    json!({ "provider": "local", "videoId": video_id, "target": "web" })
+                        .to_string(),
                 ))
                 .expect("play"),
         )

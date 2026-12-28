@@ -1,3 +1,5 @@
+import type { MediaTarget } from "@soundbot/shared";
+
 export type MusicTrack = {
   id?: number;
   provider: "youtube" | "youtube_music" | "spotify";
@@ -22,7 +24,10 @@ export type PlaybackStatus = {
   receivedAt?: number;
   current: QueueItem | null;
   progressMs: number;
+  volume?: number;
   musicVolume: number;
+  soundVolumes?: Record<MediaTarget, number>;
+  musicVolumes?: Record<MediaTarget, number>;
   paused: boolean;
   repeat: "off" | "one" | "all";
 };

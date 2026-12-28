@@ -1,0 +1,4 @@
+CREATE TABLE discord_guilds (
+    guild_id TEXT NOT NULL PRIMARY KEY,
+    first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

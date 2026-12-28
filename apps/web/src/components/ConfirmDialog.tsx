@@ -144,7 +144,11 @@ export function ConfirmDialog({
             disabled={pending}
             onClick={onConfirm}
           >
-            {pending ? <LoaderCircle size={16} className="animate-spin" /> : <Icon size={16} />}
+            {pending ? (
+              <LoaderCircle size={16} className="motion-safe:animate-spin" />
+            ) : (
+              <Icon size={16} />
+            )}
 
             {pending ? "Processando…" : confirmLabel}
           </Button>

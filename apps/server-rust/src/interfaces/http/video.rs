@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::app::AppState;
 use crate::config::env::NodeEnv;
 use crate::domain::audio::playback::RepeatMode;
+use crate::domain::history::MediaTarget;
 use crate::domain::torrent::engine::{TorrentFileEntry, TorrentResolutionResponse};
 use crate::domain::video::player::{VideoPlaybackStatus, VideoPlayerState};
 use crate::infrastructure::music_provider::{
@@ -45,6 +46,34 @@ pub struct PlayVideoRequest {
     pub file_index: Option<i64>,
     pub title: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+fn parse_video_target(query: &HashMap<String, String>) -> AppResult<Option<MediaTarget>> {
+    match query.get("target").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case("all") => {
+            Ok(Some(raw.parse::<MediaTarget>()?))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn require_video_target(target: Option<&str>) -> AppResult<MediaTarget> {
+    let raw = target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::bad_request("Destino da reprodução obrigatório (web, teamspeak ou discord)")
+        })?;
+    raw.parse::<MediaTarget>()
+}
+
+fn parse_optional_video_target(target: Option<&str>) -> AppResult<Option<MediaTarget>> {
+    match target.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(raw) => Ok(Some(raw.parse::<MediaTarget>()?)),
+    }
 }
 
 fn default_local() -> String {
@@ -61,6 +90,8 @@ pub struct VideoSeekRequest {
 #[serde(deny_unknown_fields)]
 pub struct VideoVolumeRequest {
     pub volume: u8,
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -79,6 +110,8 @@ pub struct TorrentResolveRequest {
 #[serde(deny_unknown_fields)]
 pub struct VideoReorderRequest {
     pub ids: Vec<Uuid>,
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -259,7 +292,8 @@ pub async fn list_video_queue(
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<PaginatedResponse<Value>>> {
     let pagination = Pagination::from_query(&query)?;
-    Ok(Json(state.queue.list(pagination)?))
+    let target = parse_video_target(&query)?;
+    Ok(Json(state.queue.list_for(pagination, target)?))
 }
 
 #[utoipa::path(post, path = "/api/videos/queue", request_body = PlayVideoRequest, responses((status = 200, body = OkResponse)))]
@@ -267,6 +301,7 @@ pub async fn enqueue_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<OkResponse>> {
+    let target = require_video_target(body.target.as_deref())?;
     let item = resolve_video_item(&state, &body).await?;
     let current_state = state.video_player.status().state;
     let is_idle = matches!(
@@ -280,7 +315,7 @@ pub async fn enqueue_video(
         tokio::spawn(async move {
             if let Err(err) = state_bg
                 .video_player
-                .start_broadcast(&state_bg, item_bg)
+                .start_broadcast_for(&state_bg, item_bg, target)
                 .await
             {
                 tracing::warn!(error = %err, "auto-start queued video/torrent failed");
@@ -294,6 +329,7 @@ pub async fn enqueue_video(
     let record = MediaQueueRecord {
         id: Uuid::now_v7().to_string(),
         kind: "video".to_owned(),
+        target_adapter: target,
         resource_id: Some(item.id.clone()),
         provider: Some(item.provider.clone()),
         payload: serde_json::to_value(&item)?,
@@ -316,8 +352,9 @@ pub async fn reorder_video_queue(
     State(state): State<AppState>,
     Json(body): Json<VideoReorderRequest>,
 ) -> AppResult<Json<OkResponse>> {
+    let target = parse_optional_video_target(body.target.as_deref())?;
     let ids: Vec<String> = body.ids.into_iter().map(|i| i.to_string()).collect();
-    state.queue.reorder(&state, &ids)?;
+    state.queue.reorder_for(&state, &ids, target)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -331,8 +368,13 @@ pub async fn remove_video_queue_item(
 }
 
 #[utoipa::path(delete, path = "/api/videos/queue", responses((status = 200, body = OkResponse)))]
-pub async fn clear_video_queue(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    state.queue.clear(&state)?;
+#[allow(clippy::implicit_hasher)]
+pub async fn clear_video_queue(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<OkResponse>> {
+    let target = parse_video_target(&query)?;
+    state.queue.clear_for(&state, target)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -343,8 +385,9 @@ pub async fn list_video_history(
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<PaginatedResponse<VideoHistoryItem>>> {
     let pagination = Pagination::from_query(&query)?;
+    let target = parse_video_target(&query)?;
     let repo = VideoRepository::new(state.db.clone());
-    Ok(Json(repo.history(pagination)?))
+    Ok(Json(repo.history_for(pagination, target)?))
 }
 
 #[utoipa::path(get, path = "/api/videos/player", responses((status = 200, body = VideoPlaybackStatus)))]
@@ -357,8 +400,12 @@ pub async fn play_video(
     State(state): State<AppState>,
     Json(body): Json<PlayVideoRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
+    let target = require_video_target(body.target.as_deref())?;
     let item = resolve_video_item(&state, &body).await?;
-    let status = state.video_player.start_broadcast(&state, item).await?;
+    let status = state
+        .video_player
+        .start_broadcast_for(&state, item, target)
+        .await?;
     Ok(Json(status))
 }
 
@@ -378,11 +425,16 @@ pub async fn video_volume(
     State(state): State<AppState>,
     Json(body): Json<VideoVolumeRequest>,
 ) -> AppResult<Json<VideoPlaybackStatus>> {
+    let target =
+        parse_optional_video_target(body.target.as_deref())?.unwrap_or(MediaTarget::TeamSpeak);
     if body.volume > 100 {
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
     Ok(Json(
-        state.video_player.set_volume(&state, body.volume).await?,
+        state
+            .video_player
+            .set_volume_for(&state, body.volume, target)
+            .await?,
     ))
 }
 
@@ -402,15 +454,21 @@ pub async fn resume_video(State(state): State<AppState>) -> AppResult<Json<Video
 }
 
 #[utoipa::path(post, path = "/api/videos/player/next", responses((status = 200, body = VideoPlaybackStatus)))]
-pub async fn next_video(State(state): State<AppState>) -> AppResult<Json<VideoPlaybackStatus>> {
+#[allow(clippy::implicit_hasher)]
+pub async fn next_video(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<VideoPlaybackStatus>> {
+    let requested_target = parse_video_target(&query)?;
+    let active_target = requested_target.or_else(|| state.video_player.status().target);
     let _ = state.video_player.stop_broadcast(&state).await;
-    if let Some(next_record) = state.queue.dequeue_video()?
+    if let Some(next_record) = state.queue.dequeue_video_for(active_target)?
         && let Ok(next_item) = serde_json::from_value::<VideoItem>(next_record.payload)
     {
         crate::domain::queue::broadcast_queue_changed(&state);
         let status = state
             .video_player
-            .start_broadcast(&state, next_item)
+            .start_broadcast_for(&state, next_item, next_record.target_adapter)
             .await?;
         return Ok(Json(status));
     }
@@ -423,8 +481,13 @@ pub async fn previous_video(State(state): State<AppState>) -> Json<VideoPlayback
 }
 
 #[utoipa::path(post, path = "/api/videos/player/shuffle", responses((status = 200, body = OkResponse)))]
-pub async fn shuffle_video(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    state.queue.shuffle(&state)?;
+#[allow(clippy::implicit_hasher)]
+pub async fn shuffle_video(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<OkResponse>> {
+    let target = parse_video_target(&query)?;
+    state.queue.shuffle_for(&state, target)?;
     Ok(Json(OkResponse { ok: true }))
 }
 

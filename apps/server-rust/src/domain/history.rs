@@ -184,6 +184,68 @@ impl FromStr for HistoryStatus {
     }
 }
 
+/// Playback destination adapter for unified queue and history records.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaTarget {
+    #[default]
+    #[serde(rename = "teamspeak")]
+    TeamSpeak,
+    Discord,
+    Web,
+}
+
+impl MediaTarget {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TeamSpeak => "teamspeak",
+            Self::Discord => "discord",
+            Self::Web => "web",
+        }
+    }
+
+    /// Maps the logical playback target to the registered `AudioDistributor` adapter name.
+    #[must_use]
+    pub const fn audio_adapter_name(self) -> &'static str {
+        match self {
+            Self::TeamSpeak => "teamspeak",
+            Self::Discord => "discord",
+            Self::Web => "browser",
+        }
+    }
+
+    #[must_use]
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "discord" => Self::Discord,
+            "web" | "browser" => Self::Web,
+            _ => Self::TeamSpeak,
+        }
+    }
+}
+
+impl fmt::Display for MediaTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for MediaTarget {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "teamspeak" => Ok(Self::TeamSpeak),
+            "discord" => Ok(Self::Discord),
+            "web" | "browser" => Ok(Self::Web),
+            other => Err(AppError::bad_request(format!(
+                "Destino de reprodução inválido: '{other}' (use teamspeak, discord ou web)"
+            ))),
+        }
+    }
+}
+
 /// Origin of a history event or media queue request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -338,6 +400,7 @@ pub struct NewHistoryEntry {
     pub requested_by: String,
     pub requested_name: Option<String>,
     pub source: HistorySource,
+    pub target_adapter: MediaTarget,
     pub channel_id: Option<String>,
     pub provider: Option<String>,
     pub error_message: Option<String>,
@@ -352,6 +415,7 @@ pub struct HistoryFilter {
     pub provider: Option<String>,
     pub status: Option<HistoryStatus>,
     pub requested_by: Option<String>,
+    pub target_adapter: Option<MediaTarget>,
     pub correlation_id: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
@@ -373,6 +437,7 @@ pub struct HistoryEntry {
     pub requested_by: String,
     pub requested_name: Option<String>,
     pub source: String,
+    pub target_adapter: String,
     pub channel_id: Option<String>,
     pub provider: Option<String>,
     pub error_message: Option<String>,

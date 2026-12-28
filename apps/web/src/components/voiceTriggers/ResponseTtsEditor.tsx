@@ -90,10 +90,10 @@ export function ResponseTtsEditor({
 
           <div className="min-w-0">
             <div className="flex gap-2">
-              <h3 className="text-sm font-semibold text-slate-100">Confirmação falada (TTS)</h3>
+              <h3 className="text-sm font-semibold text-slate-100">Confirmação falada</h3>
               <FieldHelp
-                label="Confirmação falada (TTS)"
-                text="Frase falada pelo bot no TeamSpeak antes de executar a ação (estilo Alexa). Requer o TTS habilitado nas configurações globais. Deixe vazio para executar sem falar."
+                label="Confirmação falada"
+                text="Frase falada pelo bot no TeamSpeak antes de executar a ação. Requer as respostas faladas ativadas nas configurações de voz. Deixe vazio para executar sem falar."
               />
             </div>
 
@@ -119,7 +119,7 @@ export function ResponseTtsEditor({
       <TextField
         id="voice-trigger-response"
         label="Mensagem de confirmação"
-        tooltip="Frase falada pelo bot no TeamSpeak antes de executar a ação. Requer o TTS habilitado nas configurações globais."
+        tooltip="Frase falada pelo bot no TeamSpeak antes de executar a ação. Requer as respostas faladas ativadas nas configurações de voz."
         type="text"
         value={value}
         maxLength={500}
@@ -171,13 +171,13 @@ export function ResponseTtsEditor({
         </div>
 
         <div className="min-w-0 flex-1">
-          <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             Prévia da fala
           </span>
 
           <p className="mt-1 break-words text-sm leading-relaxed text-slate-200">
             {preview || (
-              <span className="italic text-slate-500">Confirmação falada desabilitada.</span>
+              <span className="italic text-slate-400">Confirmação falada desabilitada.</span>
             )}
           </p>
         </div>
@@ -191,7 +191,7 @@ export function ResponseTtsEditor({
         >
           <Play size={14} />
 
-          {testTts.isPending ? "Testando…" : "Testar TTS"}
+          {testTts.isPending ? "Testando…" : "Ouvir prévia"}
         </Button>
       </div>
 

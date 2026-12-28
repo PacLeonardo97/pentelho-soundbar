@@ -1,4 +1,6 @@
-use axum::extract::{Path, State};
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -8,6 +10,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::domain::audio::playback::{PlaybackItem, PlaybackStatus, RepeatMode};
+use crate::domain::history::MediaTarget;
 use crate::infrastructure::repositories::soundboard::SoundboardRepository;
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
@@ -17,6 +20,8 @@ use crate::shared::pagination::Pagination;
 #[serde(rename_all = "camelCase")]
 pub struct PlaySoundRequest {
     pub sound_id: i64,
+    #[serde(default)]
+    pub target: Option<MediaTarget>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -28,6 +33,8 @@ pub struct SeekRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct VolumeRequest {
     pub volume: u8,
+    #[serde(default)]
+    pub target: Option<MediaTarget>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -43,6 +50,7 @@ pub struct RepeatResponse {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct VolumeResponse {
     pub volume: u8,
+    pub target: MediaTarget,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -121,12 +129,25 @@ pub async fn playback_status(State(state): State<AppState>) -> Json<PlaybackStat
     path = "/api/playback/queue",
     responses((status = 200, body = Vec<Value>))
 )]
-pub async fn playback_queue(State(state): State<AppState>) -> AppResult<Json<Vec<Value>>> {
-    let page = state.playback.queue_repo().list(Pagination {
-        page: 1,
-        limit: 1000,
-        offset: 0,
-    })?;
+#[allow(clippy::implicit_hasher)]
+pub async fn playback_queue(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<Vec<Value>>> {
+    let target = match query.get("target").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case("all") => {
+            Some(raw.parse::<MediaTarget>()?)
+        }
+        _ => None,
+    };
+    let page = state.playback.queue_repo().list_for(
+        Pagination {
+            page: 1,
+            limit: 1000,
+            offset: 0,
+        },
+        target,
+    )?;
     Ok(Json(page.data))
 }
 
@@ -150,12 +171,13 @@ pub async fn play_sound(
     if repo.get_sound(body.sound_id)?.is_none() {
         return Err(AppError::not_found("Som não encontrado"));
     }
-    let item = state.playback.enqueue_sound(
+    let item = state.playback.enqueue_sound_for(
         body.sound_id,
         None,
         "web".to_owned(),
         None,
         "web".to_owned(),
+        body.target.unwrap_or_default(),
     )?;
     broadcast_queue(&state);
     Ok(Json(item))
@@ -245,12 +267,18 @@ pub async fn set_volume(
     if body.volume > 100 {
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
-    let volume = state.playback.set_volume(body.volume);
-    let mut next = state.settings.application();
-    next.volume = volume;
-    let _ = state.settings.update_application(next);
-    state.broadcast("playback.volume.changed", json!(volume));
-    Ok(Json(VolumeResponse { volume }))
+    let target = body.target.unwrap_or_default();
+    let volume = state.playback.set_volume_for(target, body.volume);
+    if target == MediaTarget::TeamSpeak {
+        let mut next = state.settings.application();
+        next.volume = volume;
+        let _ = state.settings.update_application(next);
+    }
+    state.broadcast(
+        "playback.volume.changed",
+        json!({ "volume": volume, "target": target }),
+    );
+    Ok(Json(VolumeResponse { volume, target }))
 }
 
 #[utoipa::path(
@@ -266,12 +294,18 @@ pub async fn set_music_volume(
     if body.volume > 100 {
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
-    let volume = state.playback.set_music_volume(body.volume);
-    let mut next = state.settings.application();
-    next.music_volume = volume;
-    let _ = state.settings.update_application(next);
-    state.broadcast("playback.music_volume.changed", json!(volume));
-    Ok(Json(VolumeResponse { volume }))
+    let target = body.target.unwrap_or_default();
+    let volume = state.playback.set_music_volume_for(target, body.volume);
+    if target == MediaTarget::TeamSpeak {
+        let mut next = state.settings.application();
+        next.music_volume = volume;
+        let _ = state.settings.update_application(next);
+    }
+    state.broadcast(
+        "playback.music_volume.changed",
+        json!({ "volume": volume, "target": target }),
+    );
+    Ok(Json(VolumeResponse { volume, target }))
 }
 
 #[utoipa::path(delete, path = "/api/playback/queue", responses((status = 200, body = OkResponse)))]

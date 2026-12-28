@@ -48,6 +48,7 @@ WORKDIR /build/apps/server-rust
 
 # Download and cache Rust dependencies
 COPY apps/server-rust/Cargo.toml apps/server-rust/Cargo.lock ./
+COPY apps/server-rust/patches ./patches
 
 RUN --mount=type=cache,id=soundbot-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
     --mount=type=cache,id=soundbot-cargo-git,target=/usr/local/cargo/git,sharing=shared \
@@ -93,9 +94,11 @@ RUN --mount=type=cache,id=runtime-apt-cache-${TARGETARCH},target=/var/cache/apt,
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        docker.io \
         espeak-ng \
         ffmpeg \
         gosu \
+        iproute2 \
         libatomic1 \
         libgomp1 \
         libstdc++6 \
@@ -129,6 +132,7 @@ LABEL org.opencontainers.image.source="https://github.com/PacLeonardo97/pentelho
       org.opencontainers.image.revision=${BUILD_GIT_SHA}
 
 ENV NODE_ENV=production \
+    RUNNING_IN_DOCKER=true \
     BUILD_GIT_SHA=${BUILD_GIT_SHA} \
     LOG_LEVEL=info \
     SERVER_PORT=3030 \

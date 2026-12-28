@@ -1,11 +1,12 @@
+import type { MediaTarget } from "@soundbot/shared";
 import { Heart, Play, Trash2 } from "lucide-react";
 
 import { useMusicFavorites } from "../../features/music/hooks";
 import { Button, Empty, Panel, SectionHeading } from "../ui";
 import { MiniRow } from "./MiniRow";
 
-export function MusicFavorites() {
-  const model = useMusicFavorites();
+export function MusicFavorites({ target = "teamspeak" }: { target?: MediaTarget }) {
+  const model = useMusicFavorites(target);
 
   return (
     <Panel aria-labelledby="music-favorites-title">

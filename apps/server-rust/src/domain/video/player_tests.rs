@@ -425,11 +425,20 @@ async fn attach_pipeline(
 ) -> String {
     let video:VideoItem=serde_json::from_value(json!({"id":Uuid::new_v4().to_string(),"title":"fixture","description":"","provider":"local","mimeType":"video/mp4","duration":60.0,"sizeBytes":0,"width":160,"height":120,"fps":24.0,"thumbnailUrl":"","createdAt":"","sourceUrl":null})).expect("video");
     state.video_player.start(video.clone());
-    let history = record_video_history_start(state, &video);
+    let history = record_video_history_start(
+        state,
+        &video,
+        crate::domain::history::MediaTarget::TeamSpeak,
+    );
     let stop = Arc::new(AtomicBool::new(false));
+    let media_stream = Arc::new(LiveWebmStream::new(
+        VIDEO_DEFAULT_WIDTH,
+        VIDEO_DEFAULT_HEIGHT,
+    ));
     let controls = super::super::pipeline::spawn_pipeline(
         state.clone(),
         Arc::clone(publisher),
+        Arc::clone(&media_stream),
         Arc::clone(&stop),
         BroadcastMediaSource::LocalFile {
             path: path.to_string_lossy().into_owned(),
@@ -441,7 +450,9 @@ async fn attach_pipeline(
     .expect("pipeline");
     *state.video_player.session.lock().await = Some(ActiveBroadcast {
         session_id: Uuid::new_v4().to_string(),
+        target: crate::domain::history::MediaTarget::TeamSpeak,
         publisher: Arc::clone(publisher),
+        media_stream,
         stop_flag: stop,
         history_id: history.clone(),
         controls,

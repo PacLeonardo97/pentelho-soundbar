@@ -53,6 +53,7 @@ pub struct VideoHistoryItem {
     pub played_at: String,
     pub status: String,
     pub requested_by: String,
+    pub target_adapter: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -177,12 +178,21 @@ impl VideoRepository {
         &self,
         pagination: Pagination,
     ) -> AppResult<PaginatedResponse<VideoHistoryItem>> {
+        self.history_for(pagination, None)
+    }
+
+    pub fn history_for(
+        &self,
+        pagination: Pagination,
+        target_adapter: Option<crate::domain::history::MediaTarget>,
+    ) -> AppResult<PaginatedResponse<VideoHistoryItem>> {
         let history_repo =
             crate::infrastructure::repositories::history::HistoryRepository::new(self.db.clone());
         let page = history_repo.paginate(
             pagination,
             &crate::domain::history::HistoryFilter {
                 category: Some(crate::domain::history::HistoryCategory::Video),
+                target_adapter,
                 ..Default::default()
             },
         )?;
@@ -199,6 +209,7 @@ impl VideoRepository {
                 played_at: entry.created_at,
                 status: entry.status,
                 requested_by: entry.requested_by,
+                target_adapter: entry.target_adapter,
                 error: entry.error_message,
             })
             .collect();

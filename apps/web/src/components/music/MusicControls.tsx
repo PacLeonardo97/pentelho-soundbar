@@ -1,10 +1,12 @@
+import type { MediaTarget } from "@soundbot/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { z } from "zod";
 
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
-import { useMusicVolume } from "../../hooks/useMusicPlayer";
+import { useMusicVolume, useSoundboardVolume } from "../../hooks/useMusicPlayer";
+import { mediaTargetLabel } from "../../lib/media-target";
 import { videoApi } from "../../lib/video-api";
 import { usePlaybackTimeline } from "../../state/playback-timeline";
 import type { PlaybackStatus, QueueItem } from "../../types/music";
@@ -53,29 +55,51 @@ export function VideoElapsed({ video, duration }: { video: VideoItem; duration?:
   );
 }
 
-export function MusicVolume() {
-  const { commitMusicVolume: commit } = useMusicVolume();
-  const saved = useApi<PlaybackStatus, number>("/playback/status", (s) => s.musicVolume).data ?? 20;
-  const [draft, setDraft] = useState<number | null>(null);
+export function MusicVolume({
+  target = "teamspeak",
+  mode = "music",
+}: {
+  target?: MediaTarget;
+  mode?: "music" | "sound";
+}) {
+  const { commitMusicVolume } = useMusicVolume(target);
+  const { commitSoundboardVolume } = useSoundboardVolume(target);
+  const commit = mode === "sound" ? commitSoundboardVolume : commitMusicVolume;
+  const saved =
+    useApi<PlaybackStatus, number>("/playback/status", (s) =>
+      mode === "sound"
+        ? (s.soundVolumes?.[target] ?? s.volume ?? 50)
+        : (s.musicVolumes?.[target] ?? s.musicVolume),
+    ).data ?? (mode === "sound" ? 50 : 20);
+  const [draftState, setDraftState] = useState<{
+    key: string;
+    value: number;
+  } | null>(null);
+  const scopeKey = `${mode}:${target}`;
+  const draft = draftState?.key === scopeKey ? draftState.value : null;
   const value = draft ?? saved;
   const submitting = useRef(false);
   async function submit() {
     if (draft === null || submitting.current) return;
     submitting.current = true;
-    if (await commit(draft)) setDraft((current) => (current === draft ? null : current));
+    if (await commit(draft))
+      setDraftState((current) =>
+        current && current.key === scopeKey && current.value === draft ? null : current,
+      );
     submitting.current = false;
   }
 
   return (
     <>
       <span className="flex justify-between gap-2.5 text-sm text-slate-300">
-        Volume da música <strong>{value}%</strong>
+        {mode === "sound" ? "Volume dos sons" : "Volume da música"} ({mediaTargetLabel(target)}){" "}
+        <strong>{value}%</strong>
       </span>
       <Slider
         min={0}
         max={100}
         value={value}
-        onChange={(event) => setDraft(Number(event.target.value))}
+        onChange={(event) => setDraftState({ key: scopeKey, value: Number(event.target.value) })}
         onPointerUp={() => void submit()}
         onKeyUp={() => void submit()}
         onBlur={() => void submit()}

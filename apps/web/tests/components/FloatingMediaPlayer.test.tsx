@@ -240,7 +240,7 @@ describe("FloatingMediaPlayer global widget", () => {
     renderFloatingShell();
 
     expect(await screen.findByText("Buzina")).toBeInTheDocument();
-    expect(screen.getByText(/Soundboard/)).toBeInTheDocument();
+    expect(screen.getByText(/Som · admin/)).toBeInTheDocument();
 
     // Close locally -> widget hidden, header restore trigger shown.
     await user.click(screen.getByRole("button", { name: "Fechar player local" }));

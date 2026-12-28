@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use axum::body::Body;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
@@ -12,6 +14,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::domain::commands::{command_from_name, validate_trigger};
+use crate::domain::history::MediaTarget;
 use crate::infrastructure::audio_probe::inspect_audio;
 use crate::infrastructure::repositories::soundboard::{
     Command, NewCommand, NewSound, Sound, SoundboardRepository,
@@ -24,6 +27,8 @@ use crate::shared::security::assert_scoped_path;
 pub struct UpdateSoundRequest {
     pub name: Option<String>,
     pub volume: Option<i64>,
+    #[serde(default)]
+    pub target: Option<MediaTarget>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -82,9 +87,19 @@ pub fn routes() -> Router<AppState> {
     path = "/api/sounds",
     responses((status = 200, body = Vec<Sound>))
 )]
-pub async fn list_sounds(State(state): State<AppState>) -> AppResult<Json<Vec<Sound>>> {
+#[allow(clippy::implicit_hasher)]
+pub async fn list_sounds(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<Vec<Sound>>> {
+    let target = match query.get("target").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case("all") => {
+            Some(raw.parse::<MediaTarget>()?)
+        }
+        _ => None,
+    };
     let repo = SoundboardRepository::new(state.db.clone());
-    Ok(Json(repo.list_sounds()?))
+    Ok(Json(repo.list_sounds_for(target)?))
 }
 
 #[utoipa::path(
@@ -383,7 +398,7 @@ pub async fn update_sound(
         return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
     }
     let repo = SoundboardRepository::new(state.db.clone());
-    let updated = repo.update_sound(id, trimmed_name.as_deref(), body.volume)?;
+    let updated = repo.update_sound_for(id, trimmed_name.as_deref(), body.volume, body.target)?;
     if let Some(ref row) = updated
         && let Ok(val) = serde_json::to_value(row)
     {

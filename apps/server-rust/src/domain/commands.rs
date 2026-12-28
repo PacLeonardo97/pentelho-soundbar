@@ -29,9 +29,23 @@ pub const NATIVE_COMMANDS: &[(&str, &str)] = &[
 ];
 
 pub fn is_reserved_command(trigger: &str) -> bool {
+    const HOST_RESERVED: &[&str] = &[
+        "dashboard",
+        "network",
+        "disk",
+        "containers",
+        "logs",
+        "start",
+        "restart",
+        "dns",
+        "dns-sync",
+        "entrar",
+        "sair",
+    ];
     NATIVE_COMMANDS
         .iter()
         .any(|(usage, _)| usage.split_whitespace().next() == Some(trigger))
+        || HOST_RESERVED.contains(&trigger)
 }
 
 pub fn command_from_name(name: &str) -> String {

@@ -1,3 +1,4 @@
+import type { VideoMediaTarget } from "@soundbot/shared";
 import { useSelector } from "@tanstack/react-form";
 import { useCallback, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -9,10 +10,10 @@ import { useFeatureUI } from "../../state/feature-ui";
 import type { VideoSearchProvider } from "../../types/video";
 import { useVideoActions } from "./actions";
 import { useVideoResults } from "./queries";
-export function useVideoSearch() {
+export function useVideoSearch(target: VideoMediaTarget) {
   const [params, setParams] = useSearchParams();
-  const actions = useVideoActions();
-  const results = useVideoResults();
+  const actions = useVideoActions(target);
+  const results = useVideoResults(target);
   const form = useAppForm({
     defaultValues: {
       query: params.get("q") ?? "",

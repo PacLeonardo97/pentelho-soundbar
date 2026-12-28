@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Download, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
+import { HostAdminPanel } from "../../components/diagnostics/HostAdminPanel";
 import { MetricsHistoryChart } from "../../components/diagnostics/MetricsHistoryChart";
 import { ResourceCards } from "../../components/diagnostics/ResourceCards";
 import { StructuredLogsPanel } from "../../components/diagnostics/StructuredLogsPanel";
@@ -29,7 +30,7 @@ import type {
   SubsystemHealthStatus,
 } from "../../types/diagnostics";
 
-type DiagnosticsTab = "overview" | "subsystems" | "history" | "logs";
+type DiagnosticsTab = "overview" | "subsystems" | "host" | "history" | "logs";
 
 const overallBanner: Record<SubsystemHealthStatus, { label: string; tone: StatusBadgeTone }> = {
   healthy: {
@@ -99,12 +100,12 @@ function DiagnosticsActionsBar({
         OTLP JSON
       </a>
       <Button variant="secondary" onClick={onRefresh} disabled={isFetching}>
-        <RefreshCw size={15} className={isFetching ? "animate-spin" : ""} />
+        <RefreshCw size={15} className={isFetching ? "motion-safe:animate-spin" : ""} />
         Atualizar
       </Button>
       <Button variant="primary" onClick={onExport} disabled={exporting}>
         <Download size={15} />
-        {exporting ? "Exportando..." : "Exportar sanitizado"}
+        {exporting ? "Exportando…" : "Exportar relatório sem senhas"}
       </Button>
     </div>
   );
@@ -135,6 +136,14 @@ function DiagnosticsTabContent({
   onRefreshLogs: () => void;
   isFetchingLogs: boolean;
 }) {
+  if (activeTab === "host") {
+    return (
+      <div id="diag-panel-host">
+        <HostAdminPanel />
+      </div>
+    );
+  }
+
   if (activeTab === "history") {
     return (
       <div id="diag-panel-history">
@@ -226,6 +235,12 @@ export function Diagnostics() {
       panelId: "diag-panel-subsystems",
     },
     {
+      value: "host",
+      label: "Host & Serviços",
+      id: "diag-tab-host",
+      panelId: "diag-panel-host",
+    },
+    {
       value: "history",
       label: `Histórico (${historyCount})`,
       id: "diag-tab-history",
@@ -256,7 +271,7 @@ export function Diagnostics() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <PageHeader
           title="Diagnóstico do Sistema"
-          description="Observabilidade global de recursos, subsistemas, filas, rede, workers e logs sanitizados em tempo real."
+          description="Área técnica para acompanhar saúde do servidor, uso de recursos, serviços internos e registros em tempo real."
         />
         <DiagnosticsActionsBar
           isFetching={snapshotQuery.isFetching}
@@ -269,7 +284,8 @@ export function Diagnostics() {
       {exportError && <Alert tone="error">{exportError}</Alert>}
       {snapshotQuery.isError && (
         <Alert tone="error">
-          Falha ao carregar diagnóstico do sistema. Verifique a conexão com o backend.
+          Falha ao carregar diagnóstico do sistema. Verifique a conexão com o servidor e clique em
+          Atualizar.
         </Alert>
       )}
 

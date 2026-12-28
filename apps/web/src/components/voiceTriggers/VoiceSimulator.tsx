@@ -46,7 +46,7 @@ export function VoiceSimulator() {
           <input.TextArea
             id="voice-simulator-text"
             label="Frase de teste"
-            tooltip="Digite uma frase como você falaria no TeamSpeak (ex.: 'Pentelho, toca a música Daft Punk'). Testa a wake word, o match e os parâmetros sem executar a ação real."
+            tooltip="Digite uma frase como você falaria no TeamSpeak (ex.: 'Pentelho, toca a música Daft Punk'). Testa a palavra de ativação, a correspondência e os parâmetros sem executar a ação real."
             rows={3}
             required
             placeholder="Pentelho, toca a música Daft Punk"
@@ -74,7 +74,7 @@ export function VoiceSimulator() {
             {result.matchedTrigger && (
               <>
                 <div className="flex justify-between gap-4">
-                  <dt className="text-slate-400">Trigger</dt>
+                  <dt className="text-slate-400">Comando</dt>
                   <dd className="text-right font-medium text-slate-100">
                     {result.matchedTrigger.name}
                   </dd>
@@ -103,7 +103,7 @@ export function VoiceSimulator() {
             )}
             {result.responseTts && (
               <div>
-                <dt className="text-slate-400">Resposta TTS</dt>
+                <dt className="text-slate-400">Resposta falada</dt>
                 <dd className="mt-1 text-slate-100">“{result.responseTts}”</dd>
               </div>
             )}

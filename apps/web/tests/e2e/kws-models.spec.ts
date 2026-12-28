@@ -104,8 +104,8 @@ test.describe("KWS enrollment, preview, settings, test lab, and deletion", () =>
     await expect(page.locator("#voice-wake-provider")).toBeVisible();
 
     // Open KWS tab and enrollment modal
-    await page.getByRole("button", { name: "KWS (Wake Word)" }).click();
-    await page.getByRole("button", { name: "Criar modelo Wake Word" }).click();
+    await page.getByRole("button", { name: "Palavra de ativação", exact: true }).click();
+    await page.getByRole("button", { name: "Adicionar palavra de ativação" }).click();
     await expect(page.locator("#kws-word")).toBeVisible();
 
     await page.locator("#kws-word").fill("Pentelho");
@@ -192,7 +192,7 @@ test.describe("KWS enrollment, preview, settings, test lab, and deletion", () =>
         { name: "test.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF-test") },
       ]);
 
-    const testKwsBtn = page.getByRole("button", { name: "Testar KWS" });
+    const testKwsBtn = page.getByRole("button", { name: "Testar palavra de ativação" });
     await expect(testKwsBtn).toBeEnabled();
     await testKwsBtn.click();
     await expect.poll(() => laboratory).toBeDefined();

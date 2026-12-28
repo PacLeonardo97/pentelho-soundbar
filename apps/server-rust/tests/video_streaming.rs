@@ -317,7 +317,7 @@ async fn video_play_and_stop_endpoints_update_state_and_record_history() {
         Method::POST,
         "/api/videos/player/play",
         Some(&cookie),
-        Some(json!({ "provider": "local", "videoId": video_id })),
+        Some(json!({ "provider": "local", "videoId": video_id, "target": "teamspeak" })),
     )
     .await;
     assert_eq!(s, StatusCode::OK);

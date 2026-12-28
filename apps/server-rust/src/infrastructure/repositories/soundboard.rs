@@ -2,6 +2,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::domain::history::MediaTarget;
 use crate::infrastructure::db::Database;
 use crate::shared::error::{AppError, AppResult};
 
@@ -68,16 +69,54 @@ impl SoundboardRepository {
     }
 
     pub fn list_sounds(&self) -> AppResult<Vec<Sound>> {
+        self.list_sounds_for(None)
+    }
+
+    pub fn list_sounds_for(&self, target: Option<MediaTarget>) -> AppResult<Vec<Sound>> {
+        let Some(target) = target else {
+            return self.db.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, name, original_filename, stored_filename, file_path, mime_type, \
+                     size_bytes, duration_ms, volume, created_at, updated_at \
+                     FROM sounds ORDER BY name",
+                )?;
+                let rows = stmt
+                    .query_map([], map_sound_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            });
+        };
+        let target_str = target.as_str();
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, original_filename, stored_filename, file_path, mime_type, \
-                 size_bytes, duration_ms, volume, created_at, updated_at \
-                 FROM sounds ORDER BY name",
+                "SELECT s.id, s.name, s.original_filename, s.stored_filename, s.file_path, \
+                 s.mime_type, s.size_bytes, s.duration_ms, \
+                 COALESCE(sav.volume, s.volume) AS volume, s.created_at, s.updated_at \
+                 FROM sounds s \
+                 LEFT JOIN sound_adapter_volumes sav \
+                   ON sav.sound_id = s.id AND sav.target_adapter = ?1 \
+                 ORDER BY s.name",
             )?;
             let rows = stmt
-                .query_map([], map_sound_row)?
+                .query_map(params![target_str], map_sound_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
+        })
+    }
+
+    pub fn get_sound_volume_for(&self, id: i64, target: MediaTarget) -> AppResult<Option<i64>> {
+        let target_str = target.as_str();
+        self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(sav.volume, s.volume) \
+                 FROM sounds s \
+                 LEFT JOIN sound_adapter_volumes sav \
+                   ON sav.sound_id = s.id AND sav.target_adapter = ?2 \
+                 WHERE s.id = ?1",
+                params![id, target_str],
+                |row| row.get(0),
+            )
+            .optional()
         })
     }
 
@@ -122,15 +161,56 @@ impl SoundboardRepository {
         name: Option<&str>,
         volume: Option<i64>,
     ) -> AppResult<Option<Sound>> {
+        self.update_sound_for(id, name, volume, None)
+    }
+
+    pub fn update_sound_for(
+        &self,
+        id: i64,
+        name: Option<&str>,
+        volume: Option<i64>,
+        target: Option<MediaTarget>,
+    ) -> AppResult<Option<Sound>> {
         self.db.with_conn(|conn| {
-            conn.execute(
-                "UPDATE sounds SET name = COALESCE(?1, name), volume = COALESCE(?2, volume), \
-                 updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
-                params![name, volume, id],
-            )?;
+            if let Some(target_adapter) = target {
+                if let Some(name) = name {
+                    conn.execute(
+                        "UPDATE sounds SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                        params![name, id],
+                    )?;
+                }
+                if let Some(vol) = volume {
+                    conn.execute(
+                        "INSERT INTO sound_adapter_volumes (sound_id, target_adapter, volume, updated_at) \
+                         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+                         ON CONFLICT(sound_id, target_adapter) DO UPDATE SET \
+                           volume = excluded.volume, \
+                           updated_at = excluded.updated_at",
+                        params![id, target_adapter.as_str(), vol],
+                    )?;
+                    if target_adapter == MediaTarget::TeamSpeak {
+                        conn.execute(
+                            "UPDATE sounds SET volume = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                            params![vol, id],
+                        )?;
+                    }
+                }
+            } else {
+                conn.execute(
+                    "UPDATE sounds SET name = COALESCE(?1, name), volume = COALESCE(?2, volume), \
+                     updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
+                    params![name, volume, id],
+                )?;
+            }
             Ok(())
         })?;
-        self.get_sound(id)
+        let mut sound = self.get_sound(id)?;
+        if let (Some(s), Some(t)) = (sound.as_mut(), target)
+            && let Some(effective) = self.get_sound_volume_for(id, t)?
+        {
+            s.volume = effective;
+        }
+        Ok(sound)
     }
 
     pub fn delete_sound_file(&self, id: i64, root: &std::path::Path) -> AppResult<()> {

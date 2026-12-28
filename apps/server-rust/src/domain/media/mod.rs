@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
+use crate::domain::history::MediaTarget;
 use crate::domain::now_playing::NowPlayingService;
+use crate::infrastructure::media::webm_stream::LiveWebmStream;
 use crate::infrastructure::media::webrtc_publisher::WebRtcPublisher;
 
 /// Per-adapter bounded audio queue (~320 ms at 20 ms/frame).
@@ -105,6 +107,25 @@ impl AudioAdapterSlot {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.take();
+    }
+}
+
+/// Selection of output destinations for a playback session.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum AudioTargets<'a> {
+    /// Send the shared session to every connected output.
+    #[default]
+    Connected,
+    /// Restrict delivery to the named adapters once the caller authorizes the destination.
+    Only(&'a [&'a str]),
+}
+
+impl AudioTargets<'_> {
+    fn includes(self, adapter: &str) -> bool {
+        match self {
+            Self::Connected => true,
+            Self::Only(names) => names.contains(&adapter),
+        }
     }
 }
 
@@ -196,6 +217,11 @@ impl AudioDistributor {
     /// Slow consumers drop frames on their own bounded queue; fast consumers and the
     /// playback clock are never stalled.
     pub fn dispatch_opus_frame(&self, frame: &Arc<[u8]>) -> usize {
+        self.dispatch_to(AudioTargets::Connected, frame)
+    }
+
+    /// Routes the original encoded frame without opening another media pipeline.
+    pub fn dispatch_to(&self, targets: AudioTargets<'_>, frame: &Arc<[u8]>) -> usize {
         let snapshot: Vec<Arc<AudioAdapterSlot>> = self
             .slots
             .read()
@@ -204,7 +230,7 @@ impl AudioDistributor {
 
         let mut enqueued = 0usize;
         for slot in snapshot {
-            if !slot.adapter.is_available() {
+            if !targets.includes(slot.adapter.name()) || !slot.adapter.is_available() {
                 continue;
             }
             let Some(tx) = slot.ensure_sender() else {
@@ -265,17 +291,22 @@ impl AudioOutputAdapter for BrowserAudioAdapter {
 pub struct VideoSessionInfo {
     pub session_id: String,
     pub title: String,
+    pub target: MediaTarget,
     pub publisher: Arc<WebRtcPublisher>,
+    pub media_stream: Arc<LiveWebmStream>,
 }
 
-/// Generic output adapter contract for video consumers (`TeamSpeak`, future apps, relays).
+/// Generic output adapter contract for video consumers (`Web`, `TeamSpeak`, `Discord`, etc.).
 /// Registering a new adapter requires zero changes to `VideoPlayerService`.
 pub trait VideoOutputAdapter: Send + Sync {
-    /// Human-readable adapter identifier (`"teamspeak"`, `"rtmp"`, etc.).
+    /// Human-readable adapter identifier (`"web"`, `"teamspeak"`, `"discord"`).
     fn name(&self) -> &'static str;
 
-    /// Called when a platform-agnostic video session becomes live (or when this adapter
-    /// reconnects mid-session). Must be non-blocking and fault-isolated.
+    /// Logical media target owned by this video adapter.
+    fn target(&self) -> MediaTarget;
+
+    /// Called when a platform-agnostic video session targeting this adapter becomes live
+    /// (or when this adapter reconnects mid-session). Must be non-blocking and fault-isolated.
     fn on_session_started(&self, session: VideoSessionInfo);
 
     /// Called when the video session identified by `session_id` ends or is replaced.
@@ -285,8 +316,65 @@ pub trait VideoOutputAdapter: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
-/// Platform-agnostic video session distributor supporting N independent [`VideoOutputAdapter`]s
-/// and mid-session adapter connect/reconnect.
+/// Browser `Web` video output adapter implementing [`VideoOutputAdapter`] symmetrically
+/// alongside `TeamSpeak` and `Discord` adapters.
+#[derive(Clone, Default)]
+pub struct BrowserVideoAdapter {
+    active_session: Arc<RwLock<Option<VideoSessionInfo>>>,
+}
+
+impl BrowserVideoAdapter {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn active_session(&self) -> Option<VideoSessionInfo> {
+        self.active_session
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl VideoOutputAdapter for BrowserVideoAdapter {
+    fn name(&self) -> &'static str {
+        "web"
+    }
+
+    fn target(&self) -> MediaTarget {
+        MediaTarget::Web
+    }
+
+    fn on_session_started(&self, session: VideoSessionInfo) {
+        *self
+            .active_session
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session);
+    }
+
+    fn on_session_ended<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = self
+                .active_session
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard
+                .as_ref()
+                .is_some_and(|active| active.session_id == session_id)
+            {
+                *guard = None;
+            }
+        })
+    }
+}
+
+/// Platform-agnostic video adapter factory and session distributor supporting N independent
+/// [`VideoOutputAdapter`]s selected by [`MediaTarget`] with mid-session reconnect support.
 #[derive(Clone, Default)]
 pub struct VideoDistributor {
     adapters: Arc<RwLock<Vec<Arc<dyn VideoOutputAdapter>>>>,
@@ -299,8 +387,8 @@ impl VideoDistributor {
         Self::default()
     }
 
-    /// Registers a new video output adapter. If a video session is already active,
-    /// the newly registered adapter is attached immediately mid-session.
+    /// Registers a video output adapter in the shared factory/registry.
+    /// If a video session targeting this adapter is already active, attaches it mid-session.
     pub fn register(&self, adapter: Arc<dyn VideoOutputAdapter>) {
         let active = {
             let mut guard = self
@@ -315,10 +403,34 @@ impl VideoDistributor {
             guard.push(Arc::clone(&adapter));
             active
         };
-        if let Some(session) = active {
+        if let Some(session) = active
+            && session.target == adapter.target()
+        {
             adapter.on_session_started(session);
         }
         drop(adapter);
+    }
+
+    /// Selects the registered [`VideoOutputAdapter`] for `target` through the unified factory.
+    #[must_use]
+    pub fn select_adapter(&self, target: MediaTarget) -> Option<Arc<dyn VideoOutputAdapter>> {
+        self.adapters
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|adapter| adapter.target() == target)
+            .cloned()
+    }
+
+    /// Lists all targets currently backed by a registered video adapter.
+    #[must_use]
+    pub fn registered_targets(&self) -> Vec<MediaTarget> {
+        self.adapters
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|adapter| adapter.target())
+            .collect()
     }
 
     /// Returns the currently active video session, if any.
@@ -330,9 +442,9 @@ impl VideoDistributor {
             .clone()
     }
 
-    /// Publishes a newly started video session to every registered output adapter.
+    /// Publishes a newly started video session to the adapter(s) matching `session.target`.
     pub fn notify_session_started(&self, session: VideoSessionInfo) {
-        let snapshot: Vec<Arc<dyn VideoOutputAdapter>> = {
+        let matching: Vec<Arc<dyn VideoOutputAdapter>> = {
             let mut guard = self
                 .current_session
                 .write()
@@ -342,9 +454,12 @@ impl VideoDistributor {
             self.adapters
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
+                .iter()
+                .filter(|adapter| adapter.target() == session.target)
+                .cloned()
+                .collect()
         };
-        for adapter in snapshot {
+        for adapter in matching {
             adapter.on_session_started(session.clone());
         }
         drop(session);
@@ -376,7 +491,7 @@ impl VideoDistributor {
     }
 
     /// Re-attaches a specific adapter (e.g. `"teamspeak"` after reconnecting) to an
-    /// already-active video session without restarting the pipeline or disturbing other consumers.
+    /// already-active video session matching its target without restarting the pipeline.
     pub fn reattach_adapter(&self, adapter_name: &str) -> bool {
         let Some(session) = self.current_session() else {
             return false;
@@ -386,7 +501,7 @@ impl VideoDistributor {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|a| a.name() == adapter_name)
+            .filter(|a| a.name() == adapter_name && a.target() == session.target)
             .cloned()
             .collect();
         if matching.is_empty() {

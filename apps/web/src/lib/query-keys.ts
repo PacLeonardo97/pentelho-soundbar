@@ -10,13 +10,15 @@ export const queryKeys = {
   musicSearch: (query: string, provider: string) => ["/music/search", query, provider],
   playlist: (id: string) => [`/music/playlists/${id}`],
   videoLibrary: (page: number) => ["/videos", page],
-  videoHistory: (page: number) => ["/videos/history", page],
+  videoHistory: (page: number, target?: string) =>
+    target ? ["/videos/history", page, target] : ["/videos/history", page],
   videoSearch: (q: string, provider: string, page: number) => ["/videos/search", q, provider, page],
   nowPlaying: ["/now-playing"] as const,
 };
 export function affectedResources(path: string) {
   if (path.startsWith("/bot/"))
     return ["/bot/status", "/teamspeak/channels", "/teamspeak/users", "/auto-channel/status"];
+  if (path.startsWith("/discord/")) return ["/discord/status"];
   if (path.startsWith("/commands"))
     return [
       "/commands",

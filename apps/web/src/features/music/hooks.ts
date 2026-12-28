@@ -1,3 +1,4 @@
+import type { MediaTarget } from "@soundbot/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
@@ -40,7 +41,7 @@ function useAction() {
   };
 }
 
-export function useMusicActions() {
+export function useMusicActions(target: MediaTarget = "teamspeak") {
   const client = useQueryClient();
   const run = useAction();
   const refresh = (key: string) => client.invalidateQueries({ queryKey: [key] });
@@ -48,7 +49,7 @@ export function useMusicActions() {
   return {
     addToQueue: (track: MusicTrack) =>
       run(async () => {
-        await api("/music/queue", "POST", { url: track.url });
+        await api("/music/queue", "POST", { url: track.url, target });
         await Promise.all([
           refresh("/queue"),
           refresh("/playback/queue"),
@@ -91,9 +92,9 @@ export function useMusicActions() {
   };
 }
 
-export function useMusicResults() {
+export function useMusicResults(target: MediaTarget = "teamspeak") {
   const search = useFeatureUI((s) => s.musicSearch);
-  const actions = useMusicActions();
+  const actions = useMusicActions(target);
   const query = useQuery<StoredTrack[] | Detail, Error, MusicTrack[]>({
     queryKey: search?.playlistId
       ? queryKeys.playlist(search.playlistId)
@@ -121,12 +122,12 @@ export function useMusicResults() {
   };
 }
 
-export function useMusicFavorites() {
+export function useMusicFavorites(target: MediaTarget = "teamspeak") {
   const query = useApi<StoredTrack[], MusicTrack[]>("/music/favorites", (value) =>
     value.map(normalize),
   );
 
-  return { ...useMusicActions(), favorites: query.data ?? [] };
+  return { ...useMusicActions(target), favorites: query.data ?? [] };
 }
 
 export function useMusicSearchForm() {

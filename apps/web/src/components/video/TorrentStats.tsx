@@ -7,20 +7,20 @@ import { videoSize } from "../../types/video";
 function swarmLabel(swarm: string): string {
   switch (swarm) {
     case "resolving_metadata":
-      return "Buscando metadados";
+      return "Buscando informações do vídeo";
     case "searching_peers":
     case "waiting_peers":
-      return "Buscando peers";
+      return "Buscando fontes";
     case "connecting":
-      return "Conectando ao swarm";
+      return "Conectando às fontes";
     case "buffering":
-      return "Preenchendo buffer";
+      return "Carregando vídeo";
     case "recovering":
       return "Recuperando conexão";
     case "temporarily_unavailable":
       return "Temporariamente indisponível";
     default:
-      return "Conectado ao swarm";
+      return "Conectado às fontes";
   }
 }
 
@@ -40,7 +40,7 @@ export function TorrentStats({ videoId }: { videoId: string }) {
       className="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-400"
       aria-label="Conexão torrent"
     >
-      <span>{value.peers} peers</span>
+      <span>{value.peers} fontes</span>
       <span>{videoSize(value.downloadBytesPerSecond)}/s</span>
       <span>Recebido: {videoSize(value.receivedBytes)}</span>
       <span>Buffer: {videoSize(value.bufferBytes)}</span>

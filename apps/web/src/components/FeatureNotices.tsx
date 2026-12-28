@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
+import { sanitizeTechnicalError } from "../lib/error-display";
 import { useFeatureUI } from "../state/feature-ui";
 import { Alert } from "./ui";
 function useRequestError(scope: "music" | "video") {
@@ -25,18 +26,20 @@ function useRequestError(scope: "music" | "video") {
 export function MusicNotice() {
   const error = useFeatureUI((s) => s.musicError);
   const requestError = useRequestError("music");
+  const message = error || requestError;
 
-  return error || requestError ? <Alert>{error || requestError}</Alert> : null;
+  return message ? <Alert>{sanitizeTechnicalError(message)}</Alert> : null;
 }
 
 export function VideoNotices() {
   const error = useFeatureUI((s) => s.videoError);
   const notice = useFeatureUI((s) => s.videoNotice);
   const requestError = useRequestError("video");
+  const message = error || requestError;
 
   return (
     <>
-      {(error || requestError) && <Alert>{error || requestError}</Alert>}
+      {message && <Alert>{sanitizeTechnicalError(message)}</Alert>}
       {notice && <Alert tone="success">{notice}</Alert>}
     </>
   );

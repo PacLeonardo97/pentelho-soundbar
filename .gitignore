@@ -64,3 +64,9 @@ lcov.info
 __pycache__/
 *.py[cod]
 /apps/web/.env
+
+# Local production deployment state
+/compose.deploy.yml
+/.cd-images.json
+/.cd-deployment-state.json
+/.cd-deploy.lock

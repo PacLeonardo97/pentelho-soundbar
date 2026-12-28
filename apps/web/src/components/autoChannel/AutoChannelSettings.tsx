@@ -5,6 +5,7 @@ import { z } from "zod";
 import { useAppForm } from "../../forms/form";
 import { useApi } from "../../hooks/useApi";
 import { api } from "../../lib/api";
+import { sanitizeTechnicalError } from "../../lib/error-display";
 import type { AutoChannelSettings as S } from "../../types/autoChannel";
 import { Alert, Button, Panel, SectionHeading, Switch } from "../ui";
 
@@ -164,7 +165,18 @@ function AutoChannelForm({ initial }: { initial: S }) {
           Salvar
         </Button>
         {save.isSuccess && <Alert tone="success">Configurações salvas.</Alert>}
-        {save.isError && <Alert>{(save.error as Error).message}</Alert>}
+        {save.isError && (
+          <Alert>
+            Não foi possível salvar o gerenciamento automático de canais. Revise os valores e tente
+            novamente.
+            <details className="mt-1">
+              <summary className="cursor-pointer font-medium">Detalhes técnicos</summary>
+              <p className="mt-1 break-words font-mono text-xs">
+                {sanitizeTechnicalError((save.error as Error).message)}
+              </p>
+            </details>
+          </Alert>
+        )}
       </div>
     </Panel>
   );

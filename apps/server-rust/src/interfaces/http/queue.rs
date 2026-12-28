@@ -9,6 +9,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::app::AppState;
+use crate::domain::history::MediaTarget;
 use crate::infrastructure::repositories::queue::MAX_UNIFIED_QUEUE_SIZE;
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
@@ -18,6 +19,17 @@ use crate::shared::pagination::{PaginatedResponse, Pagination};
 #[serde(deny_unknown_fields)]
 pub struct ReorderQueueRequest {
     pub ids: Vec<Uuid>,
+    #[serde(default)]
+    pub target: Option<MediaTarget>,
+}
+
+fn parse_optional_target(query: &HashMap<String, String>) -> AppResult<Option<MediaTarget>> {
+    match query.get("target").map(String::as_str) {
+        Some(raw) if !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case("all") => {
+            Ok(Some(raw.parse::<MediaTarget>()?))
+        }
+        _ => Ok(None),
+    }
 }
 
 pub fn routes() -> Router<AppState> {
@@ -43,7 +55,8 @@ pub async fn list_queue(
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<PaginatedResponse<Value>>> {
     let pagination = Pagination::from_query(&query)?;
-    Ok(Json(state.queue.list(pagination)?))
+    let target = parse_optional_target(&query)?;
+    Ok(Json(state.queue.list_for(pagination, target)?))
 }
 
 #[utoipa::path(
@@ -63,7 +76,7 @@ pub async fn reorder_queue(
         return Err(AppError::bad_request("Lista de IDs excede o limite"));
     }
     let ids: Vec<String> = body.ids.into_iter().map(|id| id.to_string()).collect();
-    state.queue.reorder(&state, &ids)?;
+    state.queue.reorder_for(&state, &ids, body.target)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -72,8 +85,13 @@ pub async fn reorder_queue(
     path = "/api/queue/shuffle",
     responses((status = 200, body = OkResponse))
 )]
-pub async fn shuffle_queue(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    state.queue.shuffle(&state)?;
+#[allow(clippy::implicit_hasher)]
+pub async fn shuffle_queue(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<OkResponse>> {
+    let target = parse_optional_target(&query)?;
+    state.queue.shuffle_for(&state, target)?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -96,7 +114,12 @@ pub async fn remove_queue_item(
     path = "/api/queue",
     responses((status = 200, body = OkResponse))
 )]
-pub async fn clear_queue(State(state): State<AppState>) -> AppResult<Json<OkResponse>> {
-    state.queue.clear(&state)?;
+#[allow(clippy::implicit_hasher)]
+pub async fn clear_queue(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<OkResponse>> {
+    let target = parse_optional_target(&query)?;
+    state.queue.clear_for(&state, target)?;
     Ok(Json(OkResponse { ok: true }))
 }

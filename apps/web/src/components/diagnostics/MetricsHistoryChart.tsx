@@ -45,8 +45,8 @@ function SparklineCard({ title, unit, values, strokeClass, formatValue }: Sparkl
       </div>
       <div className="h-[84px] w-full overflow-hidden rounded-lg bg-[#0d1320] p-1">
         {valid.length < 2 ? (
-          <div className="flex h-full items-center justify-center text-xs text-slate-500">
-            {valid.length === 0 ? "Sem medições neste ambiente" : "Coletando amostras..."}
+          <div className="flex h-full items-center justify-center text-xs text-slate-400">
+            {valid.length === 0 ? "Sem medições neste ambiente" : "Coletando amostras…"}
           </div>
         ) : (
           <svg
@@ -68,7 +68,7 @@ function SparklineCard({ title, unit, values, strokeClass, formatValue }: Sparkl
         )}
       </div>
       {valid.length > 0 && (
-        <div className="flex justify-between text-[11px] tabular-nums text-slate-500">
+        <div className="flex justify-between text-[11px] tabular-nums text-slate-400">
           <span>
             Mín: {formatValue(min)} {unit}
           </span>
@@ -102,7 +102,7 @@ export function MetricsHistoryChart({ points, retentionCap }: MetricsHistoryChar
     <div className="grid gap-4">
       <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
         <span>
-          Retenção em ring buffer: {points.length} / {retentionCap} amostras (intervalo de 5s)
+          Histórico em memória: {points.length} / {retentionCap} amostras (intervalo de 5s)
         </span>
         <span>
           Última amostra: {new Date(points[points.length - 1].timestamp).toLocaleTimeString()}

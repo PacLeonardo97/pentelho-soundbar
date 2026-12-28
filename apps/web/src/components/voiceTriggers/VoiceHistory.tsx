@@ -26,7 +26,7 @@ export function VoiceHistory() {
     <Panel aria-labelledby="voice-history-title">
       <SectionHeading
         id="voice-history-title"
-        title="Histórico de triggers"
+        title="Histórico de comandos de voz"
         description="Somente eventos de comandos; conversas completas e áudio não são armazenados."
       >
         {data && <CountBadge value={data.meta.total} />}
@@ -34,7 +34,7 @@ export function VoiceHistory() {
       {error && !data ? (
         <Empty>Não foi possível carregar o histórico de voz.</Empty>
       ) : !data?.data.length ? (
-        <Empty>Nenhum trigger foi reconhecido ainda.</Empty>
+        <Empty>Nenhum comando de voz foi reconhecido ainda.</Empty>
       ) : (
         <ul className="divide-y divide-[#2c3749]">
           {data.data.map((entry) => (

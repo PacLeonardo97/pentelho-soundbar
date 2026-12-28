@@ -338,6 +338,7 @@ impl VoiceTriggersRepository {
             } else {
                 crate::domain::history::HistorySource::Voice
             },
+            target_adapter: crate::domain::history::MediaTarget::TeamSpeak,
             channel_id: None,
             provider: stt_provider.clone(),
             error_message: entry.error.clone(),

@@ -12,9 +12,11 @@ use crate::config::constants::{
     VIDEO_DEFAULT_BITRATE_KBPS, VIDEO_DEFAULT_FPS, VIDEO_DEFAULT_HEIGHT, VIDEO_DEFAULT_WIDTH,
 };
 use crate::domain::audio::playback::RepeatMode;
+use crate::domain::history::MediaTarget;
 use crate::domain::media::VideoSessionInfo;
 use crate::domain::prefetch::{PrefetchedVideoMedia, video_prefetch_key};
 use crate::domain::torrent::engine::{TorrentHttpStream, TorrentPlaybackMetrics};
+use crate::infrastructure::media::webm_stream::LiveWebmStream;
 use crate::infrastructure::media::webrtc_publisher::{ConsumerKind, IceConfig, WebRtcPublisher};
 use crate::infrastructure::music_provider::normalize_youtube_video_url;
 use crate::infrastructure::repositories::queue::MediaQueueRepository;
@@ -34,15 +36,57 @@ pub enum VideoPlayerState {
     Error,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoAdapterVolumeMap {
+    pub teamspeak: u8,
+    pub discord: u8,
+    pub web: u8,
+}
+
+impl VideoAdapterVolumeMap {
+    #[must_use]
+    pub const fn uniform(value: u8) -> Self {
+        let clamped = if value > 100 { 100 } else { value };
+        Self {
+            teamspeak: clamped,
+            discord: clamped,
+            web: clamped,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(&self, target: MediaTarget) -> u8 {
+        match target {
+            MediaTarget::TeamSpeak => self.teamspeak,
+            MediaTarget::Discord => self.discord,
+            MediaTarget::Web => self.web,
+        }
+    }
+
+    pub fn set(&mut self, target: MediaTarget, value: u8) -> u8 {
+        let clamped = value.min(100);
+        match target {
+            MediaTarget::TeamSpeak => self.teamspeak = clamped,
+            MediaTarget::Discord => self.discord = clamped,
+            MediaTarget::Web => self.web = clamped,
+        }
+        clamped
+    }
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoPlaybackStatus {
     pub state: VideoPlayerState,
     pub available: bool,
     pub current_video: Option<VideoItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<MediaTarget>,
     pub position: f64,
     pub duration: Option<f64>,
     pub volume: u8,
+    pub volumes_by_target: VideoAdapterVolumeMap,
     pub viewers: usize,
     pub resolution: String,
     pub fps: u32,
@@ -55,7 +99,9 @@ pub struct VideoPlaybackStatus {
 
 struct ActiveBroadcast {
     session_id: String,
+    target: MediaTarget,
     publisher: Arc<WebRtcPublisher>,
+    media_stream: Arc<LiveWebmStream>,
     stop_flag: Arc<AtomicBool>,
     history_id: String,
     controls: super::pipeline::PipelineHandle,
@@ -69,14 +115,17 @@ pub struct VideoPlayerService {
 
 impl VideoPlayerService {
     pub fn new(available: bool, volume: u8) -> Self {
+        let clamped = volume.min(100);
         Self {
             inner: Arc::new(RwLock::new(VideoPlaybackStatus {
                 state: VideoPlayerState::Idle,
                 available,
                 current_video: None,
+                target: None,
                 position: 0.0,
                 duration: None,
-                volume: volume.min(100),
+                volume: clamped,
+                volumes_by_target: VideoAdapterVolumeMap::uniform(clamped),
                 viewers: 0,
                 resolution: format!("{VIDEO_DEFAULT_WIDTH}x{VIDEO_DEFAULT_HEIGHT}"),
                 fps: VIDEO_DEFAULT_FPS,
@@ -86,6 +135,31 @@ impl VideoPlayerService {
                 torrent: None,
             })),
             session: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn load_persisted_volumes(&self, db: &crate::infrastructure::db::Database) {
+        if let Ok(rows) = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT target_adapter, volume FROM adapter_volumes WHERE media_kind = 'video'",
+            )?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(mapped)
+        }) {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (target_raw, vol_raw) in rows {
+                let target = crate::domain::history::MediaTarget::from_str_lossy(&target_raw);
+                let vol = u8::try_from(vol_raw.clamp(0, 100)).unwrap_or(50);
+                guard.volumes_by_target.set(target, vol);
+            }
+            guard.volume = guard.volumes_by_target.teamspeak;
         }
     }
 
@@ -116,11 +190,21 @@ impl VideoPlayerService {
     /// Resolves the media source, starts the platform-agnostic `StreamForge` WebRTC VP8+Opus
     /// pipeline, publishes the session for browser/app consumers, and attaches `TeamSpeak` 6
     /// as an independent, fault-isolated output adapter.
-    #[allow(clippy::too_many_lines)]
     pub async fn start_broadcast(
         &self,
         state: &AppState,
+        video: VideoItem,
+    ) -> AppResult<VideoPlaybackStatus> {
+        self.start_broadcast_for(state, video, crate::domain::history::MediaTarget::TeamSpeak)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn start_broadcast_for(
+        &self,
+        state: &AppState,
         mut video: VideoItem,
+        target: MediaTarget,
     ) -> AppResult<VideoPlaybackStatus> {
         if !state.settings.application().video_enabled {
             return Err(AppError::service_unavailable(
@@ -142,10 +226,12 @@ impl VideoPlayerService {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.current_video = Some(video.clone());
+            guard.target = Some(target);
             guard.duration = (video.duration > 0.0).then_some(video.duration);
             guard.seekable = video.duration > 0.0;
             guard.position = 0.0;
             guard.viewers = 0;
+            guard.volume = guard.volumes_by_target.get(target);
             guard.state = VideoPlayerState::Connecting;
             guard.torrent.clone_from(&initial_torrent_metrics);
         }
@@ -228,14 +314,19 @@ impl VideoPlayerService {
                 }
             }
         }
-        let history_id = record_video_history_start(state, &video);
+        let history_id = record_video_history_start(state, &video, target);
 
         let publisher = Arc::new(WebRtcPublisher::new(IceConfig::from_env(&state.env)));
+        let media_stream = Arc::new(LiveWebmStream::new(
+            VIDEO_DEFAULT_WIDTH,
+            VIDEO_DEFAULT_HEIGHT,
+        ));
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let controls = super::pipeline::spawn_pipeline(
             state.clone(),
             Arc::clone(&publisher),
+            Arc::clone(&media_stream),
             Arc::clone(&stop_flag),
             media_source,
             history_id.clone(),
@@ -245,6 +336,7 @@ impl VideoPlayerService {
             Ok(controls) => controls,
             Err(error) => {
                 stop_flag.store(true, Ordering::SeqCst);
+                media_stream.close();
                 finish_video_history(state, &history_id, "error", Some(&error.to_string()));
                 let mut status = self.stop();
                 self.inner
@@ -279,7 +371,9 @@ impl VideoPlayerService {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         *self.session.lock().await = Some(ActiveBroadcast {
             session_id: session_id.clone(),
+            target,
             publisher: Arc::clone(&publisher),
+            media_stream: Arc::clone(&media_stream),
             stop_flag,
             history_id,
             controls,
@@ -292,7 +386,9 @@ impl VideoPlayerService {
         state.media_video.notify_session_started(VideoSessionInfo {
             session_id,
             title: video.title,
+            target,
             publisher,
+            media_stream,
         });
         state.prefetch.sync(state);
         Ok(status)
@@ -300,7 +396,11 @@ impl VideoPlayerService {
 
     /// Synchronizes total and per-consumer viewer counts after any adapter joins or leaves.
     pub async fn sync_viewer_counts(&self, state: &AppState, publisher: &WebRtcPublisher) {
-        let total_viewers = publisher.viewer_count().await;
+        let stream_viewers = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map_or(0, |s| s.media_stream.viewer_count())
+        };
+        let total_viewers = publisher.viewer_count().await + stream_viewers;
         let browser_viewers = publisher.viewer_count_by(ConsumerKind::Browser);
         {
             let mut guard = self
@@ -320,6 +420,17 @@ impl VideoPlayerService {
         broadcast_video_state(state, &status);
     }
 
+    /// Refreshes total viewer count when an external stream consumer connects or disconnects.
+    pub async fn refresh_viewer_counts(&self, state: &AppState) {
+        let publisher = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.publisher))
+        };
+        if let Some(publisher) = publisher {
+            self.sync_viewer_counts(state, &publisher).await;
+        }
+    }
+
     pub async fn stop_broadcast(&self, state: &AppState) -> VideoPlaybackStatus {
         let active = self.session.lock().await.take();
         if let Some(session) = active {
@@ -329,6 +440,7 @@ impl VideoPlayerService {
                 .await;
             let _ = session.controls.stop().await;
             session.stop_flag.store(true, Ordering::SeqCst);
+            session.media_stream.close();
             session.publisher.close_all().await;
             finish_video_history(state, &session.history_id, "stopped", None);
         }
@@ -354,9 +466,41 @@ impl VideoPlayerService {
     }
 
     pub async fn set_volume(&self, state: &AppState, volume: u8) -> AppResult<VideoPlaybackStatus> {
+        self.set_volume_for(
+            state,
+            volume,
+            crate::domain::history::MediaTarget::TeamSpeak,
+        )
+        .await
+    }
+
+    pub async fn set_volume_for(
+        &self,
+        state: &AppState,
+        volume: u8,
+        target: MediaTarget,
+    ) -> AppResult<VideoPlaybackStatus> {
         if volume > 100 {
             return Err(AppError::bad_request("Volume deve estar entre 0 e 100"));
         }
+        {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.volumes_by_target.set(target, volume);
+        }
+        let _ = state.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO adapter_volumes (media_kind, target_adapter, volume, updated_at) \
+                 VALUES ('video', ?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+                 ON CONFLICT(media_kind, target_adapter) DO UPDATE SET \
+                   volume = excluded.volume, \
+                   updated_at = excluded.updated_at",
+                rusqlite::params![target.as_str(), i64::from(volume)],
+            )?;
+            Ok(())
+        });
         self.control(state, super::pipeline::Control::Volume(volume))
             .await
     }
@@ -467,6 +611,7 @@ impl VideoPlayerService {
             .media_video
             .notify_session_ended(&session.session_id)
             .await;
+        session.media_stream.close();
         session.publisher.close_all().await;
         finish_video_history(
             state,
@@ -500,13 +645,18 @@ impl VideoPlayerService {
             state.broadcast("video:ended", json!(video));
             state.broadcast("now_playing.ended", json!(np_end));
             broadcast_video_state(state, &status);
-            // Automatically advance to the next queued video (consuming any prefetched stream).
-            if let Ok(Some(next_record)) =
-                MediaQueueRepository::new(state.db.clone()).take_next_video()
+            // Automatically advance to the next queued video strictly for the same target.
+            let repeat_mode = self.status().repeat;
+            if repeat_mode == RepeatMode::One
+                && let Some(replay_video) = video.clone()
+            {
+                spawn_next_queued_video(state.clone(), replay_video, session.target);
+            } else if let Ok(Some(next_record)) = MediaQueueRepository::new(state.db.clone())
+                .take_next_video_for(Some(session.target))
                 && let Ok(next_item) = serde_json::from_value::<VideoItem>(next_record.payload)
             {
                 state.broadcast("video:queue", json!({}));
-                spawn_next_queued_video(state.clone(), next_item);
+                spawn_next_queued_video(state.clone(), next_item, next_record.target_adapter);
             } else {
                 state.prefetch.sync(state);
             }
@@ -528,6 +678,7 @@ impl VideoPlayerService {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.state = VideoPlayerState::Idle;
         guard.current_video = None;
+        guard.target = None;
         guard.position = 0.0;
         guard.duration = None;
         guard.viewers = 0;
@@ -618,13 +769,18 @@ impl VideoPlayerService {
     }
 }
 
-fn spawn_next_queued_video(state: AppState, next_item: VideoItem) {
-    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
-        Box::pin(async move {
-            if let Err(err) = state.video_player.start_broadcast(&state, next_item).await {
-                tracing::warn!(error = %err, "failed to auto-start next queued video");
+fn spawn_next_queued_video(state: AppState, next_item: VideoItem, target: MediaTarget) {
+    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(
+        async move {
+            if let Err(err) = state
+                .video_player
+                .start_broadcast_for(&state, next_item, target)
+                .await
+            {
+                tracing::warn!(error = %err, target = target.as_str(), "failed to auto-start next queued video");
             }
-        });
+        },
+    );
     tokio::spawn(fut);
 }
 
@@ -789,7 +945,11 @@ const fn map_video_state(state: VideoPlayerState) -> crate::domain::now_playing:
     }
 }
 
-fn record_video_history_start(state: &AppState, video: &VideoItem) -> String {
+fn record_video_history_start(
+    state: &AppState,
+    video: &VideoItem,
+    target_adapter: crate::domain::history::MediaTarget,
+) -> String {
     let history_repo =
         crate::infrastructure::repositories::history::HistoryRepository::new(state.db.clone());
     let video_val = serde_json::to_value(video).unwrap_or_else(|_| json!({ "title": video.title }));
@@ -807,6 +967,7 @@ fn record_video_history_start(state: &AppState, video: &VideoItem) -> String {
         requested_by: "web".to_owned(),
         requested_name: Some("admin".to_owned()),
         source: crate::domain::history::HistorySource::Web,
+        target_adapter,
         channel_id: state.teamspeak.status().channel_id,
         provider: Some(video.provider.clone()),
         error_message: None,
