@@ -131,6 +131,105 @@ fn build_multipart_body(
     body
 }
 
+fn read_ebml_vint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let first = *bytes.get(*pos)?;
+    let leading_zeros = first.leading_zeros() as usize;
+    if leading_zeros >= 8 {
+        return None;
+    }
+    let width = leading_zeros + 1;
+    if *pos + width > bytes.len() {
+        return None;
+    }
+    let mask = if width >= 8 { 0 } else { 0xFF >> width };
+    let mut value = u64::from(first & mask);
+    for i in 1..width {
+        value = (value << 8) | u64::from(bytes[*pos + i]);
+    }
+    *pos += width;
+    Some(value)
+}
+
+/// Validates the exact Chromium MSE `WebMClusterParser::OnBlock` invariant:
+/// every `SimpleBlock` across BOTH tracks in a Cluster has non-decreasing absolute timecode,
+/// and every track's own timestamps are strictly increasing.
+fn assert_chromium_mse_cluster_order(label: &str, bytes: &[u8]) {
+    let cluster_magic = [0x1F_u8, 0x43, 0xB6, 0x75];
+    let first_cluster = bytes
+        .windows(4)
+        .position(|w| w == cluster_magic)
+        .expect("WebM stream must contain at least one Cluster");
+    let mut pos = first_cluster;
+    let mut cluster_ts: u64 = 0;
+    let mut prev_global_block_ts: Option<u64> = None;
+    let mut prev_track_ts: HashMap<u64, u64> = HashMap::new();
+    let mut total_blocks = 0usize;
+
+    while pos < bytes.len() {
+        if bytes[pos..].starts_with(&cluster_magic) {
+            pos += 4;
+            // Unknown-size Cluster header (8 bytes: 0x01 FF FF FF FF FF FF FF)
+            let _ = read_ebml_vint(bytes, &mut pos).expect("cluster size");
+            assert_eq!(
+                bytes[pos], 0xE7,
+                "{label}: Cluster must start with Timecode (0xE7)"
+            );
+            pos += 1;
+            let tc_len = usize::try_from(read_ebml_vint(bytes, &mut pos).expect("tc len")).unwrap();
+            let mut tc = 0u64;
+            for b in &bytes[pos..pos + tc_len] {
+                tc = (tc << 8) | u64::from(*b);
+            }
+            pos += tc_len;
+            if let Some(prev) = prev_global_block_ts {
+                assert!(
+                    tc >= prev,
+                    "{label}: Cluster timecode {tc} < previous block timecode {prev}"
+                );
+            }
+            cluster_ts = tc;
+        } else if bytes[pos] == 0xA3 {
+            pos += 1;
+            let block_len =
+                usize::try_from(read_ebml_vint(bytes, &mut pos).expect("block len")).unwrap();
+            let block_end = pos + block_len;
+            let track = read_ebml_vint(bytes, &mut pos).expect("track vint");
+            let rel_ms = i16::from_be_bytes([bytes[pos], bytes[pos + 1]]);
+            assert!(
+                rel_ms >= 0,
+                "{label}: SimpleBlock has negative relative timecode {rel_ms}"
+            );
+            let abs_ms = cluster_ts + u64::try_from(rel_ms).unwrap();
+            if let Some(prev) = prev_global_block_ts {
+                assert!(
+                    abs_ms >= prev,
+                    "{label}: Got a block with a timecode ({abs_ms}) before the previous block ({prev})"
+                );
+            }
+            if let Some(&prev_t) = prev_track_ts.get(&track) {
+                assert!(
+                    abs_ms > prev_t,
+                    "{label}: track {track} DTS not strictly monotonic ({abs_ms} <= {prev_t})"
+                );
+            }
+            prev_global_block_ts = Some(abs_ms);
+            prev_track_ts.insert(track, abs_ms);
+            total_blocks += 1;
+            pos = block_end;
+        } else {
+            panic!(
+                "{label}: unexpected EBML element 0x{:02X} at offset {pos}",
+                bytes[pos]
+            );
+        }
+    }
+
+    assert!(
+        total_blocks >= 30,
+        "{label}: expected >= 30 blocks, got {total_blocks}"
+    );
+}
+
 fn assert_ffmpeg_decodes_webm(label: &str, bytes: &[u8]) {
     let mut child = Command::new("ffmpeg")
         .args([
@@ -247,11 +346,11 @@ async fn live_webm_stream_from_real_mixed_av_rtp_decodes_cleanly_for_initial_and
     assert!(metrics.video_keyframes >= 1);
     assert!(metrics.audio_frames >= 20);
 
+    assert_chromium_mse_cluster_order("initial_viewer", &viewer1_bytes);
     assert_ffmpeg_decodes_webm("initial_viewer", &viewer1_bytes);
-    assert_ffmpeg_decodes_webm(
-        "late_joiner",
-        &viewer2_bytes.expect("late joiner subscribed"),
-    );
+    let viewer2_stream = viewer2_bytes.expect("late joiner subscribed");
+    assert_chromium_mse_cluster_order("late_joiner", &viewer2_stream);
+    assert_ffmpeg_decodes_webm("late_joiner", &viewer2_stream);
 }
 
 async fn post_multipart_upload(

@@ -65,6 +65,7 @@ struct MuxerState {
     video_base_ts: Option<u32>,
     audio_base_ts: Option<u32>,
     cluster_timecode_ms: Option<u64>,
+    last_block_ts_ms: Option<u64>,
     last_video_ms: Option<u64>,
     last_audio_ms: Option<u64>,
     gop_chunks: Vec<Arc<[u8]>>,
@@ -81,6 +82,7 @@ impl MuxerState {
             video_base_ts: None,
             audio_base_ts: None,
             cluster_timecode_ms: None,
+            last_block_ts_ms: None,
             last_video_ms: None,
             last_audio_ms: None,
             gop_chunks: Vec::new(),
@@ -237,9 +239,9 @@ impl LiveWebmStream {
 
         let base_ts = *guard.video_base_ts.get_or_insert(parsed.timestamp);
         let raw_ts_ms = u64::from(parsed.timestamp.wrapping_sub(base_ts)) / 90;
-        let ts_ms = guard
-            .last_video_ms
-            .map_or(raw_ts_ms, |prev| raw_ts_ms.max(prev.saturating_add(1)));
+        let ts_ms = raw_ts_ms
+            .max(guard.last_video_ms.map_or(0, |prev| prev.saturating_add(1)))
+            .max(guard.last_block_ts_ms.unwrap_or(0));
         guard.last_video_ms = Some(ts_ms);
 
         self.video_frames.fetch_add(1, Ordering::Relaxed);
@@ -276,21 +278,19 @@ impl LiveWebmStream {
 
         let base_ts = *guard.audio_base_ts.get_or_insert(parsed.timestamp);
         let raw_ts_ms = u64::from(parsed.timestamp.wrapping_sub(base_ts)) / 48;
-        // Drop audio packets whose timestamp predates the current video keyframe cluster so
-        // stream 1 DTS stays strictly monotonically increasing without duplicate timestamps.
-        if raw_ts_ms < cluster_ts {
-            return;
-        }
-        let ts_ms = guard
-            .last_audio_ms
-            .map_or(raw_ts_ms, |prev| raw_ts_ms.max(prev.saturating_add(1)));
+        // Enforce both Opus 20ms frame spacing (prev_audio + 20) so decoders never see
+        // overlapping Opus DTS, and cluster-wide block monotonicity (last_block_ts_ms)
+        // required by Chromium MSE WebMClusterParser.
+        let ts_ms = raw_ts_ms
+            .max(cluster_ts)
+            .max(guard.last_audio_ms.map_or(0, |prev| prev.saturating_add(20)))
+            .max(guard.last_block_ts_ms.unwrap_or(0));
         guard.last_audio_ms = Some(ts_ms);
 
         self.audio_frames.fetch_add(1, Ordering::Relaxed);
 
-        // Audio packets NEVER start a new cluster; if audio lags slightly behind a fresh video
-        // keyframe cluster timecode, its relative timecode is clamped to 0 inside that cluster
-        // to preserve strictly monotonic WebM cluster timestamps for Chromium MSE.
+        // Audio packets NEVER start a new cluster; timestamps are kept monotonically
+        // non-decreasing across both tracks so Chromium MSE never sees an out-of-order block.
         self.emit_frame_locked(&mut guard, 2, ts_ms, true, false, parsed.payload);
     }
 
@@ -323,9 +323,9 @@ impl LiveWebmStream {
 
         let mut chunk = Vec::with_capacity(payload.len() + 32);
         if need_new_cluster {
-            let monotonic_cluster_ts = guard
-                .cluster_timecode_ms
-                .map_or(ts_ms, |prev| ts_ms.max(prev));
+            let monotonic_cluster_ts = ts_ms
+                .max(guard.cluster_timecode_ms.unwrap_or(0))
+                .max(guard.last_block_ts_ms.unwrap_or(0));
             guard.cluster_timecode_ms = Some(monotonic_cluster_ts);
             append_cluster_header(&mut chunk, monotonic_cluster_ts);
             if start_new_gop || guard.gop_chunks.is_empty() {
@@ -335,9 +335,12 @@ impl LiveWebmStream {
         }
 
         let cluster_ts = guard.cluster_timecode_ms.unwrap_or(ts_ms);
-        // Clamp negative delta (when audio arrives slightly behind a newly opened video cluster)
-        // to 0 so SimpleBlock timestamps stay non-negative and MSE never rejects the cluster.
-        let rel_ms = i16::try_from(ts_ms.saturating_sub(cluster_ts).min(32_767)).unwrap_or(32_767);
+        let effective_ts = ts_ms
+            .max(cluster_ts)
+            .max(guard.last_block_ts_ms.unwrap_or(0));
+        let rel_u64 = effective_ts.saturating_sub(cluster_ts).min(32_767);
+        let rel_ms = i16::try_from(rel_u64).unwrap_or(32_767);
+        guard.last_block_ts_ms = Some(cluster_ts.saturating_add(rel_u64));
         append_simple_block(&mut chunk, track_number, rel_ms, block_keyframe, payload);
 
         let shared: Arc<[u8]> = Arc::from(chunk.into_boxed_slice());
@@ -628,16 +631,15 @@ mod tests {
         stream.push_audio_rtp(&make_opus_rtp(48_000, &[0xFC, 0xAA, 0xBB]));
         // Second keyframe at t=2000ms.
         stream.push_video_rtp(&make_vp8_rtp(270_000, true, true, &[0x10, 0x05, 0x06]));
-        // Audio lagging behind at t=1980ms MUST be dropped rather than emitting a backwards
-        // cluster or duplicate DTS; subsequent audio at t=2020ms is emitted as a SimpleBlock.
+        // Audio lagging behind at t=1980ms MUST NOT emit a backwards cluster or a block
+        // with a timecode before the previous block (Chromium MSE WebMClusterParser rule).
         stream.push_audio_rtp(&make_opus_rtp(48_000 + 1980 * 48, &[0xFC, 0xCC]));
-        assert_eq!(stream.metrics().audio_frames, 1);
-        stream.push_audio_rtp(&make_opus_rtp(48_000 + 2020 * 48, &[0xFC, 0xDD]));
+        assert_eq!(stream.metrics().audio_frames, 2);
 
         let late_joiner = stream.subscribe().expect("open stream");
         assert_eq!(stream.viewer_count(), 1);
         assert_eq!(late_joiner.gop_chunks.len(), 2);
-        // First chunk in GOP starts with Cluster ID; second (valid audio) is a SimpleBlock (0xA3), NOT a new Cluster!
+        // First chunk in GOP starts with Cluster ID; second (lagging audio) is a SimpleBlock (0xA3) with rel_ms >= 0!
         assert_eq!(&late_joiner.gop_chunks[0][0..4], &[0x1F, 0x43, 0xB6, 0x75]);
         assert_eq!(late_joiner.gop_chunks[1][0], 0xA3);
 
