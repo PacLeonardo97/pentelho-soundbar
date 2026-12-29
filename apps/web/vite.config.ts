@@ -30,16 +30,33 @@ export default defineConfig({
     },
   },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
+      onLog(level, log, defaultHandler) {
+        // Client-only SPA bundle: RSC "use client" directives from @tanstack/* and react-router are no-ops.
+        if (
+          level === "warn" &&
+          log.code === "MODULE_LEVEL_DIRECTIVE" &&
+          log.message.includes('"use client"')
+        ) {
+          return;
+        }
+
+        defaultHandler(level, log);
+      },
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         activity: fileURLToPath(new URL("./activity.html", import.meta.url)),
       },
       output: {
-        manualChunks: {
-          forms: ["@tanstack/react-form", "zod"],
-          react: ["react", "react-dom", "react-router-dom"],
-          query: ["@tanstack/react-query"],
+        codeSplitting: {
+          groups: [
+            { name: "forms", test: /node_modules\/(@tanstack\/react-form|zod)\// },
+            {
+              name: "react",
+              test: /node_modules\/(react|react-dom|react-router|react-router-dom)\//,
+            },
+            { name: "query", test: /node_modules\/@tanstack\/react-query\// },
+          ],
         },
       },
     },

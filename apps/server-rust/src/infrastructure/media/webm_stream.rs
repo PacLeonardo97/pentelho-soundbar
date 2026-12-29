@@ -283,7 +283,11 @@ impl LiveWebmStream {
         // required by Chromium MSE WebMClusterParser.
         let ts_ms = raw_ts_ms
             .max(cluster_ts)
-            .max(guard.last_audio_ms.map_or(0, |prev| prev.saturating_add(20)))
+            .max(
+                guard
+                    .last_audio_ms
+                    .map_or(0, |prev| prev.saturating_add(20)),
+            )
             .max(guard.last_block_ts_ms.unwrap_or(0));
         guard.last_audio_ms = Some(ts_ms);
 

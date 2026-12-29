@@ -1,9 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { FlaskConical } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { queryKeys } from "../../lib/query-keys";
-import { type NowPlayingMockScenario, nowPlayingMockScenarios } from "../../mocks/nowPlayingMock";
+import {
+  getNowPlayingMockScenario,
+  type NowPlayingMockScenario,
+  nowPlayingMockScenarios,
+  setNowPlayingMockScenario,
+} from "../../mocks/nowPlayingMock";
 import { SelectField } from "../SelectField";
 
 const labels: Record<NowPlayingMockScenario, string> = {
@@ -23,28 +28,17 @@ const labels: Record<NowPlayingMockScenario, string> = {
  */
 export function FloatingDebugControls() {
   const client = useQueryClient();
-  const [scenario, setScenario] = useState<NowPlayingMockScenario>("music");
+  const [scenario, setScenario] = useState<NowPlayingMockScenario>(() =>
+    getNowPlayingMockScenario(),
+  );
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void import("../../mocks/nowPlayingMock").then((mock) => {
-      if (active) setScenario(mock.getNowPlayingMockScenario());
-    });
-
-    return () => {
-      active = false;
-    };
-  }, []);
 
   async function selectScenario(next: NowPlayingMockScenario) {
     setBusy(true);
     setScenario(next);
-
-    const mock = await import("../../mocks/nowPlayingMock");
-    mock.setNowPlayingMockScenario(next);
+    setNowPlayingMockScenario(next);
     await client.resetQueries({ queryKey: queryKeys.nowPlaying });
-    setScenario(mock.getNowPlayingMockScenario());
+    setScenario(getNowPlayingMockScenario());
     setBusy(false);
   }
 
