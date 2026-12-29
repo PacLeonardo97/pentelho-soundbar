@@ -1,3 +1,4 @@
+import { fixupPluginRules } from "@eslint/compat";
 import a11y from "eslint-plugin-jsx-a11y";
 import react from "eslint-plugin-react";
 import hooks from "eslint-plugin-react-hooks";
@@ -7,7 +8,12 @@ export default [
   {
     files: ["**/*.tsx", "**/*.ts"],
     languageOptions: { globals: globals.browser },
-    plugins: { react, "react-hooks": hooks, "react-refresh": refresh, "jsx-a11y": a11y },
+    plugins: {
+      react: fixupPluginRules(react),
+      "react-hooks": hooks,
+      "react-refresh": refresh,
+      "jsx-a11y": fixupPluginRules(a11y),
+    },
     settings: { react: { version: "detect" } },
     rules: {
       ...react.configs.recommended.rules,

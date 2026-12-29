@@ -5,13 +5,18 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
-use streamforge_rs::webrtc::{
-    Track,
-    adaptation::{Action, Config, Policy},
-    feedback::{FeedbackEvent, FeedbackKind},
+use streamforge_rs::{
+    Event, Events, QualityChangeEvent,
+    webrtc::{
+        Track,
+        adaptation::{Action, Config, Policy},
+        feedback::{FeedbackEvent, FeedbackKind},
+    },
 };
+use tokio::sync::mpsc;
 
 pub(super) const REPLACEMENT_INTERVAL: Duration = Duration::from_secs(5);
+const QUALITY_EVENT_CAPACITY: usize = 16;
 
 pub(super) fn policy() -> streamforge_rs::Result<Policy> {
     Policy::new(Config {
@@ -33,12 +38,17 @@ pub(super) fn policy() -> streamforge_rs::Result<Policy> {
 pub(super) struct Adaptation {
     policy: Policy,
     reports: HashMap<u64, u32>,
+    events: Events,
+    event_rx: mpsc::Receiver<Event>,
 }
 impl Adaptation {
     pub fn new() -> streamforge_rs::Result<Self> {
+        let (events, event_rx) = Events::channel(QUALITY_EVENT_CAPACITY)?;
         Ok(Self {
             policy: policy()?,
             reports: HashMap::new(),
+            events,
+            event_rx,
         })
     }
     pub fn observe(
@@ -67,7 +77,22 @@ impl Adaptation {
             }
             self.reports.insert(event.viewer_id, sequence);
         }
-        self.policy.observe(event, now, bitrate, active)
+        self.policy
+            .observe_with_events(event, now, bitrate, active, &self.events)
+    }
+
+    pub fn drain_quality_events(&mut self) -> Vec<QualityChangeEvent> {
+        let mut drained = Vec::new();
+        while let Ok(event) = self.event_rx.try_recv() {
+            if let Event::QualityChanged(change) = event {
+                drained.push(change);
+            }
+        }
+        drained
+    }
+
+    pub fn dropped_quality_events(&self) -> u64 {
+        self.events.dropped_non_terminal()
     }
 }
 
@@ -335,5 +360,34 @@ mod expiry_tests {
             None
         );
         assert_eq!(a.reports.len(), 1);
+    }
+
+    #[test]
+    fn emits_structured_quality_change_events_through_streamforge_channel() {
+        let mut a = Adaptation::new().unwrap();
+        let now = Instant::now();
+        let high_loss = FeedbackEvent {
+            viewer_id: 1,
+            track: Track::Video,
+            kind: FeedbackKind::ReceiverReport {
+                media_ssrc: 1,
+                fraction_lost: 80,
+                cumulative_lost: 0,
+                jitter_ticks: 900,
+                extended_highest_sequence: 1,
+                last_sender_report: 0,
+                delay_since_sender_report: 0,
+            },
+        };
+        assert_eq!(
+            a.observe(&high_loss, now, 1_000_000, &[1]).unwrap(),
+            Some(Action::Bitrate(800_000))
+        );
+        let events = a.drain_quality_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].previous_bitrate_bps, Some(1_000_000));
+        assert_eq!(events[0].bitrate_bps, Some(800_000));
+        assert_eq!(a.dropped_quality_events(), 0);
+        assert_eq!(a.drain_quality_events().len(), 0);
     }
 }

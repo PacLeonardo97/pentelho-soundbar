@@ -15,7 +15,7 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
@@ -23,6 +23,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -31,7 +32,7 @@ use crate::domain::history::MediaTarget;
 use crate::infrastructure::discord::activity_auth::{
     ActivityViewerClaims, VIEWER_TOKEN_TTL_SECS, unix_now_secs, validate_snowflake,
 };
-use crate::infrastructure::media::webm_stream::LiveWebmSubscription;
+use crate::infrastructure::media::webm_stream::{LiveWebmSubscription, WebmStreamMetrics};
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
 
@@ -108,9 +109,12 @@ pub struct ActivitySessionResponse {
     pub duration: Option<f64>,
     pub resolution: String,
     pub fps: u32,
+    pub bitrate_kbps: u32,
     pub viewers: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_metrics: Option<WebmStreamMetrics>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -427,8 +431,12 @@ pub async fn get_activity_session(
         },
         resolution: status.resolution,
         fps: status.fps,
+        bitrate_kbps: status.bitrate_kbps,
         viewers: state.discord_video.viewer_count(),
         stream_url: is_discord_active.then(|| "/api/activity/stream".to_owned()),
+        server_metrics: is_discord_active
+            .then(|| discord_session.as_ref().map(|s| s.media_stream.metrics()))
+            .flatten(),
     }))
 }
 
@@ -454,9 +462,71 @@ pub async fn stream_activity_media(
     };
 
     state.video_player.refresh_viewer_counts(&state).await;
+    Ok(build_live_webm_response(&state, &session_id, subscription))
+}
 
-    let stream = WebmBodyStream::new(state.clone(), subscription);
-    let mut response = Response::new(Body::from_stream(stream));
+/// Shared zero-polling HTTP `video/webm; codecs="vp8, opus"` streaming response builder
+/// reused by both Discord Activity (`/api/activity/stream`) and the private admin preview
+/// (`/api/now-playing/video/stream`).
+pub fn build_live_webm_response(
+    state: &AppState,
+    session_id: &str,
+    mut subscription: LiveWebmSubscription,
+) -> Response {
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+    let cleanup_state = state.clone();
+    let log_session_id = session_id.to_owned();
+
+    tokio::spawn(async move {
+        let init = Bytes::copy_from_slice(&subscription.init_segment);
+        if tx.send(Ok(init)).await.is_err() {
+            drop(subscription);
+            cleanup_state
+                .video_player
+                .refresh_viewer_counts(&cleanup_state)
+                .await;
+            return;
+        }
+        for chunk in &subscription.gop_chunks {
+            if tx.send(Ok(Bytes::copy_from_slice(chunk))).await.is_err() {
+                drop(subscription);
+                cleanup_state
+                    .video_player
+                    .refresh_viewer_counts(&cleanup_state)
+                    .await;
+                return;
+            }
+        }
+
+        loop {
+            match subscription.receiver.recv().await {
+                Ok(chunk) => {
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    if tx.send(Ok(Bytes::copy_from_slice(&chunk))).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::debug!(
+                        session_id = %log_session_id,
+                        skipped,
+                        "live WebM viewer lagged; skipping ahead to stay live"
+                    );
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+
+        drop(subscription);
+        cleanup_state
+            .video_player
+            .refresh_viewer_counts(&cleanup_state)
+            .await;
+    });
+
+    let mut response = Response::new(Body::from_stream(MpscWebmStream(rx)));
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -473,87 +543,18 @@ pub async fn stream_activity_media(
     response
         .headers_mut()
         .insert("x-accel-buffering", HeaderValue::from_static("no"));
-    if let Ok(val) = HeaderValue::from_str(&session_id) {
+    if let Ok(val) = HeaderValue::from_str(session_id) {
         response.headers_mut().insert("x-media-session-id", val);
     }
-    Ok(response)
+    response
 }
 
-struct WebmBodyStream {
-    state: AppState,
-    subscription: LiveWebmSubscription,
-    sent_init: bool,
-    gop_index: usize,
-    done: bool,
-}
+struct MpscWebmStream(mpsc::Receiver<Result<Bytes, std::io::Error>>);
 
-impl WebmBodyStream {
-    fn new(state: AppState, subscription: LiveWebmSubscription) -> Self {
-        Self {
-            state,
-            subscription,
-            sent_init: false,
-            gop_index: 0,
-            done: false,
-        }
-    }
-}
-
-impl Drop for WebmBodyStream {
-    fn drop(&mut self) {
-        let state = self.state.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                state.video_player.refresh_viewer_counts(&state).await;
-            });
-        }
-    }
-}
-
-impl Stream for WebmBodyStream {
-    type Item = Result<Vec<u8>, std::io::Error>;
+impl Stream for MpscWebmStream {
+    type Item = Result<Bytes, std::io::Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.done {
-            return Poll::Ready(None);
-        }
-        if !self.sent_init {
-            self.sent_init = true;
-            return Poll::Ready(Some(Ok(self.subscription.init_segment.to_vec())));
-        }
-        if self.gop_index < self.subscription.gop_chunks.len() {
-            let chunk = self.subscription.gop_chunks[self.gop_index].to_vec();
-            self.gop_index += 1;
-            return Poll::Ready(Some(Ok(chunk)));
-        }
-
-        loop {
-            match self.subscription.receiver.try_recv() {
-                Ok(chunk) => {
-                    if chunk.is_empty() {
-                        self.done = true;
-                        return Poll::Ready(None);
-                    }
-                    return Poll::Ready(Some(Ok(chunk.to_vec())));
-                }
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                    // Slow consumer skipped ahead to stay live without stalling the publisher.
-                }
-                Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
-                    self.done = true;
-                    return Poll::Ready(None);
-                }
-                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
-                    let waker = cx.waker().clone();
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                            waker.wake();
-                        });
-                    }
-                    return Poll::Pending;
-                }
-            }
-        }
+        self.0.poll_recv(cx)
     }
 }

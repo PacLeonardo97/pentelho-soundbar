@@ -98,7 +98,11 @@ async fn consumer_metadata_jpeg_pcm_transcoding_concurrency_and_errors() {
     let start = Instant::now();
     let (sound, info) = tokio::join!(inspect_audio(&audio, 10), probe_video(&video));
     assert_eq!(sound.unwrap().duration_ms, 2200);
-    assert_eq!(info.unwrap().width, Some(64));
+    let info = info.unwrap();
+    assert_eq!(info.width, Some(64));
+    assert_eq!(info.height, Some(48));
+    assert!((info.fps.expect("probed fps should be present") - 10.0).abs() < 0.5);
+    assert!(info.pixel_format.is_some());
     let thumb = dir.path().join("legal.jpg");
     generate_thumbnail(&video, &thumb).await.unwrap();
     let bytes = tokio::fs::read(&thumb).await.unwrap();

@@ -349,4 +349,137 @@ describe("FloatingMediaPlayer global widget", () => {
     await user.click(await screen.findByRole("button", { name: /Assistir/i }));
     expect(await screen.findByRole("button", { name: "Continuar" })).toBeInTheDocument();
   });
+
+  it("supports Discord http_webm preview, read-only 3-platform queue inspection, and collapsible diagnostics", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path.startsWith("/videos/queue") && path.includes("target=discord")) {
+        return {
+          data: [
+            {
+              id: "q-discord-1",
+              video: { id: "v-1", provider: "local", title: "Filme Discord", duration: 125 },
+              targetAdapter: "discord",
+            },
+          ],
+          meta: {
+            page: 1,
+            limit: 100,
+            total: 1,
+            totalPages: 1,
+            hasNextPage: false,
+            hasPreviousPage: false,
+          },
+        };
+      }
+
+      if (path.startsWith("/videos/queue") && path.includes("target=web")) {
+        return {
+          data: [],
+          meta: {
+            page: 1,
+            limit: 100,
+            total: 0,
+            totalPages: 0,
+            hasNextPage: false,
+            hasPreviousPage: false,
+          },
+        };
+      }
+
+      if (path === "/now-playing/video/diagnostics") {
+        return {
+          active: true,
+          sessionId: "sess-discord-1",
+          target: "discord",
+          transport: "http_webm",
+          state: "playing",
+          resolution: "1280x720",
+          fps: 24,
+          bitrateKbps: 1200,
+          viewers: 2,
+          audioCodec: "opus",
+          videoCodec: "vp8",
+          webm: {
+            videoFrames: 120,
+            videoKeyframes: 5,
+            audioFrames: 240,
+            bytesMuxed: 524288,
+            viewers: 2,
+            lastVideoMs: 5000,
+            lastAudioMs: 4990,
+            avSkewMs: 10,
+          },
+        };
+      }
+
+      return {
+        data: [],
+        meta: {
+          page: 1,
+          limit: 100,
+          total: 0,
+          totalPages: 0,
+          hasNextPage: false,
+          hasPreviousPage: false,
+        },
+      };
+    });
+
+    const discordSnapshot: NowPlayingSnapshot = {
+      active: true,
+      sessionId: "sess-discord-1",
+      mediaType: "video",
+      target: "discord",
+      state: "playing",
+      title: "Live Discord Preview",
+      source: "local",
+      requestedBy: "admin",
+      positionMs: 5_000,
+      durationMs: 120_000,
+      hasVideo: true,
+      listeners: 2,
+      transport: {
+        kind: "http_webm",
+        streamUrl: "/api/now-playing/video/stream",
+        mimeType: 'video/webm; codecs="vp8, opus"',
+        audioCodec: "opus",
+        videoCodec: "vp8",
+      },
+      startedAt: "2026-12-28T00:00:00Z",
+      updatedAt: "2026-12-28T00:00:05Z",
+    };
+
+    client.setQueryData(queryKeys.nowPlaying, discordSnapshot);
+    renderFloatingShell();
+
+    // Active target badge shows Discord and video stage is rendered.
+    expect(await screen.findByTestId("floating-player-target")).toHaveTextContent("Discord");
+    expect(screen.getByTestId("floating-video-stage")).toBeInTheDocument();
+
+    // Diagnostics section is collapsed by default (zero diagnostics API calls).
+    expect(screen.queryByTestId("video-diagnostics-body")).not.toBeInTheDocument();
+    expect(
+      vi.mocked(api).mock.calls.some(([path]) => path === "/now-playing/video/diagnostics"),
+    ).toBe(false);
+
+    // Open "Filas de reprodução" read-only inspector.
+    await user.click(screen.getByRole("button", { name: /Filas de reprodução/i }));
+    expect(await screen.findByTestId("floating-queues-panel")).toBeInTheDocument();
+    expect(await screen.findByText("Filme Discord")).toBeInTheDocument();
+
+    // Switch to Web tab -> shows empty state without any mutation calls.
+    await user.click(screen.getByRole("tab", { name: "Web" }));
+    expect(await screen.findByText(/Nenhum vídeo na fila de Web/i)).toBeInTheDocument();
+    expect(
+      vi.mocked(api).mock.calls.every(([, method]) => method === undefined || method === "GET"),
+    ).toBe(true);
+
+    // Expand diagnostics -> fetches server diagnostics and differentiates Server vs Player.
+    await user.click(screen.getByRole("button", { name: /Diagnóstico da transmissão/i }));
+    expect(await screen.findByTestId("video-diagnostics-body")).toBeInTheDocument();
+    expect(await screen.findByText("1280x720")).toBeInTheDocument();
+    expect(screen.getByText("HTTP WebM (MSE)")).toBeInTheDocument();
+    expect(screen.getByText(/Player \(navegador\)/i)).toBeInTheDocument();
+  });
 });

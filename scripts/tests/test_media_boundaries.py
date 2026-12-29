@@ -83,7 +83,7 @@ fn text() { let s = r##"use librqbit::Session;"##; }
             (backend / "tests/regression").mkdir(parents=True)
             (root / "scripts").mkdir()
             (backend / "Cargo.toml").write_text('''[dependencies]
-streamforge-rs = { version = "=0.4.0", default-features = false }
+streamforge-rs = { version = "=0.4.1", default-features = false }
 [[test]]
 name = "regression"
 path = "tests/regression/mod.rs"

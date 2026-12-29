@@ -27,7 +27,7 @@ runs:
           -DCMAKE_BUILD_TYPE=Release \
           -DCMAKE_INSTALL_PREFIX="$install_dir" \
           -DBUILD_GUI=OFF \
-          -DBUILD_TESTS=OFF \
+          -DBUILD_TESTING=OFF \
           -DBUILD_SHARED_LIBS=OFF
 
         cmake --build "$build_dir" --parallel 2

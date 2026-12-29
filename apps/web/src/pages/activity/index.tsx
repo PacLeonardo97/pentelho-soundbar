@@ -1,6 +1,17 @@
-import { Eye, Loader2, Maximize, Minimize, RefreshCw, Tv, Volume2, VolumeX } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Eye,
+  Loader2,
+  Maximize,
+  Minimize,
+  RefreshCw,
+  Tv,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { VideoDiagnosticsPanel } from "../../components/nowPlaying/VideoDiagnosticsPanel";
 import { Slider } from "../../components/Slider";
 import { Button } from "../../components/ui/Button";
 import {
@@ -14,6 +25,13 @@ import {
   refreshActivityToken,
   revokeActivityToken,
 } from "../../lib/discord-activity";
+import {
+  createWebmMsePlayer,
+  type MsePlayerState,
+  type PlayerQualityMetrics,
+  type WebmMsePlayerHandle,
+} from "../../lib/webm-mse-player";
+import type { NowPlayingVideoDiagnostics } from "../../types/nowPlaying";
 import { videoTime } from "../../types/video";
 
 type Phase =
@@ -23,12 +41,8 @@ type Phase =
   | { kind: "error"; message: string }
   | { kind: "ready"; auth: ActivityAuthSession };
 
-type StreamStatus = "idle" | "buffering" | "playing" | "autoplay_blocked" | "reconnecting";
-
 const VOLUME_STORAGE_KEY = "soundbot.activity.volume";
 const MUTED_STORAGE_KEY = "soundbot.activity.muted";
-const WEBM_MIME = 'video/webm; codecs="vp8, opus"';
-const MAX_BACK_BUFFER_SECONDS = 30;
 
 function readInitialVolume(): number {
   try {
@@ -46,99 +60,6 @@ function readInitialMuted(): boolean {
     return window.localStorage.getItem(MUTED_STORAGE_KEY) === "true";
   } catch {
     return false;
-  }
-}
-
-function waitForBufferUpdate(sourceBuffer: SourceBuffer): Promise<void> {
-  if (!sourceBuffer.updating) return Promise.resolve();
-
-  return new Promise((resolve) => {
-    const onEnd = () => {
-      sourceBuffer.removeEventListener("updateend", onEnd);
-      resolve();
-    };
-
-    sourceBuffer.addEventListener("updateend", onEnd);
-  });
-}
-
-async function pumpWebmStreamToMse(
-  videoEl: HTMLVideoElement,
-  viewerToken: string,
-  signal: AbortSignal,
-  onAutoplayBlocked: () => void,
-) {
-  if (typeof MediaSource === "undefined" || !MediaSource.isTypeSupported(WEBM_MIME)) {
-    throw new Error("Navegador sem suporte a MediaSource WebM (VP8/Opus).");
-  }
-
-  const mediaSource = new MediaSource();
-  const objectUrl = URL.createObjectURL(mediaSource);
-  videoEl.src = objectUrl;
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const onOpen = () => {
-        mediaSource.removeEventListener("sourceopen", onOpen);
-        resolve();
-      };
-
-      const onAbort = () => {
-        mediaSource.removeEventListener("sourceopen", onOpen);
-        reject(new DOMException("Aborted", "AbortError"));
-      };
-
-      mediaSource.addEventListener("sourceopen", onOpen);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-
-    const sourceBuffer = mediaSource.addSourceBuffer(WEBM_MIME);
-    sourceBuffer.mode = "sequence";
-
-    const response = await fetch(activityStreamUrl(), {
-      headers: { Authorization: `Bearer ${viewerToken}` },
-      signal,
-      cache: "no-store",
-    });
-    if (!response.ok || !response.body) {
-      throw new Error(`Falha ao abrir stream de vídeo (${response.status}).`);
-    }
-
-    const reader = response.body.getReader();
-    let startedPlayback = false;
-
-    while (!signal.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-
-      if (!value || value.byteLength === 0) continue;
-
-      await waitForBufferUpdate(sourceBuffer);
-      if (signal.aborted) break;
-
-      sourceBuffer.appendBuffer(value);
-      await waitForBufferUpdate(sourceBuffer);
-
-      if (!startedPlayback) {
-        startedPlayback = true;
-        void videoEl.play().catch(onAutoplayBlocked);
-      }
-
-      if (videoEl.currentTime > MAX_BACK_BUFFER_SECONDS && sourceBuffer.buffered.length > 0) {
-        const start = sourceBuffer.buffered.start(0);
-        const pruneEnd = videoEl.currentTime - MAX_BACK_BUFFER_SECONDS;
-        if (pruneEnd > start + 2) {
-          sourceBuffer.remove(start, pruneEnd);
-          await waitForBufferUpdate(sourceBuffer);
-        }
-      }
-    }
-
-    if (mediaSource.readyState === "open" && !sourceBuffer.updating) {
-      mediaSource.endOfStream();
-    }
-  } finally {
-    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -236,11 +157,15 @@ function ActivityStatusNotice({
 function ActivityStageOverlays({
   active,
   streamStatus,
+  errorMessage,
   onUnlock,
+  onReconnect,
 }: {
   active: boolean;
-  streamStatus: StreamStatus;
+  streamStatus: MsePlayerState;
+  errorMessage: string | null;
   onUnlock: () => void;
+  onReconnect: () => void;
 }) {
   if (!active) {
     return (
@@ -267,14 +192,38 @@ function ActivityStageOverlays({
     );
   }
 
-  if (streamStatus === "buffering" || streamStatus === "reconnecting") {
+  if (streamStatus === "error") {
     return (
-      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50">
+      <div
+        role="alert"
+        className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 p-6 text-center"
+      >
+        <AlertCircle size={28} className="text-rose-400" aria-hidden="true" />
+        <p className="max-w-md text-xs text-rose-200">
+          {errorMessage ?? "Não foi possível reproduzir o stream de vídeo."}
+        </p>
+        <Button variant="secondary" onClick={onReconnect}>
+          <RefreshCw size={14} /> Reconectar
+        </Button>
+      </div>
+    );
+  }
+
+  if (
+    streamStatus === "connecting" ||
+    streamStatus === "buffering" ||
+    streamStatus === "reconnecting"
+  ) {
+    return (
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50 px-4">
         <div className="flex items-center gap-2 rounded-full bg-slate-900/90 px-4 py-2 text-xs text-slate-200">
           <Loader2 size={14} className="animate-spin text-indigo-400" />
-          {streamStatus === "reconnecting"
-            ? "Reconectando transmissão…"
-            : "Carregando vídeo ao vivo…"}
+          <span>
+            {errorMessage ??
+              (streamStatus === "reconnecting"
+                ? "Reconectando transmissão…"
+                : "Carregando vídeo ao vivo…")}
+          </span>
         </div>
       </div>
     );
@@ -290,14 +239,17 @@ function ActivityVideoStage({
   viewerToken: string;
   session: ActivitySessionSnapshot | null;
 }) {
-  const [streamStatus, setStreamStatus] = useState<StreamStatus>("idle");
+  const [streamStatus, setStreamStatus] = useState<MsePlayerState>("idle");
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [playerMetrics, setPlayerMetrics] = useState<PlayerQualityMetrics | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [volume, setVolume] = useState<number>(readInitialVolume);
   const [muted, setMuted] = useState<boolean>(readInitialMuted);
   const [fullscreen, setFullscreen] = useState(false);
-  const [streamNonce, setStreamNonce] = useState(0);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerRef = useRef<WebmMsePlayerHandle | null>(null);
   const tokenRef = useRef(viewerToken);
   tokenRef.current = viewerToken;
 
@@ -332,31 +284,53 @@ function ActivityVideoStage({
     if (!el) return;
 
     if (!activeSessionId) {
+      playerRef.current?.close();
+      playerRef.current = null;
       el.removeAttribute("src");
       el.load();
       setStreamStatus("idle");
+      setStatusMessage(null);
+      setPlayerMetrics(null);
 
       return;
     }
 
-    const controller = new AbortController();
-    let retryTimer: number | undefined;
-    setStreamStatus("buffering");
-
-    void pumpWebmStreamToMse(el, tokenRef.current, controller.signal, () => {
-      setStreamStatus("autoplay_blocked");
-    }).catch(() => {
-      if (!controller.signal.aborted) {
-        setStreamStatus("reconnecting");
-        retryTimer = window.setTimeout(() => setStreamNonce((n) => n + 1), 2000);
-      }
+    const handle = createWebmMsePlayer({
+      video: el,
+      streamUrl: activityStreamUrl(),
+      headers: () => ({ Authorization: `Bearer ${tokenRef.current}` }),
+      onStateChange: (nextState, message) => {
+        setStreamStatus(nextState);
+        setStatusMessage(message);
+      },
+      onMetrics: setPlayerMetrics,
     });
+    playerRef.current = handle;
 
     return () => {
-      controller.abort();
-      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      handle.close();
+      if (playerRef.current === handle) playerRef.current = null;
     };
-  }, [activeSessionId, streamNonce]);
+  }, [activeSessionId]);
+
+  const serverDiagnostics = useMemo<NowPlayingVideoDiagnostics | null>(() => {
+    if (!session) return null;
+
+    return {
+      active: session.active,
+      sessionId: session.sessionId ?? null,
+      target: "discord",
+      transport: "http_webm",
+      state: session.state,
+      resolution: session.resolution ?? null,
+      fps: session.fps ?? null,
+      bitrateKbps: session.bitrateKbps ?? null,
+      viewers: session.viewers,
+      audioCodec: "opus",
+      videoCodec: "vp8",
+      webm: session.serverMetrics ?? null,
+    };
+  }, [session]);
 
   async function toggleFullscreen() {
     const node = stageRef.current;
@@ -376,6 +350,7 @@ function ActivityVideoStage({
     try {
       await el.play();
       setStreamStatus("playing");
+      setStatusMessage(null);
     } catch {
       setStreamStatus("autoplay_blocked");
     }
@@ -387,20 +362,15 @@ function ActivityVideoStage({
       className="relative flex w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-800 bg-black shadow-2xl"
     >
       <div className="relative aspect-video w-full bg-black">
-        <video
-          ref={videoRef}
-          playsInline
-          autoPlay
-          className="h-full w-full object-contain"
-          onPlaying={() => setStreamStatus("playing")}
-          onWaiting={() => setStreamStatus("buffering")}
-        >
+        <video ref={videoRef} playsInline autoPlay className="h-full w-full object-contain">
           <track kind="captions" />
         </video>
         <ActivityStageOverlays
           active={Boolean(activeSessionId)}
           streamStatus={streamStatus}
+          errorMessage={statusMessage}
           onUnlock={() => void unlockPlayback()}
+          onReconnect={() => playerRef.current?.reconnect()}
         />
       </div>
 
@@ -436,7 +406,7 @@ function ActivityVideoStage({
               type="button"
               aria-label="Reconectar vídeo"
               className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800"
-              onClick={() => setStreamNonce((n) => n + 1)}
+              onClick={() => playerRef.current?.reconnect()}
             >
               <RefreshCw size={16} />
             </button>
@@ -451,6 +421,14 @@ function ActivityVideoStage({
           </button>
         </div>
       </div>
+
+      <VideoDiagnosticsPanel
+        open={diagnosticsOpen}
+        onToggle={() => setDiagnosticsOpen((prev) => !prev)}
+        server={serverDiagnostics}
+        player={playerMetrics}
+        className="bg-slate-950/95"
+      />
     </div>
   );
 }

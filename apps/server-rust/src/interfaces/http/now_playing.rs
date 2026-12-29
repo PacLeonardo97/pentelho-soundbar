@@ -13,8 +13,11 @@ use tokio::sync::{broadcast, mpsc};
 use utoipa::ToSchema;
 
 use crate::app::AppState;
+use crate::domain::history::MediaTarget;
 use crate::domain::now_playing::{AudioSubscribeError, LiveAudioChunk, OggOpusMuxer};
+use crate::infrastructure::media::webm_stream::WebmStreamMetrics;
 use crate::infrastructure::media::webrtc_publisher::IceConfig;
+use crate::interfaces::http::activity::build_live_webm_response;
 use crate::interfaces::http::auth::OkResponse;
 use crate::shared::error::{AppError, AppResult};
 
@@ -64,9 +67,34 @@ pub struct BrowserVideoIceRequest {
     pub sdp_mline_index: Option<u16>,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlayingVideoDiagnosticsResponse {
+    pub active: bool,
+    pub session_id: Option<String>,
+    pub target: Option<MediaTarget>,
+    pub transport: Option<String>,
+    pub state: String,
+    pub resolution: Option<String>,
+    pub fps: Option<u32>,
+    pub bitrate_kbps: Option<u32>,
+    pub viewers: usize,
+    pub audio_codec: Option<String>,
+    pub video_codec: Option<String>,
+    pub webm: Option<WebmStreamMetrics>,
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/now-playing/stream", get(stream_now_playing_audio))
+        .route(
+            "/api/now-playing/video/stream",
+            get(stream_now_playing_video),
+        )
+        .route(
+            "/api/now-playing/video/diagnostics",
+            get(get_now_playing_video_diagnostics),
+        )
         .route("/api/now-playing/video/offer", post(create_video_offer))
         .route("/api/now-playing/video/answer", post(apply_video_answer))
         .route("/api/now-playing/video/ice", post(add_video_ice_candidate))
@@ -200,6 +228,72 @@ pub async fn stream_now_playing_audio(
         headers.insert(HeaderName::from_static("x-now-playing-session"), val);
     }
     Ok(response)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/now-playing/video/stream",
+    responses(
+        (status = 200, description = "Private admin live WebM (VP8+Opus) video stream reusing the active pipeline"),
+        (status = 404, body = crate::shared::error::ErrorBody)
+    )
+)]
+pub async fn stream_now_playing_video(State(state): State<AppState>) -> AppResult<Response> {
+    let active_sub = match state.video_player.subscribe_active_webm_stream().await {
+        Some(pair) => Some(pair),
+        None => state.discord_video.active_session().and_then(|sess| {
+            sess.media_stream
+                .subscribe()
+                .map(|sub| (sess.session_id, sub))
+        }),
+    };
+    let Some((session_id, subscription)) = active_sub else {
+        return Err(AppError::not_found(
+            "Nenhuma transmissão de vídeo ativa para o preview WebM",
+        ));
+    };
+    state.video_player.refresh_viewer_counts(&state).await;
+    Ok(build_live_webm_response(&state, &session_id, subscription))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/now-playing/video/diagnostics",
+    responses((status = 200, body = NowPlayingVideoDiagnosticsResponse))
+)]
+pub async fn get_now_playing_video_diagnostics(
+    State(state): State<AppState>,
+) -> Json<NowPlayingVideoDiagnosticsResponse> {
+    let status = state.video_player.status();
+    let snap = state.now_playing.snapshot();
+    let webm = match state.video_player.active_webm_metrics().await {
+        Some(metrics) => Some(metrics),
+        None => state
+            .discord_video
+            .active_session()
+            .map(|sess| sess.media_stream.metrics()),
+    };
+    let target = status.target.or(snap.target);
+    let transport = match target {
+        Some(MediaTarget::Discord) => Some("http_webm".to_owned()),
+        Some(MediaTarget::Web | MediaTarget::TeamSpeak) => Some("web_rtc".to_owned()),
+        None => None,
+    };
+    let active = status.current_video.is_some() || (snap.active && snap.has_video);
+    Json(NowPlayingVideoDiagnosticsResponse {
+        active,
+        session_id: snap.session_id,
+        target,
+        transport,
+        state: format!("{:?}", status.state).to_lowercase(),
+        resolution: (!status.resolution.is_empty()).then_some(status.resolution),
+        fps: (status.fps > 0).then_some(status.fps),
+        bitrate_kbps: (status.bitrate_kbps > 0).then_some(status.bitrate_kbps),
+        viewers: status.viewers.max(snap.listeners),
+        audio_codec: active.then(|| "opus".to_owned()),
+        video_codec: active.then(|| "vp8".to_owned()),
+        webm,
+    })
 }
 
 #[utoipa::path(
