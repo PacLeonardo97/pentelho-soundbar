@@ -40,12 +40,7 @@
     "turbo": "^2.11.14"
   },
   "overrides": {
-    "eslint-plugin-react": {
-      "eslint": "$eslint"
-    },
-    "eslint-plugin-jsx-a11y": {
-      "eslint": "$eslint"
-    }
+    "eslint": "^10.17.0"
   },
   "packageManager": "npm@11.19.0",
   "engines": {
