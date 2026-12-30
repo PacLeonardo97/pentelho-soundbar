@@ -38,5 +38,11 @@ export interface WsServerEnvelope<T = unknown> {
 export type WsClientCommand =
   | { op: "subscribe"; topics: WsTopic[] }
   | { op: "unsubscribe"; topics: WsTopic[] }
-  | { op: "resync"; lastSeq: number; epoch?: string }
+  | {
+      op: "resync";
+      topic?: WsTopic;
+      lastSeq?: number;
+      topicSeqs?: Partial<Record<WsTopic, number>>;
+      epoch?: string;
+    }
   | { op: "ping" };

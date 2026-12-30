@@ -80,6 +80,15 @@ impl QueueManager {
         self.repo.list_for(pagination, target)
     }
 
+    pub fn list_filtered(
+        &self,
+        pagination: Pagination,
+        target: Option<MediaTarget>,
+        kind: Option<&str>,
+    ) -> AppResult<PaginatedResponse<Value>> {
+        self.repo.list_filtered(pagination, target, kind)
+    }
+
     pub fn remove(&self, state: &AppState, id: &str) -> AppResult<Option<MediaQueueRecord>> {
         let removed = self.repo.remove(id)?;
         broadcast_queue_changed(state);
@@ -120,7 +129,16 @@ impl QueueManager {
         state: &AppState,
         target: Option<MediaTarget>,
     ) -> AppResult<Vec<MediaQueueRecord>> {
-        let cleared = self.repo.clear_for(target)?;
+        self.clear_filtered(state, target, None)
+    }
+
+    pub fn clear_filtered(
+        &self,
+        state: &AppState,
+        target: Option<MediaTarget>,
+        kind: Option<&str>,
+    ) -> AppResult<Vec<MediaQueueRecord>> {
+        let cleared = self.repo.clear_filtered(target, kind)?;
         broadcast_queue_changed(state);
         Ok(cleared)
     }

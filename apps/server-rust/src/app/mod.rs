@@ -103,20 +103,20 @@ impl AppState {
         let host_admin = HostAdminService::new(db.clone(), HostAdminConfig::from_process());
         let ws_hub = WsHub::new(WS_CHANNEL_CAPACITY);
         let ws_tx = ws_hub.sender();
-        let teamspeak_video = TeamSpeakVideoAdapter::new(teamspeak.clone(), ws_tx.clone());
-        let discord_video = DiscordVideoAdapter::new(ws_tx.clone());
+        let teamspeak_video = TeamSpeakVideoAdapter::new(teamspeak.clone(), ws_hub.clone());
+        let discord_video = DiscordVideoAdapter::new(ws_hub.clone());
         let media_video = VideoDistributor::new();
         media_video.register(Arc::new(BrowserVideoAdapter::new()) as Arc<dyn VideoOutputAdapter>);
         media_video.register(Arc::new(teamspeak_video.clone()) as Arc<dyn VideoOutputAdapter>);
         media_video.register(Arc::new(discord_video.clone()) as Arc<dyn VideoOutputAdapter>);
-        let diagnostic_tx = ws_tx.clone();
+        let diagnostic_hub = ws_hub.clone();
         voice.set_diagnostic_observer(move |diagnostic, fallback_provider| {
-            let _ = diagnostic_tx.send(WsEnvelope::new(
+            let _ = diagnostic_hub.publish(
                 "voice_triggers.diagnostic",
                 serde_json::json!({
                     "diagnostic": diagnostic, "fallbackProvider": fallback_provider,
                 }),
-            ));
+            );
         });
         Ok(Self {
             failed_accelerators: Arc::default(),

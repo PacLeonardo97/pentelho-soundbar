@@ -237,13 +237,13 @@ export interface components {
       name: string;
     };
     DatabaseMetricsSnapshot: {
+      dbOperationsTotal: number;
       mutexContentionsTotal: number;
       mutexHoldMsTotal: number;
       mutexWaitMsTotal: number;
-      readQueriesTotal: number;
+      readOperationsTotal: number;
       readerPoolSize: number;
-      sqlQueriesTotal: number;
-      writeQueriesTotal: number;
+      writeOperationsTotal: number;
     };
     DiscordGuildInfo: {
       id: string;
@@ -569,7 +569,7 @@ export interface components {
       bot: components["schemas"]["BotStatus"];
       counts: components["schemas"]["OverviewCounts"];
       generatedAt: string;
-      playback: unknown;
+      playback: components["schemas"]["PlaybackStatus"];
       recentHistory: components["schemas"]["HistoryEntry"][];
       video: components["schemas"]["VideoPlaybackStatus"];
     };

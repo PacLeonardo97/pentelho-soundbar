@@ -82,5 +82,10 @@ pub async fn list_history(
 
     let pagination = Pagination::from_query(&query)?;
     let repo = HistoryRepository::new(state.db.clone());
-    Ok(Json(repo.paginate(pagination, &filter)?))
+    let page = tokio::task::spawn_blocking(move || repo.paginate(pagination, &filter))
+        .await
+        .map_err(|err| {
+            crate::shared::error::AppError::internal(format!("Falha ao consultar histórico: {err}"))
+        })??;
+    Ok(Json(page))
 }

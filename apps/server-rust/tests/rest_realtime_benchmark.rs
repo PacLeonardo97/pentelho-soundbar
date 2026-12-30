@@ -191,7 +191,7 @@ async fn benchmark_overview_legacy_10_requests() {
         "/api/videos/player",
         "/api/history?page=1&limit=8",
         "/api/auto-channel/status",
-        "/api/queue?page=1&limit=100",
+        "/api/queue?page=1&limit=20",
     ];
 
     for uri in legacy_uris {
@@ -281,7 +281,8 @@ async fn benchmark_overview_modern_2_requests_and_concurrency() {
     let after_metrics = db.metrics();
     latencies_ms.sort_by(f64::total_cmp);
     #[allow(clippy::cast_precision_loss)]
-    let sql_per_load = (after_metrics.sql_queries_total - before_metrics.sql_queries_total) as f64
+    let db_ops_per_load = (after_metrics.db_operations_total - before_metrics.db_operations_total)
+        as f64
         / iterations as f64;
     let contentions =
         after_metrics.mutex_contentions_total - before_metrics.mutex_contentions_total;
@@ -289,16 +290,83 @@ async fn benchmark_overview_modern_2_requests_and_concurrency() {
     let hold_ms = after_metrics.mutex_hold_ms_total - before_metrics.mutex_hold_ms_total;
 
     println!(
-        "[BENCH][MODERN_OVERVIEW] requests={} payload_bytes={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} sql_per_load={:.1} reader_pool={} mutex_contentions={} mutex_wait_ms={:.3} mutex_hold_ms={:.3}",
+        "[BENCH][MODERN_OVERVIEW] requests={} payload_bytes={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} db_ops_per_load={:.1} reader_pool={} mutex_contentions={} mutex_wait_ms={:.3} mutex_hold_ms={:.3}",
         modern_uris.len(),
         total_bytes_per_load,
         percentile(&latencies_ms, 0.50),
         percentile(&latencies_ms, 0.95),
         percentile(&latencies_ms, 0.99),
-        sql_per_load,
+        db_ops_per_load,
         after_metrics.reader_pool_size,
         contentions,
         wait_ms,
         hold_ms,
+    );
+}
+
+#[tokio::test]
+#[ignore = "manual benchmark run"]
+async fn benchmark_concurrent_readers_and_ws_fanout() {
+    let (state, _dir) = seeded_state();
+    let db = state.db.clone();
+    let ws_hub = state.ws_hub.clone();
+    let app = build_router(state);
+    let cookie = login(&app).await;
+
+    let mut subs: Vec<_> = (0..4).map(|_| ws_hub.subscribe()).collect();
+    let before = db.metrics();
+    let started = Instant::now();
+
+    let mut http_tasks = Vec::new();
+    for _ in 0..8 {
+        let router = app.clone();
+        let c = cookie.clone();
+        http_tasks.push(tokio::spawn(async move {
+            let mut lats = Vec::with_capacity(15);
+            for _ in 0..15 {
+                let t0 = Instant::now();
+                let (s1, _) = get_bytes(&router, "/api/overview", &c).await;
+                let (s2, _) = get_bytes(&router, "/api/queue?page=1&limit=20", &c).await;
+                assert_eq!(s1, StatusCode::OK);
+                assert_eq!(s2, StatusCode::OK);
+                lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            lats
+        }));
+    }
+
+    for i in 0..40 {
+        let _ = ws_hub.publish("playback.progress", json!({ "progressMs": i * 250 }));
+        if i % 10 == 0 {
+            let _ = ws_hub.publish("queue.updated", json!({ "seqCheck": i }));
+        }
+    }
+
+    let mut all_lats = Vec::new();
+    for t in http_tasks {
+        all_lats.extend(t.await.expect("join"));
+    }
+    all_lats.sort_by(f64::total_cmp);
+
+    let mut ws_received = 0usize;
+    for sub in &mut subs {
+        while sub.try_recv().is_ok() {
+            ws_received += 1;
+        }
+    }
+
+    let after = db.metrics();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "[BENCH][CONCURRENT_8x15] elapsed_ms={:.2} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} db_ops={} read_ops={} mutex_contentions={} mutex_wait_ms={:.3} ws_fanout_received={}",
+        elapsed_ms,
+        percentile(&all_lats, 0.50),
+        percentile(&all_lats, 0.95),
+        percentile(&all_lats, 0.99),
+        after.db_operations_total - before.db_operations_total,
+        after.read_operations_total - before.read_operations_total,
+        after.mutex_contentions_total - before.mutex_contentions_total,
+        after.mutex_wait_ms_total - before.mutex_wait_ms_total,
+        ws_received,
     );
 }

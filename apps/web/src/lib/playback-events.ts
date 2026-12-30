@@ -52,7 +52,6 @@ function applyQueueOrPlaybackEvent(
 
   if (type === "queue.updated") {
     refresh("/queue");
-    refresh("/videos/queue");
 
     return true;
   }

@@ -134,7 +134,112 @@ async fn overview_endpoint_returns_aggregated_counts_and_recent_history() {
 
     let metrics = db.metrics();
     assert_eq!(metrics.reader_pool_size, 4);
-    assert!(metrics.read_queries_total >= 2);
+    assert!(metrics.read_operations_total >= 2);
+}
+
+#[tokio::test]
+async fn queue_kind_and_target_filtering_preserve_isolation() {
+    use soundbot_server::infrastructure::repositories::queue::{
+        MAX_UNIFIED_QUEUE_SIZE, MediaQueueRecord, MediaQueueRepository, MediaQueueRequestContext,
+    };
+
+    let (state, _dir) = test_state();
+    let repo = MediaQueueRepository::new(state.db.clone());
+    let req_ctx = || MediaQueueRequestContext {
+        requested_by: "admin".to_owned(),
+        requested_name: Some("Admin".to_owned()),
+        source: "web".to_owned(),
+        command_name: None,
+        command_id: None,
+        channel_id: None,
+        correlation_id: None,
+    };
+
+    for (id, kind, target) in [
+        (
+            "11111111-1111-4111-8111-111111111111",
+            "music",
+            MediaTarget::TeamSpeak,
+        ),
+        (
+            "22222222-2222-4222-8222-222222222222",
+            "video",
+            MediaTarget::TeamSpeak,
+        ),
+        (
+            "33333333-3333-4333-8333-333333333333",
+            "video",
+            MediaTarget::Discord,
+        ),
+    ] {
+        repo.add(
+            &MediaQueueRecord {
+                id: id.to_owned(),
+                kind: kind.to_owned(),
+                target_adapter: target,
+                resource_id: Some(id.to_owned()),
+                provider: Some("local".to_owned()),
+                payload: json!({ "id": id, "title": format!("{kind}-{id}"), "provider": "local" }),
+                request: req_ctx(),
+            },
+            false,
+            MAX_UNIFIED_QUEUE_SIZE,
+        )
+        .expect("enqueue");
+    }
+
+    let app = build_router(state);
+    let cookie = login(&app).await;
+
+    // Filter kind=video & target=discord returns only Discord video
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/queue?kind=video&target=discord")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("req");
+    let resp = app.clone().oneshot(req).await.expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert_eq!(body["meta"]["total"], 1);
+    assert_eq!(
+        body["data"][0]["id"],
+        "33333333-3333-4333-8333-333333333333"
+    );
+
+    // Invalid kind returns 400
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/queue?kind=invalid")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("req");
+    let resp = app.clone().oneshot(req).await.expect("resp");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Clear only TeamSpeak videos; TeamSpeak music and Discord video must survive
+    let req = Request::builder()
+        .method(Method::DELETE)
+        .uri("/api/queue?kind=video&target=teamspeak")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("req");
+    let resp = app.clone().oneshot(req).await.expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/queue")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("req");
+    let resp = app.oneshot(req).await.expect("resp");
+    let remaining: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert_eq!(remaining["meta"]["total"], 2);
 }
 
 #[tokio::test]
@@ -231,18 +336,26 @@ async fn ws_rejects_unauthenticated_upgrade_with_401() {
 fn ws_hub_sequencing_replay_and_topic_authorization_work() {
     let hub = WsHub::new(64);
     let epoch = hub.epoch().to_owned();
-    let e1 = hub.publish("bot.status", json!({ "connected": true }));
-    let e2 = hub.publish("queue.updated", json!({}));
-    let e3 = hub.publish("voice_triggers.diagnostic", json!({ "code": "ok" }));
+    let b1 = hub.publish("bot.status", json!({ "connected": true }));
+    let v1 = hub.publish("voice_triggers.diagnostic", json!({ "code": "ok" }));
+    let b2 = hub.publish("sound.created", json!({ "id": 1 }));
+    let b3 = hub.publish("command.created", json!({ "id": 2 }));
+    let progress = hub.publish("playback.progress", json!({ "progressMs": 1000 }));
+    let p1 = hub.publish("playback.started", json!({ "title": "Track" }));
 
-    assert_eq!(e1.seq, 1);
-    assert_eq!(e2.seq, 2);
-    assert_eq!(e3.seq, 3);
-    assert_eq!(e1.topic, WsTopic::Bot);
-    assert_eq!(e2.topic, WsTopic::Queue);
-    assert_eq!(e3.topic, WsTopic::Voice);
+    // Per-topic contiguous sequencing: Voice events do NOT create gaps in Bot!
+    assert_eq!(b1.seq, 1);
+    assert_eq!(b2.seq, 2);
+    assert_eq!(b3.seq, 3);
+    assert_eq!(v1.seq, 1);
+    assert_eq!(b1.topic, WsTopic::Bot);
+    assert_eq!(v1.topic, WsTopic::Voice);
 
-    match hub.replay_since(1, Some(&epoch)) {
+    // Ephemeral progress ticks are unsequenced (seq=0) and do not advance Playback seq!
+    assert_eq!(progress.seq, 0);
+    assert_eq!(p1.seq, 1);
+
+    match hub.replay_topic_since(WsTopic::Bot, 1, Some(&epoch)) {
         ReplayResult::Events(events) => {
             assert_eq!(events.len(), 2);
             assert_eq!(events[0].seq, 2);
@@ -252,7 +365,7 @@ fn ws_hub_sequencing_replay_and_topic_authorization_work() {
     }
 
     assert!(matches!(
-        hub.replay_since(1, Some("different-epoch")),
+        hub.replay_topic_since(WsTopic::Bot, 1, Some("different-epoch")),
         ReplayResult::SnapshotRequired
     ));
 
@@ -268,19 +381,25 @@ fn nginx_configs_enforce_cache_policies_and_activity_isolation() {
     let activity_conf =
         std::fs::read_to_string(root.join("nginx-activity.conf")).expect("nginx-activity.conf");
 
-    // Private panel cache & route preservation
+    // Private panel cache, ^~ API precedence, 404 no-store, and route preservation
     assert!(private_conf.contains("location = /version.json"));
     assert!(private_conf.contains("location = /index.html"));
+    assert!(private_conf.contains("location @no_cache_404"));
+    assert!(private_conf.contains("error_page 404 = @no_cache_404;"));
+    assert!(private_conf.contains("location ^~ /api/ {"));
+    assert!(private_conf.contains("location ^~ /api/voice-triggers/ {"));
+    assert!(private_conf.contains("location ^~ /ws {"));
     assert!(private_conf.contains("Cache-Control \"no-cache, no-store, must-revalidate\" always;"));
     assert!(private_conf.contains("Cache-Control \"public, max-age=31536000, immutable\";"));
     assert!(!private_conf.contains("immutable\" always"));
     assert!(private_conf.contains("location = /api/voice-triggers {"));
     assert!(private_conf.contains("client_max_body_size 2049m;"));
-    assert!(private_conf.contains("location /ws {"));
 
     // Activity strict isolation & cache preservation
     assert!(activity_conf.contains("location / {\n        return 404;\n    }"));
     assert!(activity_conf.contains("location = /version.json"));
+    assert!(activity_conf.contains("location @no_cache_404"));
+    assert!(activity_conf.contains("error_page 404 = @no_cache_404;"));
     assert!(activity_conf.contains("Cache-Control \"public, max-age=31536000, immutable\";"));
     assert!(!activity_conf.contains("immutable\" always"));
     for allowed in [
@@ -294,6 +413,7 @@ fn nginx_configs_enforce_cache_policies_and_activity_isolation() {
         assert!(activity_conf.contains(allowed), "missing {allowed}");
     }
     assert!(!activity_conf.contains("location /api/ {"));
+    assert!(!activity_conf.contains("location ^~ /api/ {"));
     assert!(!activity_conf.contains("location /ws"));
     assert!(!activity_conf.contains("location /docs"));
 }

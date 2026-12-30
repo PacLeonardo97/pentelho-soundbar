@@ -4,8 +4,14 @@ import { DEBUG } from "../lib/api";
 import { useAppVersionCheck } from "../lib/version-check";
 import { Button } from "./ui";
 
-export function UpdateAvailableBanner() {
-  const { updateAvailable, chunkError, dismissed, dismiss, reload } = useAppVersionCheck(!DEBUG);
+export function UpdateAvailableBanner({
+  manifestUrl = "/version.json",
+  enabled = true,
+}: { manifestUrl?: string; enabled?: boolean } = {}) {
+  const { updateAvailable, chunkError, dismissed, dismiss, reload } = useAppVersionCheck(
+    !DEBUG && enabled,
+    manifestUrl,
+  );
 
   if (!updateAvailable || dismissed) return null;
 

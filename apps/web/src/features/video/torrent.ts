@@ -80,7 +80,7 @@ export function useTorrentForm(
     }) => api("/videos/queue", "POST", { provider: "torrent", ...value }),
     onSuccess: async (_result, variables) => {
       await Promise.all(
-        ["/queue", "/videos/queue", "/videos/player", "/videos/history", "/history"].map((key) =>
+        ["/queue", "/videos/player", "/videos/history", "/history", "/overview"].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
         ),
       );

@@ -23,9 +23,10 @@ export function isDifferentBuildVersion(
 
 export async function fetchVersionManifest(
   fetcher: typeof fetch = fetch,
+  manifestUrl = "/version.json",
 ): Promise<VersionManifest | null> {
   try {
-    const response = await fetcher("/version.json", {
+    const response = await fetcher(manifestUrl, {
       cache: "no-store",
       credentials: "same-origin",
       headers: { Accept: "application/json" },
@@ -57,10 +58,10 @@ export interface AppVersionState {
   reload: () => void;
 }
 
-export function useAppVersionCheck(enabled = true): AppVersionState {
+export function useAppVersionCheck(enabled = true, manifestUrl = "/version.json"): AppVersionState {
   const [remoteVersion, setRemoteVersion] = useState<string | null>(null);
   const [chunkError, setChunkError] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
@@ -75,11 +76,10 @@ export function useAppVersionCheck(enabled = true): AppVersionState {
       if (!force && now - lastCheckedAt < MIN_CHECK_INTERVAL_MS) return;
       lastCheckedAt = now;
 
-      const manifest = await fetchVersionManifest();
+      const manifest = await fetchVersionManifest(fetch, manifestUrl);
       if (cancelled || !manifest) return;
       if (isDifferentBuildVersion(manifest.version)) {
         setRemoteVersion(manifest.version);
-        setDismissed(false);
       }
     };
 
@@ -94,9 +94,12 @@ export function useAppVersionCheck(enabled = true): AppVersionState {
       // Prevent Vite's unhandled preload rejection without forcing an uncontrolled reload loop.
       event.preventDefault();
       setChunkError(true);
-      setDismissed(false);
+      setDismissedVersion(null);
       void runCheck(true);
     };
+
+    // Check immediately on mount so stale tabs detect a deploy right away.
+    void runCheck(true);
 
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
@@ -115,14 +118,17 @@ export function useAppVersionCheck(enabled = true): AppVersionState {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("vite:preloadError", onPreloadError);
     };
-  }, [enabled]);
+  }, [enabled, manifestUrl]);
+
+  const activeKey = remoteVersion ?? (chunkError ? "__chunk_error__" : null);
+  const dismissed = activeKey !== null && dismissedVersion === activeKey;
 
   return {
-    updateAvailable: Boolean(remoteVersion) || chunkError,
+    updateAvailable: activeKey !== null,
     remoteVersion,
     chunkError,
     dismissed,
-    dismiss: () => setDismissed(true),
+    dismiss: () => setDismissedVersion(activeKey),
     reload: () => window.location.reload(),
   };
 }

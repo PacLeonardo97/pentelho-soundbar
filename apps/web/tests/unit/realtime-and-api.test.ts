@@ -214,20 +214,20 @@ describe("realtime, API policy, query keys, uploads, and mocks", () => {
       expect(sockets).toHaveLength(1);
       sockets[0].onopen?.();
 
-      // Bootstrap ready sets epoch and snapshotSeq
+      // Bootstrap ready sets epoch and per-topic topicSeqs
       sockets[0].onmessage?.({
         data: JSON.stringify({
           v: 1,
-          seq: 10,
+          seq: 0,
           epoch: "epoch-a",
           topic: "system",
           type: "system.ready",
-          payload: { epoch: "epoch-a", snapshotSeq: 10 },
+          payload: { epoch: "epoch-a", topicSeqs: { bot: 10, queue: 4 } },
           at: new Date().toISOString(),
         }),
       });
 
-      // Duplicate seq (<= 10) is ignored
+      // Duplicate seq (<= 10 on topic bot) is ignored
       sockets[0].onmessage?.({
         data: JSON.stringify({
           v: 1,
@@ -241,11 +241,11 @@ describe("realtime, API policy, query keys, uploads, and mocks", () => {
       });
       expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(false);
 
-      // Gap (10 -> 13) triggers resync command and still applies event
+      // Gap (10 -> 12 on topic bot): buffers seq 12 WITHOUT advancing cursor prematurely
       sockets[0].onmessage?.({
         data: JSON.stringify({
           v: 1,
-          seq: 13,
+          seq: 12,
           epoch: "epoch-a",
           topic: "bot",
           type: "sound.created",
@@ -254,19 +254,39 @@ describe("realtime, API policy, query keys, uploads, and mocks", () => {
         }),
       });
       expect(
-        sockets[0].sent.some((m) => m.includes('"op":"resync"') && m.includes('"lastSeq":10')),
+        sockets[0].sent.some(
+          (m) =>
+            m.includes('"op":"resync"') &&
+            m.includes('"topic":"bot"') &&
+            m.includes('"lastSeq":10'),
+        ),
       ).toBe(true);
+      // seq 12 is buffered until seq 11 replay arrives, so /sounds is NOT invalidated yet
+      expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(false);
+
+      // Replayed seq 11 arrives -> applies seq 11 AND drains buffered seq 12 in order!
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 11,
+          epoch: "epoch-a",
+          topic: "bot",
+          type: "bot.status",
+          payload: { connected: true },
+          at: new Date().toISOString(),
+        }),
+      });
       expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(true);
 
       // Server restart (epoch change) invalidates active queries
       sockets[0].onmessage?.({
         data: JSON.stringify({
           v: 1,
-          seq: 1,
+          seq: 0,
           epoch: "epoch-b",
           topic: "system",
           type: "system.ready",
-          payload: { epoch: "epoch-b", snapshotSeq: 1 },
+          payload: { epoch: "epoch-b", topicSeqs: { bot: 1 } },
           at: new Date().toISOString(),
         }),
       });

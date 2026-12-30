@@ -6,6 +6,7 @@ import { queryKeys } from "./query-keys";
 
 const BASE_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
+const MAX_BUFFERED_PER_TOPIC = 64;
 const UNAUTHORIZED_CLOSE_CODES = new Set([1008, 4401]);
 
 export function computeReconnectDelay(attempt: number, random: () => number = Math.random): number {
@@ -32,9 +33,71 @@ interface RealtimeConnection {
   send: (cmd: WsClientCommand) => void;
 }
 
+interface BufferedFrame {
+  seq: number;
+  raw: string;
+}
+
+interface TopicCursor {
+  seq: number;
+  resyncing: boolean;
+  buffered: BufferedFrame[];
+}
+
 interface StreamCursor {
   epoch: string | null;
-  seq: number;
+  topics: Map<WsTopic, TopicCursor>;
+}
+
+function getTopicCursor(cursor: StreamCursor, topic: WsTopic): TopicCursor {
+  let entry = cursor.topics.get(topic);
+  if (!entry) {
+    entry = { seq: 0, resyncing: false, buffered: [] };
+    cursor.topics.set(topic, entry);
+  }
+
+  return entry;
+}
+
+function applyTopicSeqMap(
+  cursor: StreamCursor,
+  topicSeqs: Record<string, number> | undefined,
+  resetBuffers: boolean,
+) {
+  if (!topicSeqs) return;
+
+  for (const [topic, seq] of Object.entries(topicSeqs)) {
+    if (typeof seq !== "number" || seq < 0) continue;
+
+    const entry = getTopicCursor(cursor, topic as WsTopic);
+    entry.seq = seq;
+    if (resetBuffers) {
+      entry.resyncing = false;
+      entry.buffered = [];
+    }
+  }
+}
+
+function drainContiguousBuffer(client: QueryClient, entry: TopicCursor) {
+  while (entry.buffered.length > 0 && entry.buffered[0].seq <= entry.seq) {
+    entry.buffered.shift();
+  }
+
+  while (entry.buffered.length > 0 && entry.buffered[0].seq === entry.seq + 1) {
+    const next = entry.buffered.shift();
+    if (!next) break;
+    entry.seq = next.seq;
+    applyPlaybackMessage(client, next.raw);
+  }
+}
+
+function bufferFutureFrame(entry: TopicCursor, seq: number, raw: string) {
+  if (entry.buffered.some((item) => item.seq === seq)) return;
+  entry.buffered.push({ seq, raw });
+  entry.buffered.sort((a, b) => a.seq - b.seq);
+  if (entry.buffered.length > MAX_BUFFERED_PER_TOPIC) {
+    entry.buffered.splice(0, entry.buffered.length - MAX_BUFFERED_PER_TOPIC);
+  }
 }
 
 function parseEnvelope(raw: string): WsServerEnvelope | null {
@@ -55,17 +118,38 @@ function parseEnvelope(raw: string): WsServerEnvelope | null {
 function handleSystemReady(
   client: QueryClient,
   parsed: WsServerEnvelope,
-  payload: { epoch?: string; snapshotSeq?: number } | null,
+  payload: { epoch?: string; topicSeqs?: Record<string, number> } | null,
   cursor: StreamCursor,
 ) {
   const incomingEpoch = payload?.epoch ?? parsed.epoch ?? null;
-  const snapSeq =
-    typeof payload?.snapshotSeq === "number" ? payload.snapshotSeq : (parsed.seq ?? 0);
   const restarted =
     cursor.epoch !== null && incomingEpoch !== null && cursor.epoch !== incomingEpoch;
   if (incomingEpoch) cursor.epoch = incomingEpoch;
-  cursor.seq = Math.max(0, snapSeq);
+  if (restarted) {
+    cursor.topics.clear();
+  }
+
+  applyTopicSeqMap(cursor, payload?.topicSeqs, restarted);
   if (restarted) invalidateActiveExceptNowPlaying(client);
+}
+
+function handleSystemResyncComplete(
+  client: QueryClient,
+  payload: { topic?: WsTopic; seq?: number; epoch?: string; snapshotApplied?: boolean } | null,
+  cursor: StreamCursor,
+) {
+  if (payload?.epoch) cursor.epoch = payload.epoch;
+  if (!payload?.topic) return;
+
+  const entry = getTopicCursor(cursor, payload.topic);
+  entry.resyncing = false;
+  if (payload.snapshotApplied) {
+    if (typeof payload.seq === "number") entry.seq = payload.seq;
+    entry.buffered = entry.buffered.filter((frame) => frame.seq > entry.seq);
+    invalidateActiveExceptNowPlaying(client);
+  }
+
+  drainContiguousBuffer(client, entry);
 }
 
 function handleSystemControl(
@@ -73,14 +157,24 @@ function handleSystemControl(
   parsed: WsServerEnvelope,
   cursor: StreamCursor,
 ): boolean {
-  if (parsed.type === "system.subscribed" || parsed.type === "system.pong") {
-    return true;
-  }
+  if (parsed.type === "system.pong") return true;
 
   const payload =
     parsed.payload && typeof parsed.payload === "object"
-      ? (parsed.payload as { epoch?: string; snapshotSeq?: number; seq?: number })
+      ? (parsed.payload as {
+          epoch?: string;
+          topic?: WsTopic;
+          seq?: number;
+          snapshotApplied?: boolean;
+          topicSeqs?: Record<string, number>;
+        })
       : null;
+
+  if (parsed.type === "system.subscribed") {
+    applyTopicSeqMap(cursor, payload?.topicSeqs, false);
+
+    return true;
+  }
 
   if (parsed.type === "system.ready") {
     handleSystemReady(client, parsed, payload, cursor);
@@ -88,9 +182,15 @@ function handleSystemControl(
     return true;
   }
 
+  if (parsed.type === "system.resync_complete") {
+    handleSystemResyncComplete(client, payload, cursor);
+
+    return true;
+  }
+
   if (parsed.type === "system.resync") {
     if (payload?.epoch) cursor.epoch = payload.epoch;
-    if (typeof payload?.seq === "number") cursor.seq = payload.seq;
+    applyTopicSeqMap(cursor, payload?.topicSeqs, true);
     invalidateActiveExceptNowPlaying(client);
 
     return true;
@@ -99,31 +199,57 @@ function handleSystemControl(
   return false;
 }
 
-function acceptSequencedFrame(
+function handleSequencedEvent(
+  client: QueryClient,
   parsed: WsServerEnvelope,
+  raw: string,
   cursor: StreamCursor,
   sendCommand: (cmd: WsClientCommand) => void,
-): boolean {
+) {
   const seq = typeof parsed.seq === "number" ? parsed.seq : 0;
   const epoch = typeof parsed.epoch === "string" && parsed.epoch.length > 0 ? parsed.epoch : null;
-  if (seq <= 0 || !epoch) return true;
+  const topic = parsed.topic;
+
+  // Ephemeral / unsequenced frames (e.g. coalesced progress ticks or legacy envelopes) apply directly.
+  if (seq <= 0 || !epoch || !topic) {
+    applyPlaybackMessage(client, raw);
+
+    return;
+  }
 
   if (cursor.epoch !== epoch) {
+    const restarted = cursor.epoch !== null;
     cursor.epoch = epoch;
-    cursor.seq = seq;
+    cursor.topics.clear();
 
-    return true;
+    const entry = getTopicCursor(cursor, topic);
+    entry.seq = seq;
+    applyPlaybackMessage(client, raw);
+    if (restarted) invalidateActiveExceptNowPlaying(client);
+
+    return;
   }
 
-  if (seq <= cursor.seq) return false;
-
-  if (cursor.seq > 0 && seq > cursor.seq + 1) {
-    sendCommand({ op: "resync", lastSeq: cursor.seq, epoch });
+  const entry = getTopicCursor(cursor, topic);
+  if (seq <= entry.seq) {
+    // Duplicate or already-applied frame.
+    return;
   }
 
-  cursor.seq = seq;
+  if (entry.seq === 0 || seq === entry.seq + 1) {
+    entry.seq = seq;
+    applyPlaybackMessage(client, raw);
+    drainContiguousBuffer(client, entry);
 
-  return true;
+    return;
+  }
+
+  // Real per-topic gap detected: buffer future frame WITHOUT advancing cursor prematurely.
+  bufferFutureFrame(entry, seq, raw);
+  if (!entry.resyncing) {
+    entry.resyncing = true;
+    sendCommand({ op: "resync", topic, lastSeq: entry.seq, epoch });
+  }
 }
 
 const connections = new WeakMap<QueryClient, RealtimeConnection>();
@@ -147,7 +273,7 @@ export function connectRealtime(client: QueryClient, options?: { random?: () => 
   let stopped = false;
   let attempt = 0;
   let connectedOnce = false;
-  const cursor: StreamCursor = { epoch: null, seq: 0 };
+  const cursor: StreamCursor = { epoch: null, topics: new Map() };
 
   const sendCommand = (cmd: WsClientCommand) => {
     if (socket && socket.readyState === WebSocket.OPEN) {
@@ -189,9 +315,7 @@ export function connectRealtime(client: QueryClient, options?: { random?: () => 
       const raw = String(event.data);
       const parsed = parseEnvelope(raw);
       if (!parsed || handleSystemControl(client, parsed, cursor)) return;
-      if (!acceptSequencedFrame(parsed, cursor, sendCommand)) return;
-
-      applyPlaybackMessage(client, raw);
+      handleSequencedEvent(client, parsed, raw, cursor, sendCommand);
     };
 
     socket.onerror = () => {};
@@ -199,8 +323,16 @@ export function connectRealtime(client: QueryClient, options?: { random?: () => 
     socket.onopen = () => {
       attempt = 0;
       if (connectedOnce) {
-        if (cursor.seq > 0 && cursor.epoch) {
-          sendCommand({ op: "resync", lastSeq: cursor.seq, epoch: cursor.epoch });
+        if (cursor.epoch && cursor.topics.size > 0) {
+          const topicSeqs: Partial<Record<WsTopic, number>> = {};
+
+          for (const [topic, state] of cursor.topics.entries()) {
+            topicSeqs[topic] = state.seq;
+            state.resyncing = false;
+            state.buffered = [];
+          }
+
+          sendCommand({ op: "resync", topicSeqs, epoch: cursor.epoch });
         }
 
         invalidateActiveExceptNowPlaying(client);

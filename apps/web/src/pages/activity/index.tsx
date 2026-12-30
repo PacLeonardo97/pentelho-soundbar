@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { VideoDiagnosticsPanel } from "../../components/nowPlaying/VideoDiagnosticsPanel";
 import { Slider } from "../../components/Slider";
 import { Button } from "../../components/ui/Button";
+import { UpdateAvailableBanner } from "../../components/UpdateAvailableBanner";
 import {
   type ActivityAuthSession,
   type ActivitySessionSnapshot,
@@ -538,9 +539,17 @@ export function DiscordActivityPage() {
     };
   }, [viewerToken]);
 
+  const activityVersionUrl =
+    typeof window !== "undefined" && window.location.hostname.endsWith(".discordsays.com")
+      ? "/.proxy/version.json"
+      : "/version.json";
+
   return (
     <main className="flex min-h-screen flex-col bg-[#0b1220] text-slate-100">
       <ActivityHeader phase={phase} session={session} />
+      <div className="px-4 pt-3">
+        <UpdateAvailableBanner manifestUrl={activityVersionUrl} enabled={phase.kind === "ready"} />
+      </div>
       <section className="flex flex-1 flex-col items-center justify-center p-4">
         {phase.kind === "ready" ? (
           <ActivityVideoStage viewerToken={phase.auth.viewerToken} session={session} />

@@ -249,18 +249,27 @@ impl MediaQueueRepository {
     }
 
     pub fn clear_for(&self, target: Option<MediaTarget>) -> AppResult<Vec<MediaQueueRecord>> {
+        self.clear_filtered(target, None)
+    }
+
+    pub fn clear_filtered(
+        &self,
+        target: Option<MediaTarget>,
+        kind: Option<&str>,
+    ) -> AppResult<Vec<MediaQueueRecord>> {
         let target_str = target.map(MediaTarget::as_str);
         self.db.with_app_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let existing = entries_in_conn_for(&tx, target_str)?;
-            if let Some(t) = target_str {
-                tx.execute(
-                    "DELETE FROM media_queue WHERE target_adapter = ?1",
-                    params![t],
-                )?;
-            } else {
-                tx.execute("DELETE FROM media_queue", [])?;
-            }
+            let existing: Vec<MediaQueueRecord> = entries_in_conn_for(&tx, target_str)?
+                .into_iter()
+                .filter(|r| kind.is_none_or(|k| r.kind == k))
+                .collect();
+            tx.execute(
+                "DELETE FROM media_queue \
+                 WHERE (?1 IS NULL OR target_adapter = ?1) \
+                   AND (?2 IS NULL OR kind = ?2)",
+                params![target_str, kind],
+            )?;
             tx.commit()?;
             Ok(existing)
         })
@@ -329,9 +338,25 @@ impl MediaQueueRepository {
         pagination: Pagination,
         target: Option<MediaTarget>,
     ) -> AppResult<PaginatedResponse<Value>> {
+        self.list_filtered(pagination, target, None)
+    }
+
+    pub fn list_filtered(
+        &self,
+        pagination: Pagination,
+        target: Option<MediaTarget>,
+        kind: Option<&str>,
+    ) -> AppResult<PaginatedResponse<Value>> {
         let target_str = target.map(MediaTarget::as_str);
         self.db.with_read_app_conn(|conn| {
-            let total = u64::try_from(count_in_conn_for(conn, target_str)?).unwrap_or(0);
+            let total_i64: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM media_queue \
+                 WHERE (?1 IS NULL OR target_adapter = ?1) \
+                   AND (?2 IS NULL OR kind = ?2)",
+                params![target_str, kind],
+                |row| row.get(0),
+            )?;
+            let total = u64::try_from(total_i64.max(0)).unwrap_or(0);
             let limit_i64 = i64::try_from(pagination.limit).unwrap_or(i64::MAX);
             let offset_i64 = i64::try_from(pagination.offset).unwrap_or(i64::MAX);
             let mut stmt = conn.prepare(
@@ -340,10 +365,14 @@ impl MediaQueueRepository {
                         metadata_json \
                  FROM media_queue \
                  WHERE (?1 IS NULL OR target_adapter = ?1) \
-                 ORDER BY position ASC, id ASC LIMIT ?2 OFFSET ?3",
+                   AND (?2 IS NULL OR kind = ?2) \
+                 ORDER BY position ASC, id ASC LIMIT ?3 OFFSET ?4",
             )?;
             let records = stmt
-                .query_map(params![target_str, limit_i64, offset_i64], parse_queue_row)?
+                .query_map(
+                    params![target_str, kind, limit_i64, offset_i64],
+                    parse_queue_row,
+                )?
                 .collect::<Result<Vec<_>, _>>()?;
             let items = records
                 .iter()

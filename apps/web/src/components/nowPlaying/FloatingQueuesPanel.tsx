@@ -108,7 +108,7 @@ export function FloatingQueuesPanel({ open, snapshot }: FloatingQueuesPanelProps
 
   if (!open) return null;
 
-  const items = data?.data ?? [];
+  const items = (data?.data ?? []).filter((entry) => Boolean(entry?.video));
   const totalQueued = data?.meta.total ?? items.length;
   const activeMatchesTarget =
     snapshot.active && snapshot.hasVideo && (snapshot.target ?? "teamspeak") === selectedTarget;

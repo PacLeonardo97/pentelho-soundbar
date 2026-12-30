@@ -36,13 +36,12 @@ export function applyVideoEvent(client: QueryClient, type: string, payload: unkn
     refresh("/videos/search");
   } else if (type === "video:queue") {
     refresh("/queue");
-    refresh("/videos/queue");
   } else {
     refresh("/videos/player");
     refresh("/queue");
-    refresh("/videos/queue");
     refresh("/videos/history");
     refresh("/history");
+    refresh("/overview");
   }
 
   return true;

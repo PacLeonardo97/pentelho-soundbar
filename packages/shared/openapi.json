@@ -12,7 +12,9 @@
   "paths": {
     "/api/activity/config": {
       "get": {
-        "tags": ["activity"],
+        "tags": [
+          "activity"
+        ],
         "operationId": "get_activity_config",
         "responses": {
           "200": {
@@ -29,7 +31,9 @@
     },
     "/api/activity/refresh": {
       "post": {
-        "tags": ["activity"],
+        "tags": [
+          "activity"
+        ],
         "operationId": "refresh_activity_token",
         "responses": {
           "200": {
@@ -64,7 +68,9 @@
     },
     "/api/activity/revoke": {
       "post": {
-        "tags": ["activity"],
+        "tags": [
+          "activity"
+        ],
         "operationId": "revoke_activity_token",
         "responses": {
           "200": {
@@ -90,7 +96,9 @@
     },
     "/api/activity/session": {
       "get": {
-        "tags": ["activity"],
+        "tags": [
+          "activity"
+        ],
         "operationId": "get_activity_session",
         "responses": {
           "200": {
@@ -125,7 +133,9 @@
     },
     "/api/activity/stream": {
       "get": {
-        "tags": ["activity"],
+        "tags": [
+          "activity"
+        ],
         "operationId": "stream_activity_media",
         "responses": {
           "200": {
@@ -163,7 +173,9 @@
     },
     "/api/activity/token": {
       "post": {
-        "tags": ["activity"],
+        "tags": [
+          "activity"
+        ],
         "operationId": "exchange_activity_token",
         "requestBody": {
           "content": {
@@ -217,7 +229,9 @@
     },
     "/api/auth/login": {
       "post": {
-        "tags": ["auth"],
+        "tags": [
+          "auth"
+        ],
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -253,7 +267,9 @@
     },
     "/api/auth/logout": {
       "post": {
-        "tags": ["auth"],
+        "tags": [
+          "auth"
+        ],
         "operationId": "logout",
         "responses": {
           "200": {
@@ -270,7 +286,9 @@
     },
     "/api/auth/me": {
       "get": {
-        "tags": ["auth"],
+        "tags": [
+          "auth"
+        ],
         "operationId": "me",
         "responses": {
           "200": {
@@ -296,7 +314,9 @@
     },
     "/api/auto-channel/settings": {
       "get": {
-        "tags": ["settings"],
+        "tags": [
+          "settings"
+        ],
         "operationId": "get_auto_channel_settings",
         "responses": {
           "200": {
@@ -311,7 +331,9 @@
         }
       },
       "patch": {
-        "tags": ["settings"],
+        "tags": [
+          "settings"
+        ],
         "operationId": "patch_auto_channel_settings",
         "requestBody": {
           "content": {
@@ -356,7 +378,9 @@
     },
     "/api/auto-channel/status": {
       "get": {
-        "tags": ["settings"],
+        "tags": [
+          "settings"
+        ],
         "operationId": "get_auto_channel_status",
         "responses": {
           "200": {
@@ -373,7 +397,9 @@
     },
     "/api/bot/avatar": {
       "get": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "get_bot_avatar",
         "responses": {
           "200": {
@@ -382,7 +408,9 @@
         }
       },
       "post": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "update_bot_avatar",
         "responses": {
           "200": {
@@ -397,7 +425,9 @@
         }
       },
       "delete": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "delete_bot_avatar",
         "responses": {
           "200": {
@@ -414,7 +444,9 @@
     },
     "/api/bot/connect": {
       "post": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "bot_connect",
         "responses": {
           "200": {
@@ -431,7 +463,9 @@
     },
     "/api/bot/disconnect": {
       "post": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "bot_disconnect",
         "responses": {
           "200": {
@@ -448,7 +482,9 @@
     },
     "/api/bot/join": {
       "post": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "bot_join",
         "requestBody": {
           "content": {
@@ -484,7 +520,9 @@
     },
     "/api/bot/leave": {
       "post": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "bot_leave",
         "responses": {
           "200": {
@@ -510,7 +548,9 @@
     },
     "/api/bot/reconnect": {
       "post": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "bot_reconnect",
         "responses": {
           "200": {
@@ -527,7 +567,9 @@
     },
     "/api/bot/status": {
       "get": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "bot_status",
         "responses": {
           "200": {
@@ -544,7 +586,9 @@
     },
     "/api/commands": {
       "get": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "list_commands",
         "responses": {
           "200": {
@@ -562,7 +606,9 @@
         }
       },
       "post": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "create_command",
         "requestBody": {
           "content": {
@@ -598,7 +644,9 @@
     },
     "/api/commands/{id}": {
       "get": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "get_command",
         "parameters": [
           {
@@ -632,7 +680,9 @@
         }
       },
       "delete": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "delete_command",
         "parameters": [
           {
@@ -659,7 +709,9 @@
         }
       },
       "patch": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "update_command",
         "parameters": [
           {
@@ -707,7 +759,9 @@
     },
     "/api/commands/{id}/execute": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "execute_command",
         "parameters": [
           {
@@ -754,7 +808,9 @@
     },
     "/api/diagnostics": {
       "get": {
-        "tags": ["diagnostics"],
+        "tags": [
+          "diagnostics"
+        ],
         "operationId": "get_diagnostics",
         "responses": {
           "200": {
@@ -765,7 +821,9 @@
     },
     "/api/diagnostics/export": {
       "get": {
-        "tags": ["diagnostics"],
+        "tags": [
+          "diagnostics"
+        ],
         "operationId": "export_diagnostics",
         "responses": {
           "200": {
@@ -776,7 +834,9 @@
     },
     "/api/diagnostics/history": {
       "get": {
-        "tags": ["diagnostics"],
+        "tags": [
+          "diagnostics"
+        ],
         "operationId": "get_diagnostics_history",
         "responses": {
           "200": {
@@ -787,7 +847,9 @@
     },
     "/api/diagnostics/logs": {
       "get": {
-        "tags": ["diagnostics"],
+        "tags": [
+          "diagnostics"
+        ],
         "operationId": "get_diagnostics_logs",
         "responses": {
           "200": {
@@ -798,7 +860,9 @@
     },
     "/api/diagnostics/metrics": {
       "get": {
-        "tags": ["diagnostics"],
+        "tags": [
+          "diagnostics"
+        ],
         "operationId": "get_prometheus_metrics",
         "responses": {
           "200": {
@@ -809,7 +873,9 @@
     },
     "/api/diagnostics/otel": {
       "get": {
-        "tags": ["diagnostics"],
+        "tags": [
+          "diagnostics"
+        ],
         "operationId": "get_otel_metrics",
         "responses": {
           "200": {
@@ -820,7 +886,9 @@
     },
     "/api/discord/join": {
       "post": {
-        "tags": ["discord"],
+        "tags": [
+          "discord"
+        ],
         "operationId": "join_channel",
         "requestBody": {
           "content": {
@@ -847,7 +915,9 @@
     },
     "/api/discord/leave": {
       "post": {
-        "tags": ["discord"],
+        "tags": [
+          "discord"
+        ],
         "operationId": "leave_channel",
         "responses": {
           "200": {
@@ -864,7 +934,9 @@
     },
     "/api/discord/status": {
       "get": {
-        "tags": ["discord"],
+        "tags": [
+          "discord"
+        ],
         "operationId": "get_status",
         "responses": {
           "200": {
@@ -881,7 +953,9 @@
     },
     "/api/events": {
       "get": {
-        "tags": ["events"],
+        "tags": [
+          "events"
+        ],
         "operationId": "list_events",
         "responses": {
           "200": {
@@ -899,7 +973,9 @@
         }
       },
       "post": {
-        "tags": ["events"],
+        "tags": [
+          "events"
+        ],
         "operationId": "create_event",
         "requestBody": {
           "content": {
@@ -935,7 +1011,9 @@
     },
     "/api/events/{id}": {
       "delete": {
-        "tags": ["events"],
+        "tags": [
+          "events"
+        ],
         "operationId": "delete_event",
         "parameters": [
           {
@@ -962,7 +1040,9 @@
         }
       },
       "patch": {
-        "tags": ["events"],
+        "tags": [
+          "events"
+        ],
         "operationId": "update_event",
         "parameters": [
           {
@@ -1010,7 +1090,9 @@
     },
     "/api/health": {
       "get": {
-        "tags": ["health"],
+        "tags": [
+          "health"
+        ],
         "operationId": "health",
         "responses": {
           "200": {
@@ -1027,7 +1109,9 @@
     },
     "/api/history": {
       "get": {
-        "tags": ["history"],
+        "tags": [
+          "history"
+        ],
         "operationId": "list_history",
         "parameters": [
           {
@@ -1158,7 +1242,9 @@
     },
     "/api/host-admin/audit": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_audit",
         "responses": {
           "200": {
@@ -1178,7 +1264,9 @@
     },
     "/api/host-admin/containers": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_containers",
         "responses": {
           "200": {
@@ -1195,7 +1283,9 @@
     },
     "/api/host-admin/containers/{name}/control": {
       "post": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "post_container_control",
         "parameters": [
           {
@@ -1232,7 +1322,9 @@
     },
     "/api/host-admin/containers/{name}/logs": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_container_logs",
         "parameters": [
           {
@@ -1259,7 +1351,9 @@
     },
     "/api/host-admin/disk": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_disk",
         "responses": {
           "200": {
@@ -1276,7 +1370,9 @@
     },
     "/api/host-admin/dns": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_dns",
         "responses": {
           "200": {
@@ -1293,7 +1389,9 @@
     },
     "/api/host-admin/dns/sync": {
       "post": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "post_dns_sync",
         "requestBody": {
           "content": {
@@ -1320,7 +1418,9 @@
     },
     "/api/host-admin/network": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_network",
         "responses": {
           "200": {
@@ -1337,7 +1437,9 @@
     },
     "/api/host-admin/overview": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_overview",
         "responses": {
           "200": {
@@ -1354,7 +1456,9 @@
     },
     "/api/host-admin/status": {
       "get": {
-        "tags": ["host_admin"],
+        "tags": [
+          "host_admin"
+        ],
         "operationId": "get_status",
         "responses": {
           "200": {
@@ -1371,7 +1475,9 @@
     },
     "/api/music/favorites": {
       "get": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "list_favorites",
         "responses": {
           "200": {
@@ -1389,7 +1495,9 @@
         }
       },
       "post": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "add_favorite",
         "requestBody": {
           "content": {
@@ -1416,7 +1524,9 @@
     },
     "/api/music/favorites/{id}": {
       "delete": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "delete_favorite",
         "parameters": [
           {
@@ -1445,7 +1555,9 @@
     },
     "/api/music/history": {
       "get": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "music_history",
         "responses": {
           "200": {
@@ -1465,7 +1577,9 @@
     },
     "/api/music/playlists": {
       "get": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "list_playlists",
         "responses": {
           "200": {
@@ -1483,7 +1597,9 @@
         }
       },
       "post": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "create_playlist",
         "requestBody": {
           "content": {
@@ -1510,7 +1626,9 @@
     },
     "/api/music/playlists/{id}": {
       "get": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "get_playlist",
         "parameters": [
           {
@@ -1537,7 +1655,9 @@
         }
       },
       "delete": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "delete_playlist",
         "parameters": [
           {
@@ -1566,7 +1686,9 @@
     },
     "/api/music/playlists/{id}/tracks": {
       "post": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "add_playlist_track",
         "parameters": [
           {
@@ -1605,7 +1727,9 @@
     },
     "/api/music/queue": {
       "post": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "queue_music",
         "requestBody": {
           "content": {
@@ -1632,7 +1756,9 @@
     },
     "/api/music/resolve": {
       "post": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "resolve_music",
         "requestBody": {
           "content": {
@@ -1659,7 +1785,9 @@
     },
     "/api/music/search": {
       "get": {
-        "tags": ["music"],
+        "tags": [
+          "music"
+        ],
         "operationId": "search_music",
         "parameters": [
           {
@@ -1699,7 +1827,9 @@
     },
     "/api/music/volume": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "set_music_volume",
         "requestBody": {
           "content": {
@@ -1726,7 +1856,9 @@
     },
     "/api/now-playing/stream": {
       "get": {
-        "tags": ["now_playing"],
+        "tags": [
+          "now_playing"
+        ],
         "operationId": "stream_now_playing_audio",
         "parameters": [
           {
@@ -1766,7 +1898,9 @@
     },
     "/api/now-playing/video/answer": {
       "post": {
-        "tags": ["now_playing"],
+        "tags": [
+          "now_playing"
+        ],
         "operationId": "apply_video_answer",
         "requestBody": {
           "content": {
@@ -1811,7 +1945,9 @@
     },
     "/api/now-playing/video/diagnostics": {
       "get": {
-        "tags": ["now_playing"],
+        "tags": [
+          "now_playing"
+        ],
         "operationId": "get_now_playing_video_diagnostics",
         "responses": {
           "200": {
@@ -1828,7 +1964,9 @@
     },
     "/api/now-playing/video/ice": {
       "post": {
-        "tags": ["now_playing"],
+        "tags": [
+          "now_playing"
+        ],
         "operationId": "add_video_ice_candidate",
         "requestBody": {
           "content": {
@@ -1873,7 +2011,9 @@
     },
     "/api/now-playing/video/offer": {
       "post": {
-        "tags": ["now_playing"],
+        "tags": [
+          "now_playing"
+        ],
         "operationId": "create_video_offer",
         "responses": {
           "200": {
@@ -1899,7 +2039,9 @@
     },
     "/api/now-playing/video/stream": {
       "get": {
-        "tags": ["now_playing"],
+        "tags": [
+          "now_playing"
+        ],
         "operationId": "stream_now_playing_video",
         "responses": {
           "200": {
@@ -1919,7 +2061,9 @@
     },
     "/api/now-playing/video/viewers/{viewer_id}": {
       "delete": {
-        "tags": ["now_playing"],
+        "tags": [
+          "now_playing"
+        ],
         "operationId": "remove_video_viewer",
         "parameters": [
           {
@@ -1956,7 +2100,9 @@
     },
     "/api/overview": {
       "get": {
-        "tags": ["overview"],
+        "tags": [
+          "overview"
+        ],
         "operationId": "get_overview",
         "responses": {
           "200": {
@@ -1974,7 +2120,9 @@
     },
     "/api/playback/pause": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "pause_playback",
         "responses": {
           "200": {
@@ -1991,7 +2139,9 @@
     },
     "/api/playback/play": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "play_sound",
         "requestBody": {
           "content": {
@@ -2027,7 +2177,9 @@
     },
     "/api/playback/previous": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "previous_playback",
         "responses": {
           "200": {
@@ -2044,7 +2196,9 @@
     },
     "/api/playback/queue": {
       "get": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "playback_queue",
         "responses": {
           "200": {
@@ -2060,7 +2214,9 @@
         }
       },
       "delete": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "clear_playback_queue",
         "responses": {
           "200": {
@@ -2077,7 +2233,9 @@
     },
     "/api/playback/queue/{id}": {
       "delete": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "remove_playback_queue_item",
         "parameters": [
           {
@@ -2106,7 +2264,9 @@
     },
     "/api/playback/repeat": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "cycle_repeat",
         "responses": {
           "200": {
@@ -2123,7 +2283,9 @@
     },
     "/api/playback/resume": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "resume_playback",
         "responses": {
           "200": {
@@ -2140,7 +2302,9 @@
     },
     "/api/playback/seek": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "seek_playback",
         "requestBody": {
           "content": {
@@ -2167,7 +2331,9 @@
     },
     "/api/playback/shuffle": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "shuffle_playback",
         "responses": {
           "200": {
@@ -2184,7 +2350,9 @@
     },
     "/api/playback/skip": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "skip_playback",
         "responses": {
           "200": {
@@ -2201,7 +2369,9 @@
     },
     "/api/playback/status": {
       "get": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "playback_status",
         "responses": {
           "200": {
@@ -2218,7 +2388,9 @@
     },
     "/api/playback/stop": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "stop_playback",
         "responses": {
           "200": {
@@ -2235,7 +2407,9 @@
     },
     "/api/playback/volume": {
       "post": {
-        "tags": ["audio"],
+        "tags": [
+          "audio"
+        ],
         "operationId": "set_volume",
         "requestBody": {
           "content": {
@@ -2262,7 +2436,9 @@
     },
     "/api/queue": {
       "get": {
-        "tags": ["queue"],
+        "tags": [
+          "queue"
+        ],
         "operationId": "list_queue",
         "parameters": [
           {
@@ -2295,6 +2471,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Optional media kind filter (all, sound, music, video)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2310,13 +2495,24 @@
         }
       },
       "delete": {
-        "tags": ["queue"],
+        "tags": [
+          "queue"
+        ],
         "operationId": "clear_queue",
         "parameters": [
           {
             "name": "target",
             "in": "query",
             "description": "Optional playback target filter (all, teamspeak, discord, web)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Optional media kind filter (all, sound, music, video)",
             "required": false,
             "schema": {
               "type": "string"
@@ -2338,7 +2534,9 @@
     },
     "/api/queue/reorder": {
       "patch": {
-        "tags": ["queue"],
+        "tags": [
+          "queue"
+        ],
         "operationId": "reorder_queue",
         "requestBody": {
           "content": {
@@ -2374,7 +2572,9 @@
     },
     "/api/queue/shuffle": {
       "post": {
-        "tags": ["queue"],
+        "tags": [
+          "queue"
+        ],
         "operationId": "shuffle_queue",
         "parameters": [
           {
@@ -2402,7 +2602,9 @@
     },
     "/api/queue/{id}": {
       "delete": {
-        "tags": ["queue"],
+        "tags": [
+          "queue"
+        ],
         "operationId": "remove_queue_item",
         "parameters": [
           {
@@ -2431,7 +2633,9 @@
     },
     "/api/ready": {
       "get": {
-        "tags": ["health"],
+        "tags": [
+          "health"
+        ],
         "operationId": "ready",
         "responses": {
           "200": {
@@ -2448,7 +2652,9 @@
     },
     "/api/settings": {
       "get": {
-        "tags": ["settings"],
+        "tags": [
+          "settings"
+        ],
         "operationId": "get_settings",
         "responses": {
           "200": {
@@ -2463,7 +2669,9 @@
         }
       },
       "patch": {
-        "tags": ["settings"],
+        "tags": [
+          "settings"
+        ],
         "operationId": "patch_settings",
         "requestBody": {
           "content": {
@@ -2508,7 +2716,9 @@
     },
     "/api/sounds": {
       "get": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "list_sounds",
         "responses": {
           "200": {
@@ -2526,7 +2736,9 @@
         }
       },
       "post": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "upload_sound",
         "requestBody": {
           "content": {
@@ -2571,7 +2783,9 @@
     },
     "/api/sounds/{id}": {
       "get": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "get_sound",
         "parameters": [
           {
@@ -2607,7 +2821,9 @@
         }
       },
       "delete": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "delete_sound",
         "parameters": [
           {
@@ -2652,7 +2868,9 @@
         }
       },
       "patch": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "update_sound",
         "parameters": [
           {
@@ -2698,7 +2916,9 @@
     },
     "/api/sounds/{id}/stream": {
       "get": {
-        "tags": ["soundboard"],
+        "tags": [
+          "soundboard"
+        ],
         "operationId": "stream_sound",
         "parameters": [
           {
@@ -2730,7 +2950,9 @@
     },
     "/api/teamspeak/channels": {
       "get": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "list_channels",
         "responses": {
           "200": {
@@ -2750,7 +2972,9 @@
     },
     "/api/teamspeak/users": {
       "get": {
-        "tags": ["teamspeak"],
+        "tags": [
+          "teamspeak"
+        ],
         "operationId": "list_users",
         "responses": {
           "200": {
@@ -2770,7 +2994,9 @@
     },
     "/api/videos": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "list_videos",
         "responses": {
           "200": {
@@ -2787,7 +3013,9 @@
     },
     "/api/videos/history": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "list_video_history",
         "responses": {
           "200": {
@@ -2804,7 +3032,9 @@
     },
     "/api/videos/player": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "video_player_status",
         "responses": {
           "200": {
@@ -2821,7 +3051,9 @@
     },
     "/api/videos/player/next": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "next_video",
         "responses": {
           "200": {
@@ -2838,7 +3070,9 @@
     },
     "/api/videos/player/pause": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "pause_video",
         "responses": {
           "200": {
@@ -2855,7 +3089,9 @@
     },
     "/api/videos/player/play": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "play_video",
         "requestBody": {
           "content": {
@@ -2882,7 +3118,9 @@
     },
     "/api/videos/player/previous": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "previous_video",
         "responses": {
           "200": {
@@ -2899,7 +3137,9 @@
     },
     "/api/videos/player/repeat": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "repeat_video",
         "requestBody": {
           "content": {
@@ -2926,7 +3166,9 @@
     },
     "/api/videos/player/resume": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "resume_video",
         "responses": {
           "200": {
@@ -2943,7 +3185,9 @@
     },
     "/api/videos/player/seek": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "seek_video",
         "requestBody": {
           "content": {
@@ -2970,7 +3214,9 @@
     },
     "/api/videos/player/shuffle": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "shuffle_video",
         "responses": {
           "200": {
@@ -2987,7 +3233,9 @@
     },
     "/api/videos/player/stop": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "stop_video",
         "responses": {
           "200": {
@@ -3004,7 +3252,9 @@
     },
     "/api/videos/player/volume": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "video_volume",
         "requestBody": {
           "content": {
@@ -3031,7 +3281,9 @@
     },
     "/api/videos/queue": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "list_video_queue",
         "responses": {
           "200": {
@@ -3046,7 +3298,9 @@
         }
       },
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "enqueue_video",
         "requestBody": {
           "content": {
@@ -3071,7 +3325,9 @@
         }
       },
       "delete": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "clear_video_queue",
         "responses": {
           "200": {
@@ -3088,7 +3344,9 @@
     },
     "/api/videos/queue/reorder": {
       "patch": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "reorder_video_queue",
         "requestBody": {
           "content": {
@@ -3115,7 +3373,9 @@
     },
     "/api/videos/queue/{id}": {
       "delete": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "remove_video_queue_item",
         "parameters": [
           {
@@ -3143,7 +3403,9 @@
     },
     "/api/videos/search": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "search_videos",
         "responses": {
           "200": {
@@ -3160,7 +3422,9 @@
     },
     "/api/videos/torrent/resolutions/{id}/files": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "list_torrent_files",
         "parameters": [
           {
@@ -3189,7 +3453,9 @@
     },
     "/api/videos/torrent/resolve": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "resolve_torrent",
         "requestBody": {
           "content": {
@@ -3225,7 +3491,9 @@
     },
     "/api/videos/upload": {
       "post": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "upload_video",
         "responses": {
           "200": {
@@ -3260,7 +3528,9 @@
     },
     "/api/videos/{id}": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "get_video",
         "parameters": [
           {
@@ -3286,7 +3556,9 @@
         }
       },
       "delete": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "delete_video",
         "parameters": [
           {
@@ -3312,7 +3584,9 @@
         }
       },
       "patch": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "update_video",
         "parameters": [
           {
@@ -3350,7 +3624,9 @@
     },
     "/api/videos/{id}/thumbnail": {
       "get": {
-        "tags": ["video"],
+        "tags": [
+          "video"
+        ],
         "operationId": "video_thumbnail",
         "parameters": [
           {
@@ -3372,7 +3648,9 @@
     },
     "/api/voice-triggers": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "list_voice_triggers",
         "responses": {
           "200": {
@@ -3390,7 +3668,9 @@
         }
       },
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "create_voice_trigger",
         "requestBody": {
           "content": {
@@ -3426,7 +3706,9 @@
     },
     "/api/voice-triggers/engine/kws/test": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "test_standalone_kws",
         "requestBody": {
           "content": {
@@ -3462,7 +3744,9 @@
     },
     "/api/voice-triggers/engine/models/summary": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "get_model_storage_summary",
         "responses": {
           "200": {
@@ -3479,7 +3763,9 @@
     },
     "/api/voice-triggers/engine/models/switch": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "switch_active_voice_model",
         "requestBody": {
           "content": {
@@ -3515,7 +3801,9 @@
     },
     "/api/voice-triggers/engine/providers": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "get_voice_engine_providers",
         "responses": {
           "200": {
@@ -3535,7 +3823,9 @@
     },
     "/api/voice-triggers/engine/providers/{category}/{provider_id}/config": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "get_voice_provider_config",
         "parameters": [
           {
@@ -3579,7 +3869,9 @@
         }
       },
       "put": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "update_voice_provider_config",
         "parameters": [
           {
@@ -3635,7 +3927,9 @@
     },
     "/api/voice-triggers/engine/sessions": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "get_voice_engine_sessions",
         "responses": {
           "200": {
@@ -3655,7 +3949,9 @@
     },
     "/api/voice-triggers/engine/stt/transcribe": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "transcribe_standalone_stt",
         "requestBody": {
           "content": {
@@ -3691,7 +3987,9 @@
     },
     "/api/voice-triggers/engine/tts/synthesize": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "synthesize_standalone_tts",
         "requestBody": {
           "content": {
@@ -3727,7 +4025,9 @@
     },
     "/api/voice-triggers/history": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "list_voice_history",
         "responses": {
           "200": {
@@ -3744,7 +4044,9 @@
     },
     "/api/voice-triggers/models": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "list_models",
         "responses": {
           "200": {
@@ -3764,7 +4066,9 @@
     },
     "/api/voice-triggers/models/cancel": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "cancel_model",
         "requestBody": {
           "content": {
@@ -3791,7 +4095,9 @@
     },
     "/api/voice-triggers/models/import-kws": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "import_kws_model",
         "requestBody": {
           "content": {
@@ -3827,7 +4133,9 @@
     },
     "/api/voice-triggers/models/install": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "install_model",
         "requestBody": {
           "content": {
@@ -3872,7 +4180,9 @@
     },
     "/api/voice-triggers/models/install-external": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "install_external_model",
         "requestBody": {
           "content": {
@@ -3908,7 +4218,9 @@
     },
     "/api/voice-triggers/models/{provider}/{id}": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "summary": "Authenticated, bounded preview of a single enrolled native sample.",
         "operationId": "preview_kws_sample",
         "parameters": [
@@ -3958,7 +4270,9 @@
         }
       },
       "delete": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "delete_model",
         "parameters": [
           {
@@ -4013,7 +4327,9 @@
     },
     "/api/voice-triggers/providers": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "get_voice_providers",
         "responses": {
           "200": {
@@ -4033,7 +4349,9 @@
     },
     "/api/voice-triggers/settings": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "get_voice_settings",
         "responses": {
           "200": {
@@ -4048,7 +4366,9 @@
         }
       },
       "patch": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "patch_voice_settings",
         "requestBody": {
           "content": {
@@ -4084,7 +4404,9 @@
     },
     "/api/voice-triggers/simulate": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "simulate_voice_trigger",
         "requestBody": {
           "content": {
@@ -4120,7 +4442,9 @@
     },
     "/api/voice-triggers/status": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "get_voice_status",
         "responses": {
           "200": {
@@ -4137,7 +4461,9 @@
     },
     "/api/voice-triggers/templates": {
       "get": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "list_action_templates",
         "responses": {
           "200": {
@@ -4157,7 +4483,9 @@
     },
     "/api/voice-triggers/tts/preview": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "preview_tts_template",
         "requestBody": {
           "content": {
@@ -4193,7 +4521,9 @@
     },
     "/api/voice-triggers/{id}": {
       "delete": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "delete_voice_trigger",
         "parameters": [
           {
@@ -4228,7 +4558,9 @@
         }
       },
       "patch": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "update_voice_trigger",
         "parameters": [
           {
@@ -4284,7 +4616,9 @@
     },
     "/api/voice-triggers/{id}/duplicate": {
       "post": {
-        "tags": ["voice_triggers"],
+        "tags": [
+          "voice_triggers"
+        ],
         "operationId": "duplicate_voice_trigger",
         "parameters": [
           {
@@ -4325,7 +4659,13 @@
       "ActionTemplateSpec": {
         "type": "object",
         "description": "Metadata exposed to the frontend describing allowed variables, default template,\nand an example preview for a supported voice action.",
-        "required": ["action", "defaultTemplate", "variables", "examplePreview", "exampleContext"],
+        "required": [
+          "action",
+          "defaultTemplate",
+          "variables",
+          "examplePreview",
+          "exampleContext"
+        ],
         "properties": {
           "action": {
             "type": "string"
@@ -4349,10 +4689,15 @@
       },
       "ActivityConfigResponse": {
         "type": "object",
-        "required": ["enabled"],
+        "required": [
+          "enabled"
+        ],
         "properties": {
           "clientId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
             "type": "boolean"
@@ -4361,7 +4706,11 @@
       },
       "ActivityScope": {
         "type": "object",
-        "required": ["guildId", "channelId", "instanceId"],
+        "required": [
+          "guildId",
+          "channelId",
+          "instanceId"
+        ],
         "properties": {
           "channelId": {
             "type": "string"
@@ -4376,7 +4725,15 @@
       },
       "ActivitySessionResponse": {
         "type": "object",
-        "required": ["active", "state", "position", "resolution", "fps", "bitrateKbps", "viewers"],
+        "required": [
+          "active",
+          "state",
+          "position",
+          "resolution",
+          "fps",
+          "bitrateKbps",
+          "viewers"
+        ],
         "properties": {
           "active": {
             "type": "boolean"
@@ -4387,7 +4744,10 @@
             "minimum": 0
           },
           "duration": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "fps": {
@@ -4413,16 +4773,25 @@
             ]
           },
           "sessionId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "type": "string"
           },
           "streamUrl": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "viewers": {
             "type": "integer",
@@ -4432,7 +4801,12 @@
       },
       "ActivityTokenExchangeRequest": {
         "type": "object",
-        "required": ["code", "guildId", "channelId", "instanceId"],
+        "required": [
+          "code",
+          "guildId",
+          "channelId",
+          "instanceId"
+        ],
         "properties": {
           "channelId": {
             "type": "string"
@@ -4450,7 +4824,13 @@
       },
       "ActivityTokenExchangeResponse": {
         "type": "object",
-        "required": ["accessToken", "viewerToken", "expiresIn", "user", "scope"],
+        "required": [
+          "accessToken",
+          "viewerToken",
+          "expiresIn",
+          "user",
+          "scope"
+        ],
         "properties": {
           "accessToken": {
             "type": "string"
@@ -4473,7 +4853,10 @@
       },
       "ActivityTokenRefreshResponse": {
         "type": "object",
-        "required": ["viewerToken", "expiresIn"],
+        "required": [
+          "viewerToken",
+          "expiresIn"
+        ],
         "properties": {
           "expiresIn": {
             "type": "integer",
@@ -4487,7 +4870,10 @@
       },
       "ActivityViewerUser": {
         "type": "object",
-        "required": ["id", "username"],
+        "required": [
+          "id",
+          "username"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -4499,7 +4885,11 @@
       },
       "AdapterVolumeMap": {
         "type": "object",
-        "required": ["teamspeak", "discord", "web"],
+        "required": [
+          "teamspeak",
+          "discord",
+          "web"
+        ],
         "properties": {
           "discord": {
             "type": "integer",
@@ -4608,10 +4998,16 @@
         "oneOf": [
           {
             "type": "object",
-            "required": ["client_id", "kind"],
+            "required": [
+              "client_id",
+              "kind"
+            ],
             "properties": {
               "channel_id": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "client_id": {
                 "type": "integer",
@@ -4620,20 +5016,31 @@
               },
               "kind": {
                 "type": "string",
-                "enum": ["team_speak"]
+                "enum": [
+                  "team_speak"
+                ]
               },
               "user_uid": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           },
           {
             "type": "object",
-            "required": ["session_id", "user_id", "kind"],
+            "required": [
+              "session_id",
+              "user_id",
+              "kind"
+            ],
             "properties": {
               "kind": {
                 "type": "string",
-                "enum": ["browser"]
+                "enum": [
+                  "browser"
+                ]
               },
               "session_id": {
                 "type": "string"
@@ -4645,11 +5052,16 @@
           },
           {
             "type": "object",
-            "required": ["request_id", "kind"],
+            "required": [
+              "request_id",
+              "kind"
+            ],
             "properties": {
               "kind": {
                 "type": "string",
-                "enum": ["http_upload"]
+                "enum": [
+                  "http_upload"
+                ]
               },
               "request_id": {
                 "type": "string"
@@ -4658,11 +5070,16 @@
           },
           {
             "type": "object",
-            "required": ["label", "kind"],
+            "required": [
+              "label",
+              "kind"
+            ],
             "properties": {
               "kind": {
                 "type": "string",
-                "enum": ["test_fixture"]
+                "enum": [
+                  "test_fixture"
+                ]
               },
               "label": {
                 "type": "string"
@@ -4674,7 +5091,11 @@
       },
       "AuthUserResponse": {
         "type": "object",
-        "required": ["id", "username", "role"],
+        "required": [
+          "id",
+          "username",
+          "role"
+        ],
         "properties": {
           "id": {
             "type": "integer",
@@ -4762,35 +5183,61 @@
       "AutoChannelStatusSnapshot": {
         "type": "object",
         "description": "Exact parity with `AutoChannelManager.status()` in `apps/server/src/auto-channel.ts`.",
-        "required": ["enabled", "state", "channelUsers", "serverUsers"],
+        "required": [
+          "enabled",
+          "state",
+          "channelUsers",
+          "serverUsers"
+        ],
         "properties": {
           "channelChangeAt": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "channelId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "channelName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "channelUsers": {
             "type": "integer",
             "minimum": 0
           },
           "disconnectAt": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
             "type": "boolean"
           },
           "lastReason": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "nextTarget": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "reconnectAt": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "serverUsers": {
             "type": "integer",
@@ -4803,7 +5250,12 @@
       },
       "BotAvatarResponse": {
         "type": "object",
-        "required": ["md5", "bytes", "custom", "synced"],
+        "required": [
+          "md5",
+          "bytes",
+          "custom",
+          "synced"
+        ],
         "properties": {
           "bytes": {
             "type": "integer",
@@ -4816,28 +5268,42 @@
             "type": "string"
           },
           "mode": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "synced": {
             "type": "boolean"
           },
           "warning": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "BotStatus": {
         "type": "object",
-        "required": ["connected"],
+        "required": [
+          "connected"
+        ],
         "properties": {
           "channelId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "connected": {
             "type": "boolean"
           },
           "error": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -4848,7 +5314,9 @@
           },
           {
             "type": "object",
-            "required": ["uptimeSeconds"],
+            "required": [
+              "uptimeSeconds"
+            ],
             "properties": {
               "uptimeSeconds": {
                 "type": "number",
@@ -4860,10 +5328,15 @@
       },
       "BrowserIceServer": {
         "type": "object",
-        "required": ["urls"],
+        "required": [
+          "urls"
+        ],
         "properties": {
           "credential": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "urls": {
             "type": "array",
@@ -4872,13 +5345,19 @@
             }
           },
           "username": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "BrowserVideoAnswerRequest": {
         "type": "object",
-        "required": ["viewerId", "sdp"],
+        "required": [
+          "viewerId",
+          "sdp"
+        ],
         "properties": {
           "sdp": {
             "type": "string"
@@ -4890,16 +5369,25 @@
       },
       "BrowserVideoIceRequest": {
         "type": "object",
-        "required": ["viewerId", "candidate"],
+        "required": [
+          "viewerId",
+          "candidate"
+        ],
         "properties": {
           "candidate": {
             "type": "string"
           },
           "sdpMid": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sdpMlineIndex": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
@@ -4910,7 +5398,11 @@
       },
       "BrowserVideoOfferResponse": {
         "type": "object",
-        "required": ["sessionId", "viewerId", "sdp"],
+        "required": [
+          "sessionId",
+          "viewerId",
+          "sdp"
+        ],
         "properties": {
           "iceServers": {
             "type": "array",
@@ -4931,7 +5423,10 @@
       },
       "CancelVoiceModelRequest": {
         "type": "object",
-        "required": ["provider", "id"],
+        "required": [
+          "provider",
+          "id"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -4943,7 +5438,12 @@
       },
       "CloudflareDnsRecord": {
         "type": "object",
-        "required": ["type", "name", "content", "ttl"],
+        "required": [
+          "type",
+          "name",
+          "content",
+          "ttl"
+        ],
         "properties": {
           "content": {
             "type": "string"
@@ -4952,15 +5452,24 @@
             "type": "string"
           },
           "priority": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "proxiable": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "proxied": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "ttl": {
             "type": "integer",
@@ -4974,7 +5483,10 @@
       },
       "CloudflareDnsResponse": {
         "type": "object",
-        "required": ["zone", "records"],
+        "required": [
+          "zone",
+          "records"
+        ],
         "properties": {
           "records": {
             "type": "array",
@@ -4989,7 +5501,11 @@
       },
       "CloudflareZone": {
         "type": "object",
-        "required": ["id", "name", "status"],
+        "required": [
+          "id",
+          "name",
+          "status"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -5055,11 +5571,21 @@
       },
       "ContainerAction": {
         "type": "string",
-        "enum": ["start", "stop", "restart"]
+        "enum": [
+          "start",
+          "stop",
+          "restart"
+        ]
       },
       "ContainerControlResponse": {
         "type": "object",
-        "required": ["container", "action", "ok", "message", "requestId"],
+        "required": [
+          "container",
+          "action",
+          "ok",
+          "message",
+          "requestId"
+        ],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/ContainerAction"
@@ -5080,7 +5606,13 @@
       },
       "ContainerEntry": {
         "type": "object",
-        "required": ["name", "state", "status", "allowed", "protected"],
+        "required": [
+          "name",
+          "state",
+          "status",
+          "allowed",
+          "protected"
+        ],
         "properties": {
           "allowed": {
             "type": "boolean"
@@ -5101,7 +5633,12 @@
       },
       "ContainerLogsResponse": {
         "type": "object",
-        "required": ["container", "tail", "logs", "truncated"],
+        "required": [
+          "container",
+          "tail",
+          "logs",
+          "truncated"
+        ],
         "properties": {
           "container": {
             "type": "string"
@@ -5121,7 +5658,10 @@
       },
       "CreateCommandRequest": {
         "type": "object",
-        "required": ["name", "sound_id"],
+        "required": [
+          "name",
+          "sound_id"
+        ],
         "properties": {
           "cooldown_seconds": {
             "type": "integer",
@@ -5144,16 +5684,25 @@
             "format": "int64"
           },
           "trigger": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "CreateEventRequest": {
         "type": "object",
-        "required": ["event_type", "sound_id"],
+        "required": [
+          "event_type",
+          "sound_id"
+        ],
         "properties": {
           "channel_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
             "type": "boolean"
@@ -5166,13 +5715,18 @@
             "format": "int64"
           },
           "target_uid": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "CreatePlaylistRequest": {
         "type": "object",
-        "required": ["name"],
+        "required": [
+          "name"
+        ],
         "properties": {
           "name": {
             "type": "string"
@@ -5182,15 +5736,21 @@
       "DatabaseMetricsSnapshot": {
         "type": "object",
         "required": [
-          "sqlQueriesTotal",
-          "readQueriesTotal",
-          "writeQueriesTotal",
+          "dbOperationsTotal",
+          "readOperationsTotal",
+          "writeOperationsTotal",
           "mutexWaitMsTotal",
           "mutexHoldMsTotal",
           "mutexContentionsTotal",
           "readerPoolSize"
         ],
         "properties": {
+          "dbOperationsTotal": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total locked SQLite operation scopes executed (read + write).",
+            "minimum": 0
+          },
           "mutexContentionsTotal": {
             "type": "integer",
             "format": "int64",
@@ -5204,30 +5764,31 @@
             "type": "number",
             "format": "double"
           },
-          "readQueriesTotal": {
+          "readOperationsTotal": {
             "type": "integer",
             "format": "int64",
+            "description": "Total locked read-only operation scopes executed.",
             "minimum": 0
           },
           "readerPoolSize": {
             "type": "integer",
             "minimum": 0
           },
-          "sqlQueriesTotal": {
+          "writeOperationsTotal": {
             "type": "integer",
             "format": "int64",
-            "minimum": 0
-          },
-          "writeQueriesTotal": {
-            "type": "integer",
-            "format": "int64",
+            "description": "Total locked read/write operation scopes executed on the writer connection.",
             "minimum": 0
           }
         }
       },
       "DiscordGuildInfo": {
         "type": "object",
-        "required": ["id", "name", "voiceChannels"],
+        "required": [
+          "id",
+          "name",
+          "voiceChannels"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -5245,7 +5806,10 @@
       },
       "DiscordJoinBody": {
         "type": "object",
-        "required": ["guildId", "channelId"],
+        "required": [
+          "guildId",
+          "channelId"
+        ],
         "properties": {
           "channelId": {
             "type": "string"
@@ -5257,19 +5821,35 @@
       },
       "DiscordStatus": {
         "type": "object",
-        "required": ["enabled", "connected", "guilds"],
+        "required": [
+          "enabled",
+          "connected",
+          "guilds"
+        ],
         "properties": {
           "activeChannelId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "activeChannelName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "activeGuildId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "botUsername": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "connected": {
             "type": "boolean"
@@ -5284,13 +5864,20 @@
             }
           },
           "lastError": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "DiscordVoiceChannelInfo": {
         "type": "object",
-        "required": ["id", "name", "userCount"],
+        "required": [
+          "id",
+          "name",
+          "userCount"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -5306,7 +5893,14 @@
       },
       "DiskEntry": {
         "type": "object",
-        "required": ["filesystem", "totalKib", "usedKib", "availableKib", "percent", "mount"],
+        "required": [
+          "filesystem",
+          "totalKib",
+          "usedKib",
+          "availableKib",
+          "percent",
+          "mount"
+        ],
         "properties": {
           "availableKib": {
             "type": "integer",
@@ -5336,18 +5930,28 @@
       },
       "DnsSyncOutcome": {
         "type": "object",
-        "required": ["requestId", "kind", "description"],
+        "required": [
+          "requestId",
+          "kind",
+          "description"
+        ],
         "properties": {
           "description": {
             "type": "string"
           },
           "httpStatus": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "ipv6": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "kind": {
             "$ref": "#/components/schemas/DnsSyncResultKind"
@@ -5356,17 +5960,27 @@
             "type": "string"
           },
           "updated": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },
       "DnsSyncResultKind": {
         "type": "string",
-        "enum": ["success", "error", "pending", "unknown"]
+        "enum": [
+          "success",
+          "error",
+          "pending",
+          "unknown"
+        ]
       },
       "ErrorBody": {
         "type": "object",
-        "required": ["error"],
+        "required": [
+          "error"
+        ],
         "properties": {
           "diagnostic": {
             "oneOf": [
@@ -5385,10 +5999,20 @@
       },
       "EventTrigger": {
         "type": "object",
-        "required": ["id", "event_type", "sound_id", "enabled", "created_at", "updated_at"],
+        "required": [
+          "id",
+          "event_type",
+          "sound_id",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
         "properties": {
           "channel_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "created_at": {
             "type": "string"
@@ -5409,7 +6033,10 @@
             "format": "int64"
           },
           "target_uid": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "updated_at": {
             "type": "string"
@@ -5418,7 +6045,9 @@
       },
       "HealthResponse": {
         "type": "object",
-        "required": ["ok"],
+        "required": [
+          "ok"
+        ],
         "properties": {
           "ok": {
             "type": "boolean"
@@ -5448,29 +6077,47 @@
             "type": "string"
           },
           "artist": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Convenience flattened fields for UI list rows."
           },
           "category": {
             "type": "string"
           },
           "channel_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "command_name": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "completed_at": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "correlation_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "created_at": {
             "type": "string"
           },
           "error_message": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "string"
@@ -5485,25 +6132,40 @@
             "description": "Alias for `created_at` kept for existing frontend consumers."
           },
           "provider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "queue_item_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "requested_by": {
             "type": "string"
           },
           "requested_name": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resource_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "source": {
             "type": "string"
           },
           "started_at": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "type": "string"
@@ -5521,7 +6183,15 @@
       },
       "HostAdminAuditEntry": {
         "type": "object",
-        "required": ["id", "requestId", "source", "actor", "action", "outcome", "createdAt"],
+        "required": [
+          "id",
+          "requestId",
+          "source",
+          "actor",
+          "action",
+          "outcome",
+          "createdAt"
+        ],
         "properties": {
           "action": {
             "type": "string"
@@ -5533,10 +6203,16 @@
             "type": "string"
           },
           "detail": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "guildId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "integer",
@@ -5552,7 +6228,10 @@
             "type": "string"
           },
           "target": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -5596,7 +6275,13 @@
       },
       "HostContainersResponse": {
         "type": "object",
-        "required": ["available", "running", "total", "summary", "entries"],
+        "required": [
+          "available",
+          "running",
+          "total",
+          "summary",
+          "entries"
+        ],
         "properties": {
           "available": {
             "type": "boolean"
@@ -5622,7 +6307,10 @@
       },
       "HostDiskResponse": {
         "type": "object",
-        "required": ["scope", "entries"],
+        "required": [
+          "scope",
+          "entries"
+        ],
         "properties": {
           "entries": {
             "type": "array",
@@ -5637,7 +6325,12 @@
       },
       "HostNetworkResponse": {
         "type": "object",
-        "required": ["scope", "hostname", "addresses", "gateway"],
+        "required": [
+          "scope",
+          "hostname",
+          "addresses",
+          "gateway"
+        ],
         "properties": {
           "addresses": {
             "type": "array",
@@ -5688,7 +6381,10 @@
             "type": "string"
           },
           "cpuPercent": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "dockerAvailable": {
@@ -5711,7 +6407,10 @@
             "$ref": "#/components/schemas/MetricScope"
           },
           "temperatureCelsius": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "temperatureDisplay": {
@@ -5729,7 +6428,10 @@
       },
       "ImportKwsModelRequest": {
         "type": "object",
-        "required": ["filename", "dataBase64"],
+        "required": [
+          "filename",
+          "dataBase64"
+        ],
         "properties": {
           "dataBase64": {
             "type": "string"
@@ -5738,21 +6440,32 @@
             "type": "string"
           },
           "wakeWord": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "InstallExternalVoiceModelRequest": {
         "type": "object",
         "description": "Request payload to install an external voice model from `PiperHub`, `HuggingFace`, or Vosk URLs.",
-        "required": ["url"],
+        "required": [
+          "url"
+        ],
         "properties": {
           "configUrl": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Optional explicit `.onnx.json` / `config.json` URL for Piper models."
           },
           "modelId": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Optional custom model identifier (derived from filename/slug when omitted)."
           },
           "provider": {
@@ -5767,7 +6480,9 @@
       },
       "InstallVoiceModelRequest": {
         "type": "object",
-        "required": ["modelId"],
+        "required": [
+          "modelId"
+        ],
         "properties": {
           "modelId": {
             "type": "string"
@@ -5776,7 +6491,9 @@
       },
       "JoinChannelRequest": {
         "type": "object",
-        "required": ["channelId"],
+        "required": [
+          "channelId"
+        ],
         "properties": {
           "channelId": {
             "type": "string"
@@ -5785,7 +6502,10 @@
       },
       "LoginRequest": {
         "type": "object",
-        "required": ["username", "password"],
+        "required": [
+          "username",
+          "password"
+        ],
         "properties": {
           "password": {
             "type": "string"
@@ -5798,7 +6518,10 @@
       },
       "ManagedModelRecord": {
         "type": "object",
-        "required": ["manifest", "status"],
+        "required": [
+          "manifest",
+          "status"
+        ],
         "properties": {
           "manifest": {
             "$ref": "#/components/schemas/ModelManifest"
@@ -5807,13 +6530,20 @@
             "$ref": "#/components/schemas/ModelLifecycleStatus"
           },
           "validationError": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "MatchedTriggerSummary": {
         "type": "object",
-        "required": ["id", "name", "action"],
+        "required": [
+          "id",
+          "name",
+          "action"
+        ],
         "properties": {
           "action": {
             "type": "string"
@@ -5829,17 +6559,32 @@
       "MediaTarget": {
         "type": "string",
         "description": "Playback destination adapter for unified queue and history records.",
-        "enum": ["teamspeak", "discord", "web"]
+        "enum": [
+          "teamspeak",
+          "discord",
+          "web"
+        ]
       },
       "MetricScope": {
         "type": "string",
         "description": "Indicates whether a telemetry sample comes from the host namespace or a container.",
-        "enum": ["host", "container", "unknown"]
+        "enum": [
+          "host",
+          "container",
+          "unknown"
+        ]
       },
       "ModelLifecycleStatus": {
         "type": "string",
         "description": "Explicit lifecycle status of a managed Voice Engine model — never conflates\n\"file exists on disk\" (`Installed`) with validated/active operational status.",
-        "enum": ["not_installed", "downloading", "validating", "installed", "active", "failed"]
+        "enum": [
+          "not_installed",
+          "downloading",
+          "validating",
+          "installed",
+          "active",
+          "failed"
+        ]
       },
       "ModelManifest": {
         "type": "object",
@@ -5869,7 +6614,10 @@
             "$ref": "#/components/schemas/ProviderCategory"
           },
           "commercialRestrictions": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "description": {
             "type": "string"
@@ -5880,7 +6628,10 @@
             "minimum": 0
           },
           "estimatedRamMb": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
@@ -5912,7 +6663,10 @@
             "type": "string"
           },
           "quantization": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "requiredFiles": {
             "type": "array",
@@ -5921,7 +6675,10 @@
             }
           },
           "sampleRateHz": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
@@ -5931,7 +6688,10 @@
             "minimum": 0
           },
           "sha256": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "supportedArches": {
             "type": "array",
@@ -5946,7 +6706,12 @@
       },
       "ModelStorageSummary": {
         "type": "object",
-        "required": ["totalBytes", "installedCount", "activeCount", "byCategoryBytes"],
+        "required": [
+          "totalBytes",
+          "installedCount",
+          "activeCount",
+          "byCategoryBytes"
+        ],
         "properties": {
           "activeCount": {
             "type": "integer",
@@ -5976,13 +6741,26 @@
       },
       "MusicHistoryRow": {
         "type": "object",
-        "required": ["id", "track_id", "title", "requested_by", "status", "played_at"],
+        "required": [
+          "id",
+          "track_id",
+          "title",
+          "requested_by",
+          "status",
+          "played_at"
+        ],
         "properties": {
           "artist": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "error_message": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "string"
@@ -6007,7 +6785,11 @@
       },
       "MusicPlaylist": {
         "type": "object",
-        "required": ["id", "name", "created_at"],
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
         "properties": {
           "created_at": {
             "type": "string"
@@ -6023,7 +6805,10 @@
       },
       "MusicPlaylistDetail": {
         "type": "object",
-        "required": ["playlist", "tracks"],
+        "required": [
+          "playlist",
+          "tracks"
+        ],
         "properties": {
           "playlist": {
             "$ref": "#/components/schemas/MusicPlaylist"
@@ -6038,16 +6823,31 @@
       },
       "MusicSearchResult": {
         "type": "object",
-        "required": ["provider", "providerId", "title", "url", "playable"],
+        "required": [
+          "provider",
+          "providerId",
+          "title",
+          "url",
+          "playable"
+        ],
         "properties": {
           "album": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "artist": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "durationMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "playable": {
@@ -6060,7 +6860,10 @@
             "type": "string"
           },
           "thumbnail": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "type": "string"
@@ -6072,19 +6875,36 @@
       },
       "MusicTrack": {
         "type": "object",
-        "required": ["id", "provider", "provider_id", "title", "url", "playable", "created_at"],
+        "required": [
+          "id",
+          "provider",
+          "provider_id",
+          "title",
+          "url",
+          "playable",
+          "created_at"
+        ],
         "properties": {
           "album": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "artist": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "created_at": {
             "type": "string"
           },
           "duration_ms": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "id": {
@@ -6102,7 +6922,10 @@
             "type": "string"
           },
           "thumbnail": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "type": "string"
@@ -6114,7 +6937,9 @@
       },
       "MusicUrlRequest": {
         "type": "object",
-        "required": ["url"],
+        "required": [
+          "url"
+        ],
         "properties": {
           "target": {
             "oneOf": [
@@ -6133,7 +6958,11 @@
       },
       "NetworkAddressEntry": {
         "type": "object",
-        "required": ["name", "family", "address"],
+        "required": [
+          "name",
+          "family",
+          "address"
+        ],
         "properties": {
           "address": {
             "type": "string"
@@ -6148,29 +6977,51 @@
       },
       "NowPlayingMediaType": {
         "type": "string",
-        "enum": ["music", "sound", "video"]
+        "enum": [
+          "music",
+          "sound",
+          "video"
+        ]
       },
       "NowPlayingSnapshot": {
         "type": "object",
         "description": "Sanitized snapshot of the media currently played by the bot for browser consumption.\nNever exposes private URLs, credentials, filesystem paths, or bot volume controls.",
-        "required": ["active", "state", "hasVideo", "listeners", "updatedAt"],
+        "required": [
+          "active",
+          "state",
+          "hasVideo",
+          "listeners",
+          "updatedAt"
+        ],
         "properties": {
           "active": {
             "type": "boolean"
           },
           "album": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "artist": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "durationMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "error": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "hasVideo": {
             "type": "boolean"
@@ -6190,21 +7041,36 @@
             ]
           },
           "positionMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "requestedBy": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sessionId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "source": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "startedAt": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/NowPlayingState"
@@ -6220,7 +7086,10 @@
             ]
           },
           "title": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "transport": {
             "oneOf": [
@@ -6239,13 +7108,27 @@
       },
       "NowPlayingState": {
         "type": "string",
-        "enum": ["idle", "connecting", "buffering", "playing", "paused", "error"]
+        "enum": [
+          "idle",
+          "connecting",
+          "buffering",
+          "playing",
+          "paused",
+          "error"
+        ]
       },
       "NowPlayingTransport": {
         "oneOf": [
           {
             "type": "object",
-            "required": ["streamUrl", "mimeType", "audioCodec", "sampleRateHz", "channels", "kind"],
+            "required": [
+              "streamUrl",
+              "mimeType",
+              "audioCodec",
+              "sampleRateHz",
+              "channels",
+              "kind"
+            ],
             "properties": {
               "audioCodec": {
                 "type": "string"
@@ -6257,7 +7140,9 @@
               },
               "kind": {
                 "type": "string",
-                "enum": ["http_ogg_opus"]
+                "enum": [
+                  "http_ogg_opus"
+                ]
               },
               "mimeType": {
                 "type": "string"
@@ -6298,7 +7183,9 @@
               },
               "kind": {
                 "type": "string",
-                "enum": ["web_rtc"]
+                "enum": [
+                  "web_rtc"
+                ]
               },
               "offerUrl": {
                 "type": "string"
@@ -6310,14 +7197,22 @@
           },
           {
             "type": "object",
-            "required": ["streamUrl", "mimeType", "audioCodec", "videoCodec", "kind"],
+            "required": [
+              "streamUrl",
+              "mimeType",
+              "audioCodec",
+              "videoCodec",
+              "kind"
+            ],
             "properties": {
               "audioCodec": {
                 "type": "string"
               },
               "kind": {
                 "type": "string",
-                "enum": ["http_webm"]
+                "enum": [
+                  "http_webm"
+                ]
               },
               "mimeType": {
                 "type": "string"
@@ -6334,29 +7229,48 @@
       },
       "NowPlayingVideoDiagnosticsResponse": {
         "type": "object",
-        "required": ["active", "state", "viewers"],
+        "required": [
+          "active",
+          "state",
+          "viewers"
+        ],
         "properties": {
           "active": {
             "type": "boolean"
           },
           "audioCodec": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "bitrateKbps": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "fps": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "resolution": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sessionId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "type": "string"
@@ -6372,10 +7286,16 @@
             ]
           },
           "transport": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "videoCodec": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "viewers": {
             "type": "integer",
@@ -6395,7 +7315,9 @@
       },
       "OkResponse": {
         "type": "object",
-        "required": ["ok"],
+        "required": [
+          "ok"
+        ],
         "properties": {
           "ok": {
             "type": "boolean"
@@ -6404,7 +7326,12 @@
       },
       "OverviewCounts": {
         "type": "object",
-        "required": ["sounds", "commands", "users", "channels"],
+        "required": [
+          "sounds",
+          "commands",
+          "users",
+          "channels"
+        ],
         "properties": {
           "channels": {
             "type": "integer",
@@ -6450,7 +7377,9 @@
           "generatedAt": {
             "type": "string"
           },
-          "playback": {},
+          "playback": {
+            "$ref": "#/components/schemas/PlaybackStatus"
+          },
           "recentHistory": {
             "type": "array",
             "items": {
@@ -6464,7 +7393,10 @@
       },
       "PaginatedResponse_HistoryEntry": {
         "type": "object",
-        "required": ["data", "meta"],
+        "required": [
+          "data",
+          "meta"
+        ],
         "properties": {
           "data": {
             "type": "array",
@@ -6491,29 +7423,47 @@
                   "type": "string"
                 },
                 "artist": {
-                  "type": ["string", "null"],
+                  "type": [
+                    "string",
+                    "null"
+                  ],
                   "description": "Convenience flattened fields for UI list rows."
                 },
                 "category": {
                   "type": "string"
                 },
                 "channel_id": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "command_name": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "completed_at": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "correlation_id": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "created_at": {
                   "type": "string"
                 },
                 "error_message": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "id": {
                   "type": "string"
@@ -6528,25 +7478,40 @@
                   "description": "Alias for `created_at` kept for existing frontend consumers."
                 },
                 "provider": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "queue_item_id": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "requested_by": {
                   "type": "string"
                 },
                 "requested_name": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "resource_id": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "source": {
                   "type": "string"
                 },
                 "started_at": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "status": {
                   "type": "string"
@@ -6570,13 +7535,21 @@
       },
       "PaginatedResponse_TorrentFileEntry": {
         "type": "object",
-        "required": ["data", "meta"],
+        "required": [
+          "data",
+          "meta"
+        ],
         "properties": {
           "data": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["index", "name", "path", "sizeBytes"],
+              "required": [
+                "index",
+                "name",
+                "path",
+                "sizeBytes"
+              ],
               "properties": {
                 "index": {
                   "type": "integer",
@@ -6603,7 +7576,10 @@
       },
       "PaginatedResponse_Value": {
         "type": "object",
-        "required": ["data", "meta"],
+        "required": [
+          "data",
+          "meta"
+        ],
         "properties": {
           "data": {
             "type": "array",
@@ -6616,16 +7592,29 @@
       },
       "PaginatedResponse_VideoHistoryItem": {
         "type": "object",
-        "required": ["data", "meta"],
+        "required": [
+          "data",
+          "meta"
+        ],
         "properties": {
           "data": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["id", "video", "playedAt", "status", "requestedBy", "targetAdapter"],
+              "required": [
+                "id",
+                "video",
+                "playedAt",
+                "status",
+                "requestedBy",
+                "targetAdapter"
+              ],
               "properties": {
                 "error": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "id": {
                   "type": "string"
@@ -6653,7 +7642,10 @@
       },
       "PaginatedResponse_VideoItem": {
         "type": "object",
-        "required": ["data", "meta"],
+        "required": [
+          "data",
+          "meta"
+        ],
         "properties": {
           "data": {
             "type": "array",
@@ -6706,7 +7698,10 @@
                   "format": "int64"
                 },
                 "sourceUrl": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "thumbnailUrl": {
                   "type": "string"
@@ -6728,7 +7723,10 @@
       },
       "PaginatedResponse_VoiceHistoryEntry": {
         "type": "object",
-        "required": ["data", "meta"],
+        "required": [
+          "data",
+          "meta"
+        ],
         "properties": {
           "data": {
             "type": "array",
@@ -6745,14 +7743,20 @@
               ],
               "properties": {
                 "action": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "confidence": {
                   "type": "number",
                   "format": "double"
                 },
                 "error": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "executedAt": {
                   "type": "string"
@@ -6768,13 +7772,19 @@
                   "type": "string"
                 },
                 "spokenText": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "status": {
                   "$ref": "#/components/schemas/VoiceHistoryStatus"
                 },
                 "triggerId": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "triggerName": {
                   "type": "string"
@@ -6789,7 +7799,14 @@
       },
       "PaginationMeta": {
         "type": "object",
-        "required": ["page", "limit", "total", "totalPages", "hasNextPage", "hasPreviousPage"],
+        "required": [
+          "page",
+          "limit",
+          "total",
+          "totalPages",
+          "hasNextPage",
+          "hasPreviousPage"
+        ],
         "properties": {
           "hasNextPage": {
             "type": "boolean"
@@ -6821,7 +7838,9 @@
       },
       "PausedResponse": {
         "type": "object",
-        "required": ["paused"],
+        "required": [
+          "paused"
+        ],
         "properties": {
           "paused": {
             "type": "boolean"
@@ -6830,7 +7849,9 @@
       },
       "PlaySoundRequest": {
         "type": "object",
-        "required": ["soundId"],
+        "required": [
+          "soundId"
+        ],
         "properties": {
           "soundId": {
             "type": "integer",
@@ -6852,54 +7873,89 @@
         "type": "object",
         "properties": {
           "description": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "fileIndex": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "provider": {
             "type": "string"
           },
           "resolutionId": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "sourceUrl": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "target": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "videoId": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           }
         }
       },
       "PlaybackItem": {
         "type": "object",
-        "required": ["id", "soundId", "requestedBy", "source"],
+        "required": [
+          "id",
+          "soundId",
+          "requestedBy",
+          "source"
+        ],
         "properties": {
           "commandId": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "id": {
             "type": "string"
           },
           "musicId": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "requestedBy": {
             "type": "string"
           },
           "requestedName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "soundId": {
             "type": "integer",
@@ -6912,7 +7968,10 @@
             "$ref": "#/components/schemas/MediaTarget"
           },
           "title": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -6969,7 +8028,10 @@
       },
       "PreviewTtsTemplateRequest": {
         "type": "object",
-        "required": ["action", "template"],
+        "required": [
+          "action",
+          "template"
+        ],
         "properties": {
           "action": {
             "type": "string"
@@ -6984,7 +8046,11 @@
       },
       "PreviewTtsTemplateResponse": {
         "type": "object",
-        "required": ["renderedText", "spoken", "message"],
+        "required": [
+          "renderedText",
+          "spoken",
+          "message"
+        ],
         "properties": {
           "diagnostic": {
             "oneOf": [
@@ -6997,7 +8063,10 @@
             ]
           },
           "fallbackProvider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "message": {
             "type": "string"
@@ -7051,11 +8120,22 @@
       },
       "ProviderCategory": {
         "type": "string",
-        "enum": ["vad", "kws", "stt", "tts"]
+        "enum": [
+          "vad",
+          "kws",
+          "stt",
+          "tts"
+        ]
       },
       "ProviderHealth": {
         "type": "object",
-        "required": ["providerId", "displayName", "category", "state", "capabilities"],
+        "required": [
+          "providerId",
+          "displayName",
+          "category",
+          "state",
+          "capabilities"
+        ],
         "properties": {
           "capabilities": {
             "$ref": "#/components/schemas/ProviderCapabilities"
@@ -7064,16 +8144,25 @@
             "$ref": "#/components/schemas/ProviderCategory"
           },
           "detail": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "displayName": {
             "type": "string"
           },
           "lastError": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "latencyMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "providerId": {
@@ -7099,7 +8188,10 @@
       },
       "ReadyResponse": {
         "type": "object",
-        "required": ["ok", "database"],
+        "required": [
+          "ok",
+          "database"
+        ],
         "properties": {
           "database": {
             "type": "boolean"
@@ -7111,7 +8203,9 @@
       },
       "ReorderQueueRequest": {
         "type": "object",
-        "required": ["ids"],
+        "required": [
+          "ids"
+        ],
         "properties": {
           "ids": {
             "type": "array",
@@ -7135,11 +8229,17 @@
       },
       "RepeatMode": {
         "type": "string",
-        "enum": ["off", "one", "all"]
+        "enum": [
+          "off",
+          "one",
+          "all"
+        ]
       },
       "RepeatResponse": {
         "type": "object",
-        "required": ["repeat"],
+        "required": [
+          "repeat"
+        ],
         "properties": {
           "repeat": {
             "$ref": "#/components/schemas/RepeatMode"
@@ -7151,44 +8251,83 @@
         "description": "Typed, resolved action context shared between pre-action TTS confirmation templates,\naction execution, and privacy-safe execution history.",
         "properties": {
           "artistName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "channelId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "channelName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "provider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "query": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "soundId": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "soundName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "text": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "trackTitle": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "username": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "videoId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "videoName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "volume": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           }
@@ -7196,7 +8335,9 @@
       },
       "SeekRequest": {
         "type": "object",
-        "required": ["positionMs"],
+        "required": [
+          "positionMs"
+        ],
         "properties": {
           "positionMs": {
             "type": "integer",
@@ -7207,33 +8348,48 @@
       },
       "SelectionStrategy": {
         "type": "string",
-        "enum": ["most_users", "first_available"]
+        "enum": [
+          "most_users",
+          "first_available"
+        ]
       },
       "SessionCloseReason": {
         "oneOf": [
           {
             "type": "string",
-            "enum": ["completed"]
+            "enum": [
+              "completed"
+            ]
           },
           {
             "type": "string",
-            "enum": ["no_command_matched"]
+            "enum": [
+              "no_command_matched"
+            ]
           },
           {
             "type": "string",
-            "enum": ["timeout"]
+            "enum": [
+              "timeout"
+            ]
           },
           {
             "type": "string",
-            "enum": ["cancelled"]
+            "enum": [
+              "cancelled"
+            ]
           },
           {
             "type": "string",
-            "enum": ["disconnected"]
+            "enum": [
+              "disconnected"
+            ]
           },
           {
             "type": "object",
-            "required": ["error"],
+            "required": [
+              "error"
+            ],
             "properties": {
               "error": {
                 "type": "string"
@@ -7247,82 +8403,148 @@
         "type": "object",
         "properties": {
           "botName": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "channel": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "host": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "maxDurationSeconds": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "maxUploadMb": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "musicEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "musicVolume": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "port": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "prefix": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "spotifyEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "spotifyMarket": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "torrentEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "ttsEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "ttsLanguage": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ttsProvider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "videoEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "videoLocalEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "videoMaxStorageSizeGb": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "videoYoutubeEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "volume": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "youtubeEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "youtubeMusicEnabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -7334,7 +8556,12 @@
           },
           {
             "type": "object",
-            "required": ["host", "port", "maxUploadMb", "maxDurationSeconds"],
+            "required": [
+              "host",
+              "port",
+              "maxUploadMb",
+              "maxDurationSeconds"
+            ],
             "properties": {
               "host": {
                 "type": "string"
@@ -7360,7 +8587,9 @@
       },
       "SimulateVoiceRequest": {
         "type": "object",
-        "required": ["text"],
+        "required": [
+          "text"
+        ],
         "properties": {
           "dryRun": {
             "type": "boolean"
@@ -7389,7 +8618,10 @@
             "type": "string"
           },
           "duration_ms": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "file_path": {
@@ -7426,29 +8658,49 @@
       },
       "StandaloneKwsTestRequest": {
         "type": "object",
-        "required": ["audioBase64"],
+        "required": [
+          "audioBase64"
+        ],
         "properties": {
           "activationPolicy": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "audioBase64": {
             "type": "string"
           },
           "provider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sensitivity": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "wakeWord": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "StandaloneKwsTestResponse": {
         "type": "object",
-        "required": ["detected", "providerId", "wakeWord", "latencyMs", "durationMs"],
+        "required": [
+          "detected",
+          "providerId",
+          "wakeWord",
+          "latencyMs",
+          "durationMs"
+        ],
         "properties": {
           "detected": {
             "type": "boolean"
@@ -7466,11 +8718,17 @@
             "type": "string"
           },
           "score": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "trailingCommandText": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "wakeWord": {
             "type": "string"
@@ -7479,28 +8737,49 @@
       },
       "StandaloneSttRequest": {
         "type": "object",
-        "required": ["audioBase64"],
+        "required": [
+          "audioBase64"
+        ],
         "properties": {
           "audioBase64": {
             "type": "string"
           },
           "language": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "model": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "provider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "StandaloneSttResponse": {
         "type": "object",
-        "required": ["provider", "model", "text", "latencyMs", "inputSampleRateHz", "durationMs"],
+        "required": [
+          "provider",
+          "model",
+          "text",
+          "latencyMs",
+          "inputSampleRateHz",
+          "durationMs"
+        ],
         "properties": {
           "confidence": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "durationMs": {
@@ -7530,29 +8809,49 @@
       },
       "StandaloneTtsRequest": {
         "type": "object",
-        "required": ["text"],
+        "required": [
+          "text"
+        ],
         "properties": {
           "model": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "provider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "speed": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "text": {
             "type": "string"
           },
           "voice": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "StandaloneTtsResponse": {
         "type": "object",
-        "required": ["provider", "fallbackUsed", "latencyMs", "audioBase64", "mimeType"],
+        "required": [
+          "provider",
+          "fallbackUsed",
+          "latencyMs",
+          "audioBase64",
+          "mimeType"
+        ],
         "properties": {
           "audioBase64": {
             "type": "string"
@@ -7584,7 +8883,10 @@
       },
       "SwitchVoiceModelRequest": {
         "type": "object",
-        "required": ["category", "modelId"],
+        "required": [
+          "category",
+          "modelId"
+        ],
         "properties": {
           "category": {
             "$ref": "#/components/schemas/ProviderCategory"
@@ -7596,14 +8898,23 @@
       },
       "TeamSpeakPanelStatus": {
         "type": "object",
-        "required": ["enabled", "configured", "connected", "onlineUsers", "channelCount"],
+        "required": [
+          "enabled",
+          "configured",
+          "connected",
+          "onlineUsers",
+          "channelCount"
+        ],
         "properties": {
           "channelCount": {
             "type": "integer",
             "minimum": 0
           },
           "channelId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "configured": {
             "type": "boolean"
@@ -7615,10 +8926,16 @@
             "type": "boolean"
           },
           "lastError": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "messageId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "onlineUsers": {
             "type": "integer",
@@ -7628,7 +8945,12 @@
       },
       "TorrentFileEntry": {
         "type": "object",
-        "required": ["index", "name", "path", "sizeBytes"],
+        "required": [
+          "index",
+          "name",
+          "path",
+          "sizeBytes"
+        ],
         "properties": {
           "index": {
             "type": "integer",
@@ -7666,7 +8988,10 @@
             "minimum": 0
           },
           "bufferSeconds": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "cacheBytes": {
@@ -7701,10 +9026,19 @@
       },
       "TorrentResolutionResponse": {
         "type": "object",
-        "required": ["resolutionId", "infoHash", "title", "metadataStatus", "files"],
+        "required": [
+          "resolutionId",
+          "infoHash",
+          "title",
+          "metadataStatus",
+          "files"
+        ],
         "properties": {
           "declaredSizeBytes": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
@@ -7727,7 +9061,9 @@
       },
       "TorrentResolveRequest": {
         "type": "object",
-        "required": ["magnet"],
+        "required": [
+          "magnet"
+        ],
         "properties": {
           "magnet": {
             "type": "string"
@@ -7737,7 +9073,9 @@
       },
       "TrackIdRequest": {
         "type": "object",
-        "required": ["trackId"],
+        "required": [
+          "trackId"
+        ],
         "properties": {
           "trackId": {
             "type": "integer",
@@ -7747,7 +9085,11 @@
       },
       "TsChannel": {
         "type": "object",
-        "required": ["id", "name", "parentId"],
+        "required": [
+          "id",
+          "name",
+          "parentId"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -7762,7 +9104,12 @@
       },
       "TsUser": {
         "type": "object",
-        "required": ["id", "uid", "name", "channelId"],
+        "required": [
+          "id",
+          "uid",
+          "name",
+          "channelId"
+        ],
         "properties": {
           "channelId": {
             "type": "string"
@@ -7784,27 +9131,48 @@
         "type": "object",
         "properties": {
           "cooldown_seconds": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "description": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "name": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "permission": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sound_id": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "trigger": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -7812,20 +9180,35 @@
         "type": "object",
         "properties": {
           "channel_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
-            "type": ["boolean", "null"]
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "event_type": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sound_id": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "target_uid": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -7833,7 +9216,10 @@
         "type": "object",
         "properties": {
           "name": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "target": {
             "oneOf": [
@@ -7846,7 +9232,10 @@
             ]
           },
           "volume": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           }
         }
@@ -7855,20 +9244,31 @@
         "type": "object",
         "properties": {
           "description": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
       },
       "UpdateVoiceProviderConfigRequest": {
         "type": "object",
-        "required": ["enabled"],
+        "required": [
+          "enabled"
+        ],
         "properties": {
           "apiKey": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "clearApiKey": {
             "type": "boolean"
@@ -7880,7 +9280,10 @@
             "type": "string"
           },
           "region": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "timeoutMs": {
             "type": "integer",
@@ -7888,7 +9291,10 @@
             "minimum": 0
           },
           "voiceId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -7899,7 +9305,9 @@
           },
           {
             "type": "object",
-            "required": ["enabled"],
+            "required": [
+              "enabled"
+            ],
             "properties": {
               "enabled": {
                 "type": "boolean"
@@ -7910,29 +9318,43 @@
       },
       "UploadSoundBody": {
         "type": "object",
-        "required": ["file"],
+        "required": [
+          "file"
+        ],
         "properties": {
           "file": {
             "type": "string",
             "format": "binary"
           },
           "name": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "trim_end_ms": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "description": "Exclusive end in milliseconds and requires `trim_start_ms`.",
             "minimum": 0
           },
           "trim_start_ms": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "description": "Inclusive start in milliseconds and requires `trim_end_ms`.",
             "minimum": 0
           },
           "volume": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "default": 50,
             "maximum": 100,
@@ -7942,7 +9364,11 @@
       },
       "VideoAdapterVolumeMap": {
         "type": "object",
-        "required": ["teamspeak", "discord", "web"],
+        "required": [
+          "teamspeak",
+          "discord",
+          "web"
+        ],
         "properties": {
           "discord": {
             "type": "integer",
@@ -7963,10 +9389,20 @@
       },
       "VideoHistoryItem": {
         "type": "object",
-        "required": ["id", "video", "playedAt", "status", "requestedBy", "targetAdapter"],
+        "required": [
+          "id",
+          "video",
+          "playedAt",
+          "status",
+          "requestedBy",
+          "targetAdapter"
+        ],
         "properties": {
           "error": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "string"
@@ -8035,7 +9471,10 @@
             "format": "int64"
           },
           "sourceUrl": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "thumbnailUrl": {
             "type": "string"
@@ -8084,7 +9523,10 @@
             ]
           },
           "duration": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "fps": {
@@ -8144,11 +9586,21 @@
       },
       "VideoPlayerState": {
         "type": "string",
-        "enum": ["IDLE", "CONNECTING", "BUFFERING", "PLAYING", "PAUSED", "STOPPED", "ERROR"]
+        "enum": [
+          "IDLE",
+          "CONNECTING",
+          "BUFFERING",
+          "PLAYING",
+          "PAUSED",
+          "STOPPED",
+          "ERROR"
+        ]
       },
       "VideoReorderRequest": {
         "type": "object",
-        "required": ["ids"],
+        "required": [
+          "ids"
+        ],
         "properties": {
           "ids": {
             "type": "array",
@@ -8158,7 +9610,10 @@
             }
           },
           "target": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -8181,7 +9636,9 @@
       },
       "VideoSeekRequest": {
         "type": "object",
-        "required": ["position"],
+        "required": [
+          "position"
+        ],
         "properties": {
           "position": {
             "type": "number",
@@ -8192,10 +9649,15 @@
       },
       "VideoVolumeRequest": {
         "type": "object",
-        "required": ["volume"],
+        "required": [
+          "volume"
+        ],
         "properties": {
           "target": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "volume": {
             "type": "integer",
@@ -8209,23 +9671,41 @@
         "type": "object",
         "properties": {
           "channelId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "query": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "soundId": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "text": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "videoId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "volume": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           }
@@ -8253,18 +9733,27 @@
             "type": "string"
           },
           "httpStatus": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
           "model": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "possibleCause": {
             "type": "string"
           },
           "providerCode": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recommendedAction": {
             "type": "string"
@@ -8273,13 +9762,19 @@
             "type": "boolean"
           },
           "responseBody": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "technicalDetails": {
             "type": "string"
           },
           "voice": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -8290,7 +9785,11 @@
           },
           {
             "type": "object",
-            "required": ["provider", "kind", "message"],
+            "required": [
+              "provider",
+              "kind",
+              "message"
+            ],
             "properties": {
               "kind": {
                 "$ref": "#/components/schemas/VoiceErrorKind"
@@ -8307,7 +9806,10 @@
       },
       "VoiceErrorKind": {
         "type": "string",
-        "enum": ["recoverable", "fatal"]
+        "enum": [
+          "recoverable",
+          "fatal"
+        ]
       },
       "VoiceHistoryEntry": {
         "type": "object",
@@ -8322,14 +9824,20 @@
         ],
         "properties": {
           "action": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "confidence": {
             "type": "number",
             "format": "double"
           },
           "error": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "executedAt": {
             "type": "string"
@@ -8345,13 +9853,19 @@
             "type": "string"
           },
           "spokenText": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "$ref": "#/components/schemas/VoiceHistoryStatus"
           },
           "triggerId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "triggerName": {
             "type": "string"
@@ -8360,11 +9874,20 @@
       },
       "VoiceHistoryStatus": {
         "type": "string",
-        "enum": ["simulated", "completed", "error", "ignored"]
+        "enum": [
+          "simulated",
+          "completed",
+          "error",
+          "ignored"
+        ]
       },
       "VoiceMatchType": {
         "type": "string",
-        "enum": ["exact", "contains", "pattern"]
+        "enum": [
+          "exact",
+          "contains",
+          "pattern"
+        ]
       },
       "VoiceModelDownloadProgress": {
         "type": "object",
@@ -8396,7 +9919,10 @@
             "minimum": 0
           },
           "error": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "string"
@@ -8423,7 +9949,10 @@
             "description": "One of: `resolving`, `downloading`, `extracting`, `completed`, `error`."
           },
           "totalBytes": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           }
@@ -8488,20 +10017,31 @@
             "type": "string"
           },
           "validationError": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
       "VoiceProvider": {
         "type": "object",
         "description": "Health snapshot for an STT or TTS provider reported by `GET /api/voice-triggers/providers`.",
-        "required": ["id", "name", "kind", "available"],
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "available"
+        ],
         "properties": {
           "available": {
             "type": "boolean"
           },
           "error": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "string"
@@ -8510,7 +10050,10 @@
             "type": "string"
           },
           "latencyMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "name": {
@@ -8520,7 +10063,14 @@
       },
       "VoiceProviderConfigResponse": {
         "type": "object",
-        "required": ["category", "providerId", "enabled", "endpointUrl", "timeoutMs", "hasApiKey"],
+        "required": [
+          "category",
+          "providerId",
+          "enabled",
+          "endpointUrl",
+          "timeoutMs",
+          "hasApiKey"
+        ],
         "properties": {
           "category": {
             "type": "string"
@@ -8538,7 +10088,10 @@
             "type": "string"
           },
           "region": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "timeoutMs": {
             "type": "integer",
@@ -8546,10 +10099,16 @@
             "minimum": 0
           },
           "updatedAt": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "voiceId": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -8577,17 +10136,26 @@
       },
       "VoiceRecognitionMode": {
         "type": "string",
-        "enum": ["restricted", "free"]
+        "enum": [
+          "restricted",
+          "free"
+        ]
       },
       "VoiceRecognitionStatus": {
         "type": "object",
-        "required": ["state", "detail"],
+        "required": [
+          "state",
+          "detail"
+        ],
         "properties": {
           "detail": {
             "type": "string"
           },
           "lastRecognizedAt": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "type": "string"
@@ -8751,7 +10319,12 @@
       },
       "VoiceSimulationResult": {
         "type": "object",
-        "required": ["recognized", "parameters", "confidence", "message"],
+        "required": [
+          "recognized",
+          "parameters",
+          "confidence",
+          "message"
+        ],
         "properties": {
           "confidence": {
             "type": "number",
@@ -8774,13 +10347,19 @@
             "$ref": "#/components/schemas/VoiceActionParameters"
           },
           "phraseMatched": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recognized": {
             "type": "boolean"
           },
           "responseTts": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -8866,7 +10445,12 @@
       },
       "VoiceTriggerInput": {
         "type": "object",
-        "required": ["name", "phrases", "matchType", "action"],
+        "required": [
+          "name",
+          "phrases",
+          "matchType",
+          "action"
+        ],
         "properties": {
           "action": {
             "type": "string"
@@ -8920,7 +10504,9 @@
       },
       "VolumeRequest": {
         "type": "object",
-        "required": ["volume"],
+        "required": [
+          "volume"
+        ],
         "properties": {
           "target": {
             "oneOf": [
@@ -8941,7 +10527,10 @@
       },
       "VolumeResponse": {
         "type": "object",
-        "required": ["volume", "target"],
+        "required": [
+          "volume",
+          "target"
+        ],
         "properties": {
           "target": {
             "$ref": "#/components/schemas/MediaTarget"
@@ -8955,7 +10544,10 @@
       },
       "WebContainerControlBody": {
         "type": "object",
-        "required": ["action", "confirmed"],
+        "required": [
+          "action",
+          "confirmed"
+        ],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/ContainerAction"
@@ -8967,7 +10559,9 @@
       },
       "WebDnsSyncBody": {
         "type": "object",
-        "required": ["confirmed"],
+        "required": [
+          "confirmed"
+        ],
         "properties": {
           "confirmed": {
             "type": "boolean"
@@ -8977,7 +10571,13 @@
       "WebmStreamMetrics": {
         "type": "object",
         "description": "Real server-side metrics observed by the live `WebM` muxer (never fabricated).",
-        "required": ["videoFrames", "videoKeyframes", "audioFrames", "bytesMuxed", "viewers"],
+        "required": [
+          "videoFrames",
+          "videoKeyframes",
+          "audioFrames",
+          "bytesMuxed",
+          "viewers"
+        ],
         "properties": {
           "audioFrames": {
             "type": "integer",
@@ -8985,7 +10585,10 @@
             "minimum": 0
           },
           "avSkewMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           },
           "bytesMuxed": {
@@ -8994,12 +10597,18 @@
             "minimum": 0
           },
           "lastAudioMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "lastVideoMs": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },

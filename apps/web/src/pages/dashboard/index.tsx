@@ -1,4 +1,5 @@
 import type { OverviewResponse } from "@soundbot/shared";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { Action } from "../../components/Action";
 import { AutoChannelStatus } from "../../components/autoChannel/AutoChannelStatus";
@@ -6,23 +7,26 @@ import { Card } from "../../components/Card";
 import { MediaQueue } from "../../components/queue/MediaQueue";
 import { Empty, PageHeader, Panel, SectionHeading } from "../../components/ui";
 import { muted } from "../../components/ui-styles";
-import { useApi } from "../../hooks/useApi";
+import { typedApi } from "../../lib/api";
 import type { AutoChannelStatus as AutoChannelStatusModel } from "../../types/autoChannel";
-import type { PlaybackStatus } from "../../types/music";
 
 function formatNowPlaying(data: OverviewResponse | undefined): string {
   const activeVideo = data?.video?.currentVideo;
   if (activeVideo) return `Vídeo: ${activeVideo.title}`;
 
-  const playback = (data?.playback ?? null) as PlaybackStatus | null;
-  const current = playback?.current;
+  const current = data?.playback?.current;
   if (current) return `${current.musicId ? "Música" : "Som"}: ${current.title}`;
 
   return "Nenhuma mídia tocando";
 }
 
 export function Dashboard() {
-  const overview = useApi<OverviewResponse>("/overview");
+  const overview = useQuery({
+    queryKey: ["/overview"],
+    queryFn: ({ signal }) => typedApi("/api/overview", "get", undefined, { signal }),
+    staleTime: 15_000,
+    placeholderData: keepPreviousData,
+  });
   const data = overview.data;
   const recent = data?.recentHistory ?? [];
   const counts = data?.counts;

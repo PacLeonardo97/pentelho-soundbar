@@ -32,20 +32,38 @@ describe("frontend build version check and update banner", () => {
     expect(await fetchVersionManifest(failFetch)).toBeNull();
   });
 
-  it("shows user-controlled banner on vite:preloadError without auto-reloading", async () => {
-    const user = userEvent.setup();
-    render(<UpdateAvailableBanner />);
+  it("checks /version.json on mount and respects dismiss per version without auto-reloading", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ version: "prod-v2", builtAt: "2026-12-30T00:00:00Z" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
 
-    expect(screen.queryByTestId("update-available-banner")).not.toBeInTheDocument();
+    try {
+      const user = userEvent.setup();
+      render(<UpdateAvailableBanner />);
 
-    const preloadEvent = new Event("vite:preloadError", { cancelable: true });
-    window.dispatchEvent(preloadEvent);
+      // Checks immediately on mount
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/version.json",
+        expect.objectContaining({ cache: "no-store" }),
+      );
 
-    expect(preloadEvent.defaultPrevented).toBe(true);
-    expect(await screen.findByTestId("update-available-banner")).toBeInTheDocument();
-    expect(screen.getByText(/Nova versão do painel disponível/i)).toBeInTheDocument();
+      const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+      window.dispatchEvent(preloadEvent);
 
-    await user.click(screen.getByRole("button", { name: /Adiar atualização/i }));
-    expect(screen.queryByTestId("update-available-banner")).not.toBeInTheDocument();
+      expect(preloadEvent.defaultPrevented).toBe(true);
+      expect(await screen.findByTestId("update-available-banner")).toBeInTheDocument();
+      expect(screen.getByText(/Nova versão do painel disponível/i)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /Adiar atualização/i }));
+      expect(screen.queryByTestId("update-available-banner")).not.toBeInTheDocument();
+
+      // Re-checking on online/focus does NOT re-show the same dismissed notice
+      window.dispatchEvent(new Event("online"));
+      expect(screen.queryByTestId("update-available-banner")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

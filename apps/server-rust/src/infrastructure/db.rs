@@ -34,11 +34,13 @@ const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[
 
 const READER_POOL_SIZE: usize = 4;
 
+/// Atomic counters for locked SQLite operation scopes (each unit represents one
+/// `with_conn`/`with_read_conn` scope rather than individual SQL statements).
 #[derive(Debug, Default)]
 struct DatabaseMetrics {
-    sql_queries: AtomicU64,
-    read_queries: AtomicU64,
-    write_queries: AtomicU64,
+    db_operations: AtomicU64,
+    read_operations: AtomicU64,
+    write_operations: AtomicU64,
     mutex_wait_ns: AtomicU64,
     mutex_hold_ns: AtomicU64,
     mutex_contentions: AtomicU64,
@@ -47,9 +49,12 @@ struct DatabaseMetrics {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseMetricsSnapshot {
-    pub sql_queries_total: u64,
-    pub read_queries_total: u64,
-    pub write_queries_total: u64,
+    /// Total locked SQLite operation scopes executed (read + write).
+    pub db_operations_total: u64,
+    /// Total locked read-only operation scopes executed.
+    pub read_operations_total: u64,
+    /// Total locked read/write operation scopes executed on the writer connection.
+    pub write_operations_total: u64,
     pub mutex_wait_ms_total: f64,
     pub mutex_hold_ms_total: f64,
     pub mutex_contentions_total: u64,
@@ -204,11 +209,13 @@ impl Database {
         self.metrics
             .mutex_hold_ns
             .fetch_add(hold_ns, Ordering::Relaxed);
-        self.metrics.sql_queries.fetch_add(1, Ordering::Relaxed);
+        self.metrics.db_operations.fetch_add(1, Ordering::Relaxed);
         if is_read {
-            self.metrics.read_queries.fetch_add(1, Ordering::Relaxed);
+            self.metrics.read_operations.fetch_add(1, Ordering::Relaxed);
         } else {
-            self.metrics.write_queries.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .write_operations
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -269,9 +276,9 @@ impl Database {
         let wait_ns = self.metrics.mutex_wait_ns.load(Ordering::Relaxed);
         let hold_ns = self.metrics.mutex_hold_ns.load(Ordering::Relaxed);
         DatabaseMetricsSnapshot {
-            sql_queries_total: self.metrics.sql_queries.load(Ordering::Relaxed),
-            read_queries_total: self.metrics.read_queries.load(Ordering::Relaxed),
-            write_queries_total: self.metrics.write_queries.load(Ordering::Relaxed),
+            db_operations_total: self.metrics.db_operations.load(Ordering::Relaxed),
+            read_operations_total: self.metrics.read_operations.load(Ordering::Relaxed),
+            write_operations_total: self.metrics.write_operations.load(Ordering::Relaxed),
             mutex_wait_ms_total: wait_ns as f64 / 1_000_000.0,
             mutex_hold_ms_total: hold_ns as f64 / 1_000_000.0,
             mutex_contentions_total: self.metrics.mutex_contentions.load(Ordering::Relaxed),
