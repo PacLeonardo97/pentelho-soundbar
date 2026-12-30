@@ -171,7 +171,7 @@ impl HistoryRepository {
             .target_adapter
             .map(crate::domain::history::MediaTarget::as_str);
 
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let total: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM history \
                  WHERE (?1 IS NULL OR category = ?1) \
@@ -245,7 +245,7 @@ impl HistoryRepository {
 
     /// Returns all entries sharing a `correlation_id`, ordered chronologically.
     pub fn by_correlation(&self, correlation_id: &str) -> AppResult<Vec<HistoryEntry>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, category, action, status, title, resource_id, queue_item_id, \
                         correlation_id, requested_by, requested_name, source, target_adapter, \
@@ -264,7 +264,7 @@ impl HistoryRepository {
 
     /// Returns the most recent timestamp for a given category (e.g. `lastRecognizedAt` for voice).
     pub fn last_created_at(&self, category: HistoryCategory) -> AppResult<Option<String>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT created_at FROM history WHERE category = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
                 params![category.as_str()],

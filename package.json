@@ -32,6 +32,8 @@
     "fix": "bash scripts/toolchain.sh exec node sh -c 'npm run lint:fix && npm run format'",
     "prepare": "bash scripts/toolchain.sh exec node node scripts/prepare-hooks.mjs",
     "check:toolchains": "bash scripts/toolchain.sh exec python python3 -B scripts/check-toolchains.py",
+    "openapi:generate": "bash scripts/toolchain.sh exec node sh -c 'cargo run --manifest-path apps/server-rust/Cargo.toml -- --dump-openapi packages/shared/openapi.json && node scripts/generate-openapi-types.mjs'",
+    "openapi:check": "bash scripts/toolchain.sh exec node node scripts/generate-openapi-types.mjs --check",
     "test:toolchains": "bash scripts/toolchain.sh exec python python3 -B -m unittest discover -s scripts/tests -p test_toolchains.py -v",
     "test:toolchains:integration": "bash scripts/toolchain.sh exec all python3 -B -m unittest discover -s scripts/tests -p test_toolchain_integration.py -v"
   },

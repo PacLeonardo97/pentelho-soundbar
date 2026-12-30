@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::Value;
 
 use crate::app::AppState;
 use crate::domain::history::{
@@ -34,7 +33,7 @@ pub fn routes() -> Router<AppState> {
         ("from" = Option<String>, Query, description = "Optional ISO-8601 UTC lower bound"),
         ("to" = Option<String>, Query, description = "Optional ISO-8601 UTC upper bound")
     ),
-    responses((status = 200, body = PaginatedResponse<Value>))
+    responses((status = 200, body = PaginatedResponse<HistoryEntry>))
 )]
 #[allow(clippy::implicit_hasher)]
 pub async fn list_history(

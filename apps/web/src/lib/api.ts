@@ -1,3 +1,5 @@
+import type { ApiMethod, ApiPath, ApiRequestBody, ApiResponse } from "@soundbot/shared";
+
 import { readVoiceDiagnostic, type VoiceDiagnostic } from "../types/voiceDiagnostic";
 import { isDebugMode } from "./api-policy";
 
@@ -46,6 +48,21 @@ export async function api<T>(
   });
 
   return readResponse<T>(path, response);
+}
+
+/**
+ * Strongly-typed OpenAPI client wrapper preserving credentials, AbortSignal,
+ * BackendError/VoiceDiagnostic handling, and DEBUG mock fallback.
+ */
+export function typedApi<P extends ApiPath, M extends ApiMethod = "get">(
+  path: P,
+  method?: M,
+  body?: ApiRequestBody<P, M>,
+  options?: { signal?: AbortSignal },
+): Promise<ApiResponse<P, M>> {
+  const relativePath = path.startsWith("/api") ? path.slice(4) : path;
+
+  return api<ApiResponse<P, M>>(relativePath, (method ?? "get").toUpperCase(), body, options);
 }
 
 async function readResponse<T>(path: string, r: Response): Promise<T> {

@@ -353,7 +353,7 @@ describe("FloatingMediaPlayer global widget", () => {
   it("supports Discord http_webm preview, read-only 3-platform queue inspection, and collapsible diagnostics", async () => {
     const user = userEvent.setup();
     vi.mocked(api).mockImplementation(async (path: string) => {
-      if (path.startsWith("/videos/queue") && path.includes("target=discord")) {
+      if (path.startsWith("/queue") && path.includes("target=discord")) {
         return {
           data: [
             {
@@ -373,7 +373,7 @@ describe("FloatingMediaPlayer global widget", () => {
         };
       }
 
-      if (path.startsWith("/videos/queue") && path.includes("target=web")) {
+      if (path.startsWith("/queue") && path.includes("target=web")) {
         return {
           data: [],
           meta: {

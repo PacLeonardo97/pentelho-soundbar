@@ -447,6 +447,10 @@ pub async fn get_voice_engine_providers(
 #[utoipa::path(
     get,
     path = "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+    params(
+        ("category" = String, Path, description = "Voice engine provider category (vad | kws | stt | tts)"),
+        ("provider_id" = String, Path, description = "Voice engine provider identifier")
+    ),
     responses(
         (status = 200, body = VoiceProviderConfigResponse),
         (status = 400, body = crate::shared::error::ErrorBody)
@@ -504,6 +508,10 @@ pub async fn get_voice_provider_config(
 #[utoipa::path(
     put,
     path = "/api/voice-triggers/engine/providers/{category}/{provider_id}/config",
+    params(
+        ("category" = String, Path, description = "Voice engine provider category (vad | kws | stt | tts)"),
+        ("provider_id" = String, Path, description = "Voice engine provider identifier")
+    ),
     request_body = UpdateVoiceProviderConfigRequest,
     responses(
         (status = 200, body = VoiceProviderConfigResponse),

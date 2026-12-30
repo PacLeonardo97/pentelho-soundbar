@@ -55,7 +55,7 @@ impl MediaQueueRepository {
     }
 
     pub fn count(&self) -> AppResult<usize> {
-        self.db.with_app_conn(count_in_conn)
+        self.db.with_read_app_conn(count_in_conn)
     }
 
     pub fn add(&self, record: &MediaQueueRecord, front: bool, limit: usize) -> AppResult<()> {
@@ -117,7 +117,7 @@ impl MediaQueueRepository {
     }
 
     pub fn entries(&self) -> AppResult<Vec<MediaQueueRecord>> {
-        self.db.with_app_conn(entries_in_conn)
+        self.db.with_read_app_conn(entries_in_conn)
     }
 
     pub fn peek(&self) -> AppResult<Option<MediaQueueRecord>> {
@@ -330,7 +330,7 @@ impl MediaQueueRepository {
         target: Option<MediaTarget>,
     ) -> AppResult<PaginatedResponse<Value>> {
         let target_str = target.map(MediaTarget::as_str);
-        self.db.with_app_conn(|conn| {
+        self.db.with_read_app_conn(|conn| {
             let total = u64::try_from(count_in_conn_for(conn, target_str)?).unwrap_or(0);
             let limit_i64 = i64::try_from(pagination.limit).unwrap_or(i64::MAX);
             let offset_i64 = i64::try_from(pagination.offset).unwrap_or(i64::MAX);

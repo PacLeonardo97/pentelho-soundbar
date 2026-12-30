@@ -45,7 +45,8 @@ pub fn routes() -> Router<AppState> {
     path = "/api/queue",
     params(
         ("page" = Option<u64>, Query, description = "Page number"),
-        ("limit" = Option<u64>, Query, description = "Items per page (1-100)")
+        ("limit" = Option<u64>, Query, description = "Items per page (1-100)"),
+        ("target" = Option<String>, Query, description = "Optional playback target filter (all, teamspeak, discord, web)")
     ),
     responses((status = 200, body = PaginatedResponse<Value>))
 )]
@@ -83,6 +84,9 @@ pub async fn reorder_queue(
 #[utoipa::path(
     post,
     path = "/api/queue/shuffle",
+    params(
+        ("target" = Option<String>, Query, description = "Optional playback target filter (all, teamspeak, discord, web)")
+    ),
     responses((status = 200, body = OkResponse))
 )]
 #[allow(clippy::implicit_hasher)]
@@ -112,6 +116,9 @@ pub async fn remove_queue_item(
 #[utoipa::path(
     delete,
     path = "/api/queue",
+    params(
+        ("target" = Option<String>, Query, description = "Optional playback target filter (all, teamspeak, discord, web)")
+    ),
     responses((status = 200, body = OkResponse))
 )]
 #[allow(clippy::implicit_hasher)]

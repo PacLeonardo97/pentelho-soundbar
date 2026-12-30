@@ -74,7 +74,7 @@ impl SoundboardRepository {
 
     pub fn list_sounds_for(&self, target: Option<MediaTarget>) -> AppResult<Vec<Sound>> {
         let Some(target) = target else {
-            return self.db.with_conn(|conn| {
+            return self.db.with_read_conn(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, original_filename, stored_filename, file_path, mime_type, \
                      size_bytes, duration_ms, volume, created_at, updated_at \
@@ -87,7 +87,7 @@ impl SoundboardRepository {
             });
         };
         let target_str = target.as_str();
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT s.id, s.name, s.original_filename, s.stored_filename, s.file_path, \
                  s.mime_type, s.size_bytes, s.duration_ms, \
@@ -106,7 +106,7 @@ impl SoundboardRepository {
 
     pub fn get_sound_volume_for(&self, id: i64, target: MediaTarget) -> AppResult<Option<i64>> {
         let target_str = target.as_str();
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT COALESCE(sav.volume, s.volume) \
                  FROM sounds s \
@@ -121,7 +121,7 @@ impl SoundboardRepository {
     }
 
     pub fn get_sound(&self, id: i64) -> AppResult<Option<Sound>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT id, name, original_filename, stored_filename, file_path, mime_type, \
                  size_bytes, duration_ms, volume, created_at, updated_at \
@@ -277,7 +277,7 @@ impl SoundboardRepository {
     }
 
     pub fn list_commands(&self) -> AppResult<Vec<Command>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, description, trigger, sound_id, enabled, cooldown_seconds, \
                  permission, created_at, updated_at FROM commands ORDER BY name",
@@ -290,7 +290,7 @@ impl SoundboardRepository {
     }
 
     pub fn get_command(&self, id: i64) -> AppResult<Option<Command>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT id, name, description, trigger, sound_id, enabled, cooldown_seconds, \
                  permission, created_at, updated_at FROM commands WHERE id = ?1",

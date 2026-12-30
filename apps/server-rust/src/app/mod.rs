@@ -30,12 +30,12 @@ use crate::infrastructure::teamspeak::client::TeamSpeakManager;
 use crate::infrastructure::teamspeak::video_adapter::TeamSpeakVideoAdapter;
 use crate::interfaces::http::{
     activity, audio, auth, diagnostics, discord, events, health, history, host_admin, middleware,
-    music, now_playing, queue, settings, soundboard, teamspeak, video, voice_triggers,
+    music, now_playing, overview, queue, settings, soundboard, teamspeak, video, voice_triggers,
 };
-use crate::interfaces::ws::{self, WsEnvelope};
+use crate::interfaces::ws::{self, WsEnvelope, WsHub};
 use crate::shared::error::AppResult;
 
-const WS_CHANNEL_CAPACITY: usize = 256;
+const WS_CHANNEL_CAPACITY: usize = 512;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -61,6 +61,7 @@ pub struct AppState {
     pub voice: VoiceTriggerService,
     pub host_admin: HostAdminService,
     pub diagnostics: DiagnosticsService,
+    pub ws_hub: WsHub,
     pub ws_tx: broadcast::Sender<WsEnvelope>,
 }
 
@@ -100,7 +101,8 @@ impl AppState {
         let prefetch = MediaPrefetchService::new();
         let voice = VoiceTriggerService::new(db.clone(), &env.storage.data_root);
         let host_admin = HostAdminService::new(db.clone(), HostAdminConfig::from_process());
-        let (ws_tx, _) = broadcast::channel(WS_CHANNEL_CAPACITY);
+        let ws_hub = WsHub::new(WS_CHANNEL_CAPACITY);
+        let ws_tx = ws_hub.sender();
         let teamspeak_video = TeamSpeakVideoAdapter::new(teamspeak.clone(), ws_tx.clone());
         let discord_video = DiscordVideoAdapter::new(ws_tx.clone());
         let media_video = VideoDistributor::new();
@@ -139,6 +141,7 @@ impl AppState {
             voice,
             host_admin,
             diagnostics: DiagnosticsService::new(),
+            ws_hub,
             ws_tx,
         })
     }
@@ -172,7 +175,7 @@ impl AppState {
             self.now_playing
                 .update_video_progress(position_ms, duration_ms);
         }
-        let _ = self.ws_tx.send(WsEnvelope::new(event_name, payload));
+        let _ = self.ws_hub.publish(event_name, payload);
     }
 }
 
@@ -194,6 +197,7 @@ impl AppState {
         events::update_event,
         events::delete_event,
         history::list_history,
+        overview::get_overview,
         queue::list_queue,
         queue::reorder_queue,
         queue::shuffle_queue,
@@ -216,6 +220,9 @@ impl AppState {
         teamspeak::bot_reconnect,
         teamspeak::bot_join,
         teamspeak::bot_leave,
+        teamspeak::get_bot_avatar,
+        teamspeak::update_bot_avatar,
+        teamspeak::delete_bot_avatar,
         teamspeak::list_channels,
         teamspeak::list_users,
         audio::execute_command,
@@ -273,6 +280,9 @@ impl AppState {
         video::resolve_torrent,
         video::list_torrent_files,
         voice_triggers::list_models,
+        voice_triggers::install_model,
+        voice_triggers::install_external_model,
+        voice_triggers::cancel_model,
         voice_triggers::import_kws_model,
         voice_triggers::preview_kws_sample,
         voice_triggers::delete_model,
@@ -280,6 +290,17 @@ impl AppState {
         voice_triggers::patch_voice_settings,
         voice_triggers::get_voice_status,
         voice_triggers::get_voice_providers,
+        voice_triggers::get_voice_engine_providers,
+        voice_triggers::get_voice_provider_config,
+        voice_triggers::update_voice_provider_config,
+        voice_triggers::get_voice_engine_sessions,
+        voice_triggers::synthesize_standalone_tts,
+        voice_triggers::transcribe_standalone_stt,
+        voice_triggers::test_standalone_kws,
+        voice_triggers::list_action_templates,
+        voice_triggers::preview_tts_template,
+        voice_triggers::get_model_storage_summary,
+        voice_triggers::switch_active_voice_model,
         voice_triggers::list_voice_triggers,
         voice_triggers::create_voice_trigger,
         voice_triggers::update_voice_trigger,
@@ -331,6 +352,7 @@ impl AppState {
         crate::domain::auto_channel::AutoChannelState,
         crate::domain::auto_channel::AutoChannelStatusSnapshot,
         teamspeak::BotStatusResponse,
+        teamspeak::BotAvatarResponse,
         teamspeak::JoinChannelRequest,
         crate::infrastructure::teamspeak::client::BotStatus,
         crate::infrastructure::teamspeak::client::TsChannel,
@@ -338,6 +360,9 @@ impl AppState {
         events::CreateEventRequest,
         events::UpdateEventRequest,
         queue::ReorderQueueRequest,
+        overview::OverviewCounts,
+        overview::OverviewResponse,
+        crate::infrastructure::db::DatabaseMetricsSnapshot,
         soundboard::UpdateSoundRequest,
         soundboard::CreateCommandRequest,
         soundboard::UpdateCommandRequest,
@@ -386,6 +411,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(settings::routes())
         .merge(events::routes())
         .merge(history::routes())
+        .merge(overview::routes())
         .merge(queue::routes())
         .merge(soundboard::routes())
         .merge(teamspeak::routes())

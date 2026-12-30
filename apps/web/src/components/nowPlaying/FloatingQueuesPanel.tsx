@@ -97,10 +97,12 @@ export function FloatingQueuesPanel({ open, snapshot }: FloatingQueuesPanelProps
   );
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ["/videos/queue", "floating-inspector", selectedTarget],
+    queryKey: ["/queue", "floating-inspector", selectedTarget],
     queryFn: ({ signal }) => videoApi.queue(1, signal, selectedTarget),
     enabled: open,
-    refetchInterval: open ? 4000 : false,
+    staleTime: 15_000,
+    refetchInterval: open ? 30_000 : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
 

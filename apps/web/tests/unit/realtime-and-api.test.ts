@@ -6,7 +6,7 @@ import { isDebugMode, mayMockRequest } from "../../src/lib/api-policy";
 import { applyPlaybackMessage } from "../../src/lib/playback-events";
 import { affectedResources, queryKeys } from "../../src/lib/query-keys";
 import { resourceOptions } from "../../src/lib/query-options";
-import { connectRealtime } from "../../src/lib/realtime";
+import { computeReconnectDelay, connectRealtime } from "../../src/lib/realtime";
 import { uploadVideo } from "../../src/lib/video-api";
 import { isValidMagnetLink, parseMagnetLink } from "../../src/lib/video-validation";
 import { createVideoMock } from "../../src/mocks/videoMock";
@@ -94,7 +94,7 @@ describe("realtime, API policy, query keys, uploads, and mocks", () => {
       client.getQueryState(queryKeys.resource("/history?page=2&limit=20"))?.isInvalidated,
     ).toBe(true);
     expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(false);
-    expect(affectedResources("/sounds/1")).toEqual(["/sounds"]);
+    expect(affectedResources("/sounds/1")).toEqual(["/sounds", "/overview"]);
     client.clear();
   });
 
@@ -129,8 +129,8 @@ describe("realtime, API policy, query keys, uploads, and mocks", () => {
     const unsubscribe = observer.subscribe(() => {});
 
     try {
-      const first = connectRealtime(client);
-      const second = connectRealtime(client);
+      const first = connectRealtime(client, { random: () => 0.5 });
+      const second = connectRealtime(client, { random: () => 0.5 });
       vi.advanceTimersByTime(1);
       expect(sockets).toHaveLength(1);
       sockets[0].onopen?.();
@@ -153,6 +153,133 @@ describe("realtime, API policy, query keys, uploads, and mocks", () => {
       expect(sockets).toHaveLength(2);
     } finally {
       unsubscribe();
+      client.clear();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("WebSocket sequencing detects duplicates, gaps, server restarts, Lagged resync, jitter and 1008 auth close", () => {
+    expect(computeReconnectDelay(0, () => 0)).toBe(750);
+    expect(computeReconnectDelay(0, () => 0.5)).toBe(1000);
+    expect(computeReconnectDelay(0, () => 1)).toBe(1250);
+    expect(computeReconnectDelay(10, () => 1)).toBe(30_000);
+
+    const sockets: Array<{
+      readyState: number;
+      sent: string[];
+      onopen: (() => void) | null;
+      onclose: ((ev?: { code: number }) => void) | null;
+      onmessage: ((ev: { data: string }) => void) | null;
+      onerror: (() => void) | null;
+      send: (d: string) => void;
+      close: () => void;
+    }> = [];
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 1;
+      sent: string[] = [];
+      onopen: (() => void) | null = null;
+      onclose: ((ev?: { code: number }) => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        sockets.push(this);
+      }
+      send(d: string) {
+        this.sent.push(d);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+
+    const client = new QueryClient();
+    client.setQueryData(["/overview"], { v: 1 });
+    client.setQueryData(["/sounds"], []);
+
+    const unsub = client.getQueryCache().subscribe(() => {});
+    const observer = new QueryObserver(client, {
+      queryKey: ["/overview"],
+      queryFn: () => Promise.resolve({ v: 2 }),
+      enabled: false,
+    });
+    const unsubObs = observer.subscribe(() => {});
+
+    try {
+      const stop = connectRealtime(client, { random: () => 0.5 });
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(1);
+      sockets[0].onopen?.();
+
+      // Bootstrap ready sets epoch and snapshotSeq
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 10,
+          epoch: "epoch-a",
+          topic: "system",
+          type: "system.ready",
+          payload: { epoch: "epoch-a", snapshotSeq: 10 },
+          at: new Date().toISOString(),
+        }),
+      });
+
+      // Duplicate seq (<= 10) is ignored
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 10,
+          epoch: "epoch-a",
+          topic: "bot",
+          type: "sound.created",
+          payload: {},
+          at: new Date().toISOString(),
+        }),
+      });
+      expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(false);
+
+      // Gap (10 -> 13) triggers resync command and still applies event
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 13,
+          epoch: "epoch-a",
+          topic: "bot",
+          type: "sound.created",
+          payload: {},
+          at: new Date().toISOString(),
+        }),
+      });
+      expect(
+        sockets[0].sent.some((m) => m.includes('"op":"resync"') && m.includes('"lastSeq":10')),
+      ).toBe(true);
+      expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(true);
+
+      // Server restart (epoch change) invalidates active queries
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 1,
+          epoch: "epoch-b",
+          topic: "system",
+          type: "system.ready",
+          payload: { epoch: "epoch-b", snapshotSeq: 1 },
+          at: new Date().toISOString(),
+        }),
+      });
+      expect(client.getQueryState(["/overview"])?.isInvalidated).toBe(true);
+
+      // Close 1008 (unauthorized) stops reconnection attempts
+      sockets[0].onclose?.({ code: 1008 });
+      vi.advanceTimersByTime(60_000);
+      expect(sockets).toHaveLength(1);
+      stop();
+    } finally {
+      unsubObs();
+      unsub();
       client.clear();
       vi.useRealTimers();
       vi.unstubAllGlobals();
