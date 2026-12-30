@@ -306,6 +306,128 @@ describe("realtime, API policy, query keys, uploads, and mocks", () => {
     }
   });
 
+  it("distinguishes explicit seq 0 from unknown cursor and recovers incomplete resync buffers", () => {
+    const sockets: Array<{
+      readyState: number;
+      sent: string[];
+      onopen: (() => void) | null;
+      onclose: ((ev?: { code: number }) => void) | null;
+      onmessage: ((ev: { data: string }) => void) | null;
+      onerror: (() => void) | null;
+      send: (d: string) => void;
+      close: () => void;
+    }> = [];
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 1;
+      sent: string[] = [];
+      onopen: (() => void) | null = null;
+      onclose: ((ev?: { code: number }) => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        sockets.push(this);
+      }
+      send(d: string) {
+        this.sent.push(d);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+
+    const client = new QueryClient();
+    client.setQueryData(["/sounds"], []);
+    client.setQueryData(["/commands"], []);
+    try {
+      const stop = connectRealtime(client, { random: () => 0.5 });
+      vi.advanceTimersByTime(1);
+      sockets[0].onopen?.();
+
+      // Server explicitly initializes topic `bot` at seq 0
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 0,
+          epoch: "epoch-z",
+          topic: "system",
+          type: "system.ready",
+          payload: { epoch: "epoch-z", topicSeqs: { bot: 0 } },
+          at: new Date().toISOString(),
+        }),
+      });
+
+      // Receiving seq 3 after explicit seq 0 MUST detect a gap and request resync from lastSeq: 0
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 3,
+          epoch: "epoch-z",
+          topic: "bot",
+          type: "sound.created",
+          payload: {},
+          at: new Date().toISOString(),
+        }),
+      });
+      expect(
+        sockets[0].sent.some(
+          (m) =>
+            m.includes('"op":"resync"') && m.includes('"topic":"bot"') && m.includes('"lastSeq":0'),
+        ),
+      ).toBe(true);
+      expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(false);
+
+      // Incomplete resync_complete (missing seq 1 & 2) MUST trigger fallback snapshot resync instead of trapping seq 3
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          seq: 0,
+          epoch: "epoch-z",
+          topic: "system",
+          type: "system.resync_complete",
+          payload: { topic: "bot", seq: 0, epoch: "epoch-z", snapshotApplied: false },
+          at: new Date().toISOString(),
+        }),
+      });
+      expect(
+        sockets[0].sent.some(
+          (m) =>
+            m.includes('"op":"resync"') &&
+            !m.includes('"topic"') &&
+            m.includes('"epoch":"epoch-z"'),
+        ),
+      ).toBe(true);
+
+      // Subsequent replayed 1 and 2 drain buffered 3 cleanly
+      for (const [seq, type] of [
+        [1, "bot.status"],
+        [2, "command.created"],
+      ] as const) {
+        sockets[0].onmessage?.({
+          data: JSON.stringify({
+            v: 1,
+            seq,
+            epoch: "epoch-z",
+            topic: "bot",
+            type,
+            payload: {},
+            at: new Date().toISOString(),
+          }),
+        });
+      }
+
+      expect(client.getQueryState(["/commands"])?.isInvalidated).toBe(true);
+      expect(client.getQueryState(["/sounds"])?.isInvalidated).toBe(true);
+      stop();
+    } finally {
+      client.clear();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("development mocks support authentication and all resource mutations", () => {
     expect(mayMockRequest("/auth/login", "POST")).toBe(true);
     expect(mayMockRequest("/auth/logout", "POST")).toBe(true);

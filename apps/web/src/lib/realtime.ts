@@ -39,7 +39,8 @@ interface BufferedFrame {
 }
 
 interface TopicCursor {
-  seq: number;
+  /** `null` = unknown (not yet initialized by server); `0` = explicitly initialized at zero. */
+  seq: number | null;
   resyncing: boolean;
   buffered: BufferedFrame[];
 }
@@ -52,7 +53,7 @@ interface StreamCursor {
 function getTopicCursor(cursor: StreamCursor, topic: WsTopic): TopicCursor {
   let entry = cursor.topics.get(topic);
   if (!entry) {
-    entry = { seq: 0, resyncing: false, buffered: [] };
+    entry = { seq: null, resyncing: false, buffered: [] };
     cursor.topics.set(topic, entry);
   }
 
@@ -62,7 +63,7 @@ function getTopicCursor(cursor: StreamCursor, topic: WsTopic): TopicCursor {
 function applyTopicSeqMap(
   cursor: StreamCursor,
   topicSeqs: Record<string, number> | undefined,
-  resetBuffers: boolean,
+  mode: "replace" | "init_only",
 ) {
   if (!topicSeqs) return;
 
@@ -70,8 +71,9 @@ function applyTopicSeqMap(
     if (typeof seq !== "number" || seq < 0) continue;
 
     const entry = getTopicCursor(cursor, topic as WsTopic);
+    if (mode === "init_only" && entry.seq !== null) continue;
     entry.seq = seq;
-    if (resetBuffers) {
+    if (mode === "replace") {
       entry.resyncing = false;
       entry.buffered = [];
     }
@@ -79,6 +81,8 @@ function applyTopicSeqMap(
 }
 
 function drainContiguousBuffer(client: QueryClient, entry: TopicCursor) {
+  if (entry.seq === null) return;
+
   while (entry.buffered.length > 0 && entry.buffered[0].seq <= entry.seq) {
     entry.buffered.shift();
   }
@@ -129,7 +133,7 @@ function handleSystemReady(
     cursor.topics.clear();
   }
 
-  applyTopicSeqMap(cursor, payload?.topicSeqs, restarted);
+  applyTopicSeqMap(cursor, payload?.topicSeqs, restarted ? "replace" : "init_only");
   if (restarted) invalidateActiveExceptNowPlaying(client);
 }
 
@@ -137,6 +141,7 @@ function handleSystemResyncComplete(
   client: QueryClient,
   payload: { topic?: WsTopic; seq?: number; epoch?: string; snapshotApplied?: boolean } | null,
   cursor: StreamCursor,
+  sendCommand: (cmd: WsClientCommand) => void,
 ) {
   if (payload?.epoch) cursor.epoch = payload.epoch;
   if (!payload?.topic) return;
@@ -145,17 +150,34 @@ function handleSystemResyncComplete(
   entry.resyncing = false;
   if (payload.snapshotApplied) {
     if (typeof payload.seq === "number") entry.seq = payload.seq;
-    entry.buffered = entry.buffered.filter((frame) => frame.seq > entry.seq);
+    entry.buffered = entry.buffered.filter((frame) => entry.seq === null || frame.seq > entry.seq);
     invalidateActiveExceptNowPlaying(client);
   }
 
   drainContiguousBuffer(client, entry);
+
+  // If frames remain buffered after an incomplete replay, avoid trapping them forever:
+  // trigger an authoritative snapshot fallback or flush and invalidate active queries.
+  if (entry.buffered.length > 0) {
+    if (!payload.snapshotApplied && cursor.epoch) {
+      entry.resyncing = true;
+      sendCommand({ op: "resync", epoch: cursor.epoch });
+    } else {
+      for (const frame of entry.buffered.splice(0)) {
+        entry.seq = frame.seq;
+        applyPlaybackMessage(client, frame.raw);
+      }
+
+      invalidateActiveExceptNowPlaying(client);
+    }
+  }
 }
 
 function handleSystemControl(
   client: QueryClient,
   parsed: WsServerEnvelope,
   cursor: StreamCursor,
+  sendCommand: (cmd: WsClientCommand) => void,
 ): boolean {
   if (parsed.type === "system.pong") return true;
 
@@ -167,11 +189,18 @@ function handleSystemControl(
           seq?: number;
           snapshotApplied?: boolean;
           topicSeqs?: Record<string, number>;
+          removedTopics?: WsTopic[];
         })
       : null;
 
   if (parsed.type === "system.subscribed") {
-    applyTopicSeqMap(cursor, payload?.topicSeqs, false);
+    if (Array.isArray(payload?.removedTopics)) {
+      for (const removed of payload.removedTopics) {
+        cursor.topics.delete(removed);
+      }
+    }
+
+    applyTopicSeqMap(cursor, payload?.topicSeqs, "init_only");
 
     return true;
   }
@@ -183,14 +212,14 @@ function handleSystemControl(
   }
 
   if (parsed.type === "system.resync_complete") {
-    handleSystemResyncComplete(client, payload, cursor);
+    handleSystemResyncComplete(client, payload, cursor, sendCommand);
 
     return true;
   }
 
   if (parsed.type === "system.resync") {
     if (payload?.epoch) cursor.epoch = payload.epoch;
-    applyTopicSeqMap(cursor, payload?.topicSeqs, true);
+    applyTopicSeqMap(cursor, payload?.topicSeqs, "replace");
     invalidateActiveExceptNowPlaying(client);
 
     return true;
@@ -231,12 +260,8 @@ function handleSequencedEvent(
   }
 
   const entry = getTopicCursor(cursor, topic);
-  if (seq <= entry.seq) {
-    // Duplicate or already-applied frame.
-    return;
-  }
-
-  if (entry.seq === 0 || seq === entry.seq + 1) {
+  if (entry.seq === null) {
+    // Unknown cursor (no prior system.ready/system.subscribed for this topic): accept initial seq.
     entry.seq = seq;
     applyPlaybackMessage(client, raw);
     drainContiguousBuffer(client, entry);
@@ -244,7 +269,21 @@ function handleSequencedEvent(
     return;
   }
 
-  // Real per-topic gap detected: buffer future frame WITHOUT advancing cursor prematurely.
+  if (seq <= entry.seq) {
+    // Duplicate or already-applied frame.
+    return;
+  }
+
+  if (seq === entry.seq + 1) {
+    entry.seq = seq;
+    applyPlaybackMessage(client, raw);
+    drainContiguousBuffer(client, entry);
+
+    return;
+  }
+
+  // Real per-topic gap detected (including entry.seq === 0 receiving seq >= 2):
+  // buffer future frame WITHOUT advancing cursor prematurely.
   bufferFutureFrame(entry, seq, raw);
   if (!entry.resyncing) {
     entry.resyncing = true;
@@ -314,7 +353,7 @@ export function connectRealtime(client: QueryClient, options?: { random?: () => 
     socket.onmessage = (event) => {
       const raw = String(event.data);
       const parsed = parseEnvelope(raw);
-      if (!parsed || handleSystemControl(client, parsed, cursor)) return;
+      if (!parsed || handleSystemControl(client, parsed, cursor, sendCommand)) return;
       handleSequencedEvent(client, parsed, raw, cursor, sendCommand);
     };
 
@@ -327,12 +366,14 @@ export function connectRealtime(client: QueryClient, options?: { random?: () => 
           const topicSeqs: Partial<Record<WsTopic, number>> = {};
 
           for (const [topic, state] of cursor.topics.entries()) {
-            topicSeqs[topic] = state.seq;
+            if (state.seq !== null) topicSeqs[topic] = state.seq;
             state.resyncing = false;
             state.buffered = [];
           }
 
-          sendCommand({ op: "resync", topicSeqs, epoch: cursor.epoch });
+          if (Object.keys(topicSeqs).length > 0) {
+            sendCommand({ op: "resync", topicSeqs, epoch: cursor.epoch });
+          }
         }
 
         invalidateActiveExceptNowPlaying(client);

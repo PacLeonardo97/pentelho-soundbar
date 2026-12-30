@@ -374,6 +374,76 @@ fn ws_hub_sequencing_replay_and_topic_authorization_work() {
     assert!(WsTopic::Playback.is_authorized_for_role("user"));
 }
 
+#[tokio::test]
+async fn ws_hub_concurrent_publishers_preserve_strict_broadcast_and_replay_order() {
+    let hub = WsHub::new(256);
+    let epoch = hub.epoch().to_owned();
+    let mut rx = hub.subscribe();
+
+    let mut handles = Vec::new();
+    for worker in 0..8usize {
+        let h = hub.clone();
+        handles.push(tokio::spawn(async move {
+            for idx in 0..10usize {
+                let _ = h.publish("queue.updated", json!({ "worker": worker, "idx": idx }));
+            }
+        }));
+    }
+    for h in handles {
+        h.await.expect("join");
+    }
+
+    let mut observed = Vec::with_capacity(80);
+    while let Ok(env) = rx.try_recv() {
+        observed.push((env.seq, env.payload));
+    }
+    assert_eq!(observed.len(), 80);
+
+    let replayed = match hub.replay_topic_since(WsTopic::Queue, 0, Some(&epoch)) {
+        ReplayResult::Events(events) => events
+            .into_iter()
+            .map(|e| (e.seq, e.payload))
+            .collect::<Vec<_>>(),
+        ReplayResult::SnapshotRequired => {
+            panic!("expected all 80 events in 128-slot replay buffer")
+        }
+    };
+    assert_eq!(replayed.len(), 80);
+
+    // Every consumer must observe strictly contiguous 1..=80 in exact 1:1 order with replay!
+    for (i, ((obs_seq, obs_payload), (rep_seq, rep_payload))) in
+        observed.iter().zip(replayed.iter()).enumerate()
+    {
+        let expected_seq = (i + 1) as u64;
+        assert_eq!(*obs_seq, expected_seq);
+        assert_eq!(*rep_seq, expected_seq);
+        assert_eq!(obs_payload, rep_payload);
+    }
+}
+
+#[test]
+fn ws_subscribe_floor_never_drops_events_published_during_snapshot() {
+    use std::collections::HashSet;
+
+    let hub = WsHub::new(64);
+    let _ = hub.publish("bot.status", json!({ "phase": "before" }));
+    let mut rx = hub.subscribe();
+
+    // Capture floor BEFORE snapshot generation
+    let added = HashSet::from([WsTopic::Bot]);
+    let added_seqs = hub.topic_seqs_for(&added);
+    assert_eq!(added_seqs.get(&WsTopic::Bot), Some(&1));
+
+    // Concurrent event published while snapshot is being serialized/transmitted
+    let mid_snapshot = hub.publish("sound.created", json!({ "id": 99 }));
+    assert_eq!(mid_snapshot.seq, 2);
+
+    // Consumer receives mid_snapshot with seq 2 > floor 1, so it is NEVER dropped
+    let received = rx.try_recv().expect("mid-snapshot event");
+    assert_eq!(received.seq, 2);
+    assert!(received.seq > added_seqs[&WsTopic::Bot]);
+}
+
 #[test]
 fn nginx_configs_enforce_cache_policies_and_activity_isolation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../web");

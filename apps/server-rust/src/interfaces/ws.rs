@@ -232,22 +232,22 @@ impl WsHub {
             return envelope;
         }
 
-        let envelope = {
-            let mut guard = self
-                .topics
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let stream = guard.entry(topic).or_default();
-            stream.seq = stream.seq.saturating_add(1);
-            let env = WsEnvelope::sequenced(event_type, payload, stream.seq, self.epoch.as_str());
-            if stream.replay.len() >= WS_TOPIC_REPLAY_CAPACITY {
-                stream.replay.pop_front();
-            }
-            stream.replay.push_back(env.clone());
-            env
-        };
-        let _ = self.tx.send(envelope.clone());
-        envelope
+        let mut guard = self
+            .topics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stream = guard.entry(topic).or_default();
+        stream.seq = stream.seq.saturating_add(1);
+        let env = WsEnvelope::sequenced(event_type, payload, stream.seq, self.epoch.as_str());
+        if stream.replay.len() >= WS_TOPIC_REPLAY_CAPACITY {
+            stream.replay.pop_front();
+        }
+        stream.replay.push_back(env.clone());
+        // Publish to the non-blocking broadcast channel while still holding the lock
+        // so sequence assignment, replay buffer order, and broadcast delivery order match 1:1.
+        let _ = self.tx.send(env.clone());
+        drop(guard);
+        env
     }
 
     pub fn replay_topic_since(
@@ -553,6 +553,8 @@ async fn handle_client_command(
                     added.insert(topic);
                 }
             }
+            // Capture sequence floors BEFORE sending snapshots and report ONLY newly added
+            // topics so already-subscribed topics and events published mid-snapshot are never skipped.
             let added_seqs = state.ws_hub.topic_seqs_for(&added);
             snapshot_seqs.extend(added_seqs.iter().map(|(&t, &s)| (t, s)));
             if !added.is_empty() && !send_initial_snapshots(socket, state, &added).await {
@@ -562,7 +564,7 @@ async fn handle_client_command(
                 "system.subscribed",
                 json!({
                     "topics": subscribed_topics.iter().copied().collect::<Vec<_>>(),
-                    "topicSeqs": state.ws_hub.topic_seqs_for(subscribed_topics),
+                    "topicSeqs": added_seqs,
                 }),
                 0,
                 state.ws_hub.epoch(),
@@ -570,17 +572,18 @@ async fn handle_client_command(
             send_envelope(socket, &ack).await
         }
         WsClientCommand::Unsubscribe { topics } => {
+            let mut removed = Vec::new();
             for topic in topics {
-                if topic != WsTopic::System {
-                    subscribed_topics.remove(&topic);
+                if topic != WsTopic::System && subscribed_topics.remove(&topic) {
                     snapshot_seqs.remove(&topic);
+                    removed.push(topic);
                 }
             }
             let ack = WsEnvelope::sequenced(
                 "system.subscribed",
                 json!({
                     "topics": subscribed_topics.iter().copied().collect::<Vec<_>>(),
-                    "topicSeqs": state.ws_hub.topic_seqs_for(subscribed_topics),
+                    "removedTopics": removed,
                 }),
                 0,
                 state.ws_hub.epoch(),
