@@ -79,11 +79,14 @@ export default defineConfig({
   expect: {
     timeout: 8_000,
   },
-  reporter: [
-    ["list"],
-    ["html", { open: "never", outputFolder: "playwright-report" }],
-    ["json", { outputFile: "test-results/results.json" }],
-  ],
+  reporter:
+    process.env.E2E_BLOB_REPORT === "1"
+      ? [["list"], ["blob", { outputDir: "blob-report" }]]
+      : [
+          ["list"],
+          ["html", { open: "never", outputFolder: "playwright-report" }],
+          ["json", { outputFile: "test-results/results.json" }],
+        ],
   use: {
     trace: "retain-on-failure",
     screenshot: "only-on-failure",

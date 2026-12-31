@@ -1,4 +1,6 @@
-import { loginAsAdmin } from "../fixtures/auth-helpers";
+import { execFileSync } from "node:child_process";
+
+import { getBackendInfo, loginAsAdmin } from "../fixtures/auth-helpers";
 import { createMediaFixtures, type MediaFixtureSet } from "../fixtures/media-fixtures";
 import { expect, test } from "../fixtures/runtime-guard";
 
@@ -6,12 +8,34 @@ import { expect, test } from "../fixtures/runtime-guard";
 const soakDurationMs = Number(process.env.E2E_SOAK_DURATION_MS ?? 15_000);
 const sampleIntervalMs = Number(process.env.E2E_SOAK_INTERVAL_MS ?? 3_000);
 
+interface MetricValue<T> {
+  value: T | null;
+  origin?: string;
+}
+
 interface DiagnosticsSnapshot {
   system?: {
-    memory?: { processRssBytes?: number; usedBytes?: number };
-    cpu?: { processUsagePercent?: number | null; usagePercent?: number | null };
+    processRssBytes?: MetricValue<number>;
+    memoryUsedBytes?: MetricValue<number>;
+    cpuUsagePercent?: MetricValue<number>;
   };
   websocket?: { activeClients?: number };
+}
+
+function readOsProcessRssBytes(pid: number | undefined): number | null {
+  if (!pid) return null;
+
+  try {
+    const out = execFileSync("ps", ["-o", "rss=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 3_000,
+    }).trim();
+    const kib = Number(out);
+
+    return Number.isFinite(kib) && kib > 0 ? kib * 1024 : null;
+  } catch {
+    return null;
+  }
 }
 
 test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Diagnostics)", () => {
@@ -31,6 +55,8 @@ test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Dia
     await loginAsAdmin(page);
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
+
+    const backendInfo = (await getBackendInfo()) as { pid?: number };
 
     // Upload real WAV and MP4 fixtures for actual media playback cycles during the soak window
     const upSound = await page.request.post("/api/sounds", {
@@ -88,14 +114,18 @@ test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Dia
         expect(overviewRes.status()).toBe(200);
 
         const diag = (await diagRes.json()) as DiagnosticsSnapshot;
-        const rss = diag.system?.memory?.processRssBytes ?? diag.system?.memory?.usedBytes;
+        // Prefer backend-reported MetricValue (Linux /proc/self/status), falling back to live OS `ps` RSS on macOS.
+        const rss =
+          diag.system?.processRssBytes?.value ??
+          diag.system?.memoryUsedBytes?.value ??
+          readOsProcessRssBytes(backendInfo.pid);
 
-        // Never substitute 0 for unavailable metrics: assert real positive metric when reported
-        if (rss !== undefined) {
-          expect(typeof rss).toBe("number");
-          expect(rss).toBeGreaterThan(0);
-          rssSamples.push(rss);
-        }
+        expect(
+          rss,
+          "Real positive RSS memory measurement must be collected (never substituted with 0)",
+        ).not.toBeNull();
+        expect(rss as number).toBeGreaterThan(0);
+        rssSamples.push(rss as number);
 
         // Stop active playback before next cycle to verify clean resource release
         await page.request.post("/api/playback/stop", { data: { target: "web" } });
@@ -116,13 +146,12 @@ test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Dia
       const p95 = sortedLatencies[Math.floor(sortedLatencies.length * 0.95)] ?? 0;
       expect(p95).toBeLessThan(2_000);
 
-      // Verify bounded RSS growth if multiple samples were collected (after warmup sample)
-      if (rssSamples.length >= 2) {
-        const baseline = rssSamples[0];
-        const peak = Math.max(...rssSamples);
-        // Allow up to +256 MiB headroom above baseline for FFmpeg buffers during debug builds
-        expect(peak - baseline).toBeLessThan(256 * 1024 * 1024);
-      }
+      // Verify real RSS samples were collected and memory growth remained bounded
+      expect(rssSamples.length).toBeGreaterThanOrEqual(2);
+
+      const baseline = rssSamples[0];
+      const peak = Math.max(...rssSamples);
+      expect(peak - baseline).toBeLessThan(256 * 1024 * 1024);
     } finally {
       await page.request.post("/api/playback/stop", { data: { target: "web" } });
       if (videoId) {

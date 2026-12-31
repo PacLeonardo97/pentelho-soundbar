@@ -10,11 +10,19 @@ tools="$repo_root/scripts/toolchain.sh"
 run_rust_unit() {
     local rust_dir="$repo_root/apps/server-rust"
 
-    echo "==> [rust] cargo test --locked --workspace --all-features --no-fail-fast"
-    (
-        cd "$rust_dir"
-        bash "$tools" exec rust cargo test --locked --workspace --all-features --no-fail-fast
-    )
+    if [[ "${RUST_TESTS_VIA_COVERAGE:-0}" == "1" ]]; then
+        echo "==> [rust] consolidated instrumented test + coverage pass (cargo llvm-cov)"
+        (
+            cd "$repo_root/packages/code-quality"
+            bash "$tools" exec rust bash scripts/coverage-tools/rust.sh
+        )
+    else
+        echo "==> [rust] cargo test --locked --workspace --all-features --no-fail-fast"
+        (
+            cd "$rust_dir"
+            bash "$tools" exec rust cargo test --locked --workspace --all-features --no-fail-fast
+        )
+    fi
 
     echo "==> [rust] media infrastructure boundary checks"
     bash "$tools" exec python python3 -B "$repo_root/scripts/check-media-boundaries.py" --metadata
@@ -65,8 +73,29 @@ run_frontend_components() {
 }
 
 run_frontend_e2e() {
-    echo "==> [frontend] Playwright E2E browser tests"
-    bash "$tools" exec node npm run test:e2e --workspace=@soundbot/web
+    local web_dir="$repo_root/apps/web"
+    rm -rf "$web_dir/blob-report"
+
+    echo "==> [frontend] Playwright E2E mocked suite (parallel workers)"
+    local mocked_rc=0
+    local real_rc=0
+    E2E_BLOB_REPORT=1 bash "$tools" exec node npm run test:e2e:mocked --workspace=@soundbot/web || mocked_rc=$?
+
+    echo "==> [frontend] Playwright E2E real-backend suite (isolated SQLite)"
+    E2E_BLOB_REPORT=1 bash "$tools" exec node npm run test:e2e:real --workspace=@soundbot/web || real_rc=$?
+
+    if [[ -d "$web_dir/blob-report" ]]; then
+        echo "==> [frontend] Merging Playwright blob reports into consolidated HTML report"
+        (
+            cd "$web_dir"
+            PLAYWRIGHT_HTML_OPEN=never bash "$tools" exec node npx playwright merge-reports --reporter html blob-report
+        )
+        rm -rf "$web_dir/blob-report"
+    fi
+
+    if [[ "$mocked_rc" -ne 0 || "$real_rc" -ne 0 ]]; then
+        return 1
+    fi
 }
 
 run_frontend() {

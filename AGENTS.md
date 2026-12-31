@@ -220,7 +220,11 @@ the remaining validation requirements.
 - Never remove, skip, weaken, or hide failing tests with retries to mask instability or regressions.
 - Mocked tests MUST NOT be reported as proof of real end-to-end integrations; clearly distinguish `mocked` vs `real` vs `opt_in_real` validations.
 - Any validation that could not be executed (e.g., external servers, paid APIs, or Raspberry Pi hardware) MUST be explicitly documented as pending with its reason.
-- Routine functional verification MUST remain automated via single-command scripts (`npm run test:e2e:all`, `npm run test:e2e:real`, `npm run test:e2e:mocked`) rather than depending on recurring manual checks by the maintainer.
+- Routine functional verification MUST remain automated via single-command scripts (`npm run test:e2e:all`, `npm run test:e2e:real`, `npm run test:e2e:mocked`, `bash scripts/run-tests.sh frontend-e2e`) rather than depending on recurring manual checks by the maintainer.
+- All Playwright tests MUST use the automatic `runtime-guard` fixture (`apps/web/tests/e2e/fixtures/runtime-guard.ts`) to fail on uncaught JS errors, unhandled promise rejections, unexpected console/network/HTTP/WebSocket errors, and React duplicate-key warnings.
+- Separate backend compilation from Playwright execution in CI: build the E2E backend binary explicitly (`scripts/prepare-e2e-backend.mjs` -> `E2E_BACKEND_BIN` + `E2E_BACKEND_MANIFEST` with `E2E_NO_CARGO_BUILD=1`) so Playwright verifies SHA-256/revision/platform without invoking Cargo at test startup.
+- Prevent redundant Rust CI compilations: consolidate standard unit/integration tests with `cargo llvm-cov` (`RUST_TESTS_VIA_COVERAGE=1`), cache both instrumented target directories and `cargo-llvm-cov`, and avoid duplicating `cargo check` when `cargo clippy --all-targets --all-features` already runs.
+- Never reuse incompatible build artifacts across platforms/ABIs (e.g., Ubuntu AMD64 vs Debian Bookworm ARM64 Raspberry Pi 5 Cortex-A76).
 
 ## Documentation
 

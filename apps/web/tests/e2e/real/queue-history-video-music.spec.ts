@@ -72,7 +72,25 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
       });
       expect(playVideo.ok(), `play video failed: ${await playVideo.text()}`).toBe(true);
 
-      // Exercise real volume, pause, resume, seek, and stop controls
+      // Verify backend player status reflects the active video session (not just HTTP 200)
+      const playerStatusRes = await page.request.get("/api/videos/player?target=web");
+      expect(playerStatusRes.status()).toBe(200);
+
+      const playerStatus = (await playerStatusRes.json()) as {
+        currentVideo?: { id?: string; title?: string } | null;
+        seekable?: boolean;
+      };
+      expect(playerStatus.currentVideo?.title ?? "").toContain("E2E Sample Clip");
+
+      // Verify real generated thumbnail bytes are served
+      const thumbRes = await page.request.get(
+        `/api/videos/${encodeURIComponent(video.id)}/thumbnail`,
+      );
+      if (thumbRes.status() === 200) {
+        expect((await thumbRes.body()).byteLength).toBeGreaterThan(100);
+      }
+
+      // Exercise real volume, pause, resume, conditional seek, and stop controls
       expect(
         (
           await page.request.post("/api/videos/player/volume", {
@@ -80,11 +98,19 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
           })
         ).ok(),
       ).toBe(true);
-      await page.request.post("/api/videos/player/pause", { data: { target: "web" } });
-      await page.request.post("/api/videos/player/resume", { data: { target: "web" } });
-      await page.request.post("/api/videos/player/seek", {
-        data: { position: 0.5, target: "web" },
-      });
+      expect(
+        (await page.request.post("/api/videos/player/pause", { data: { target: "web" } })).ok(),
+      ).toBe(true);
+      expect(
+        (await page.request.post("/api/videos/player/resume", { data: { target: "web" } })).ok(),
+      ).toBe(true);
+      if (playerStatus.seekable) {
+        const seekRes = await page.request.post("/api/videos/player/seek", {
+          data: { position: 0.5 },
+        });
+        expect(seekRes.ok(), `seek failed: ${await seekRes.text()}`).toBe(true);
+      }
+
       expect(
         (await page.request.post("/api/videos/player/stop", { data: { target: "web" } })).ok(),
       ).toBe(true);
@@ -198,10 +224,32 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
       const legacyQueue = (await legacyQueueRes.json()) as
         | Array<{ id: string }>
         | { data?: Array<{ id: string }>; items?: Array<{ id: string }>; meta?: { total: number } };
+      const legacyItems = Array.isArray(legacyQueue)
+        ? legacyQueue
+        : (legacyQueue.data ?? legacyQueue.items ?? []);
       const legacyQueueTotal = Array.isArray(legacyQueue)
         ? legacyQueue.length
-        : (legacyQueue.meta?.total ?? legacyQueue.data?.length ?? legacyQueue.items?.length ?? -1);
+        : (legacyQueue.meta?.total ?? legacyItems.length);
+      // Semantic equivalence: verify both counts AND exact item IDs match between canonical & legacy
       expect(canonicalQueue.meta.total).toBe(legacyQueueTotal);
+      expect(canonicalQueue.data.map((i) => i.id)).toEqual(legacyItems.map((i) => i.id));
+
+      // Verify explicit reorder and single-item removal when >= 2 items are queued
+      if (canonicalQueue.data.length >= 2) {
+        const reversedIds = [...canonicalQueue.data.map((i) => i.id)].reverse();
+        const reorderRes = await page.request.patch("/api/queue/reorder", {
+          data: { ids: reversedIds, target: "teamspeak" },
+        });
+        expect(reorderRes.ok()).toBe(true);
+
+        const afterReorder = (await (
+          await page.request.get("/api/queue?page=1&limit=20&target=teamspeak")
+        ).json()) as { data: Array<{ id: string }> };
+        expect(afterReorder.data.map((i) => i.id)).toEqual(reversedIds);
+
+        const removeRes = await page.request.delete(`/api/queue/${reversedIds[0]}`);
+        expect(removeRes.ok()).toBe(true);
+      }
 
       // Verify clearing video queue does NOT remove sound items
       expect((await page.request.delete("/api/queue?kind=video")).ok()).toBe(true);

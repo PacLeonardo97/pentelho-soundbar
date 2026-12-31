@@ -93,6 +93,12 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
     await page.reload();
     await expect(page.getByText("E2E Sine Renamed")).toBeVisible();
 
+    // Verify real audio bytes are served via preview endpoint
+    const fileRes = await page.request.get(`/api/sounds/${uploaded.id}/stream`);
+    expect(fileRes.status()).toBe(200);
+    expect(fileRes.headers()["content-type"] ?? "").toContain("audio/");
+    expect((await fileRes.body()).byteLength).toBeGreaterThan(1_000);
+
     // 3b. Trigger real sound playback on Web adapter and verify history entry
     const playRes = await page.request.post("/api/playback/play", {
       data: { soundId: uploaded.id, target: "web" },
