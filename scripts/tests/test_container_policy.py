@@ -42,7 +42,9 @@ class ContainerPolicyTests(unittest.TestCase):
 
     def test_workflow_publishes_pair_before_deploy_and_retains_after_health_gate(self):
         workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
-        self.assertIn("service: [backend, frontend]", workflow)
+        self.assertIn("service: ${{ fromJSON(needs.authorize-deploy.outputs.services_json) }}", workflow)
+        self.assertIn("service: backend", workflow)
+        self.assertIn("service: frontend", workflow)
         self.assertIn("arch: [amd64, arm64]", workflow)
         self.assertIn("group: deploy-raspberry-pi", workflow)
         self.assertIn("cancel-in-progress: false", workflow)

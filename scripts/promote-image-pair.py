@@ -50,21 +50,23 @@ def tag(image, target, digest, run):
         raise PromotionError("Mutable image-tag update failed")
 
 
-def matching(pair):
+def matching(pair, *, allow_independent=False):
     if any(v is None for v in pair):
         return False
-    revision = pair[0].get("annotations", {}).get("org.opencontainers.image.revision", "")
+    revisions = [v.get("annotations", {}).get("org.opencontainers.image.revision", "") for v in pair]
+    if not allow_independent and len(set(revisions)) != 1:
+        return False
     try:
-        verifier.verify(pair, revision)
+        verifier.verify(pair, revisions)
         return True
     except (ValueError, KeyError, TypeError):
         return False
 
 
-def protect_pair(repository, pair, target, *, run=subprocess.run):
+def protect_pair(repository, pair, target, *, run=subprocess.run, allow_independent=False):
     images = [f"ghcr.io/{repository.lower()}-{s}" for s in ("backend", "frontend")]
-    if not matching(pair):
-        raise PromotionError("Recovery pair has no verifiable common revision")
+    if not matching(pair, allow_independent=allow_independent):
+        raise PromotionError("Recovery pair has no verifiable service revisions")
     for image, value in zip(images, pair):
         tag(image, target, value["digest"], run)
     current = [inspect(f"{image}:{target}", run, require_index=True) for image in images]
@@ -72,10 +74,12 @@ def protect_pair(repository, pair, target, *, run=subprocess.run):
         raise PromotionError("Recovery references could not be verified")
 
 
-def promote(repository, sha, target, *, run=subprocess.run, report=None):
+def promote(repository, sha, target, *, run=subprocess.run, report=None, backend_sha=None, frontend_sha=None):
     images = [f"ghcr.io/{repository.lower()}-{service}" for service in ("backend", "frontend")]
-    new = [inspect(f"{image}:{sha}", run, require_index=True) for image in images]
-    verifier.verify(new, sha)
+    shas = [backend_sha or sha, frontend_sha or sha]
+    allow_independent = shas[0] != shas[1]
+    new = [inspect(f"{image}:{service_sha}", run, require_index=True) for image, service_sha in zip(images, shas)]
+    verifier.verify(new, shas)
     def entries(pair):
         return {service: {"image": image + "@" + value["digest"], "revision": value.get("annotations", {}).get("org.opencontainers.image.revision", "unknown")} for service, image, value in zip(("teamspeak-soundbot-server", "teamspeak-soundbot-web"), images, pair) if value}
     if report is not None:
@@ -86,19 +90,19 @@ def promote(repository, sha, target, *, run=subprocess.run, report=None):
     if [v["digest"] if v else None for v in old] == [v["digest"] for v in new]:
         return new
     recovery_tag = f"recovery-{target}"
-    if matching(old):
+    if matching(old, allow_independent=allow_independent):
         # Persist and verify BOTH recovery roots before mutating either service.
         # These non-SHA tags are protected recursively by existing GHCR retention.
-        protect_pair(repository, old, recovery_tag, run=run)
+        protect_pair(repository, old, recovery_tag, run=run, allow_independent=allow_independent)
     elif any(v is not None for v in old):
         recovery = [inspect(f"{image}:{recovery_tag}", run, optional=True, require_index=True) for image in images]
-        if matching(recovery):
+        if matching(recovery, allow_independent=allow_independent):
             if any(v is not None and v["digest"] not in {new[i]["digest"], recovery[i]["digest"]} for i, v in enumerate(old)):
                 raise PromotionError("Existing mutable tags are incomplete; no safe recovery pair")
             old = recovery
             if report is not None:
                 report["previous"] = entries(old)
-            protect_pair(repository, old, target, run=run)
+            protect_pair(repository, old, target, run=run, allow_independent=allow_independent)
         elif all(v is None or v["digest"] == new[i]["digest"] for i, v in enumerate(old)):
             # First publication interrupted before a pair existed. Complete only
             # the fully verified new pair; never invent a previous rollback pair.
@@ -112,10 +116,10 @@ def promote(repository, sha, target, *, run=subprocess.run, report=None):
         if [v["digest"] for v in current] != [v["digest"] for v in new]:
             raise PromotionError("Published pair differs from the validated digests")
     except (PromotionError, subprocess.TimeoutExpired, OSError):
-        if not matching(old):
+        if not matching(old, allow_independent=allow_independent):
             raise PromotionError("Promotion failed and rollback is incomplete; deploy/retention must remain blocked") from None
         try:
-            protect_pair(repository, old, target, run=run)
+            protect_pair(repository, old, target, run=run, allow_independent=allow_independent)
         except (PromotionError, subprocess.TimeoutExpired, OSError):
             raise PromotionError("Promotion failed and rollback is incomplete; deploy/retention must remain blocked") from None
         raise PromotionError("Promotion failed; previous service digests restored") from None
@@ -126,6 +130,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--backend-sha", default="")
+    parser.add_argument("--frontend-sha", default="")
     parser.add_argument("--tag", choices=["latest", "production"], required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]+", args.repository):
@@ -133,7 +139,14 @@ def main():
     started = time.monotonic()
     report = {"result": "failure", "rollback": "not_needed", "target": args.tag}
     try:
-        pair = promote(args.repository, args.sha, args.tag, report=report)
+        pair = promote(
+            args.repository,
+            args.sha,
+            args.tag,
+            report=report,
+            backend_sha=args.backend_sha or None,
+            frontend_sha=args.frontend_sha or None,
+        )
         report["result"] = "success"
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:

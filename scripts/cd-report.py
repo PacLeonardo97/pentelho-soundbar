@@ -36,8 +36,12 @@ def safe(value):
 
 
 def render(repository, sha, url, needs, report, jobs):
+    all_skipped = needs.get("authorize-deploy", {}).get("result") == "success" and all(
+        needs.get(key, {}).get("result") == "skipped"
+        for key in ("build", "publish", "deploy", "retention")
+    )
     success = all(needs.get(key, {}).get("result") == "success" for key in ("authorize-deploy", "build", "publish", "deploy", "retention"))
-    result = "success" if success else "failure"
+    result = "skipped" if all_skipped else ("success" if success else "failure")
     lines = ["# Production deployment", f"Revision: `{sha}`", f"[Execution]({url})", f"Final result: **{result}**; rollback: **{safe(report.get('rollback', 'not_needed'))}**", "", "| Stage | Result | Seconds |", "| --- | --- | ---: |"]
     for name, job in needs.items():
         lines.append(f"| {safe(name)} | {safe(job.get('result', 'unknown'))} | — |")

@@ -255,18 +255,36 @@ def closure(seeds, edges, subjects):
 def plan_pair(packages, inventories, *, now, orphan_hours=24, expected_sha=None, apply=False):
     latest = [commit_of(aliases(v, "latest")) for v in inventories]
     production = [commit_of(aliases(v, "production")) for v in inventories]
-    if len(set(latest)) != 1 or len(set(production)) != 1:
+    if any(lat != prod for lat, prod in zip(latest, production)):
         raise SafetyError("Backend/frontend latest or production SHAs differ; no cleanup is safe")
-    if expected_sha and latest[0] != expected_sha:
+    if expected_sha and expected_sha not in set(latest):
         raise SafetyError("The workflow SHA is no longer latest; stale cleanup refused")
-    if apply and (not expected_sha or production[0] != latest[0]):
+    if apply and not expected_sha:
         raise SafetyError("Apply requires the expected SHA and a successfully deployed matching production pair")
     by_sha = [{tag: v for v in inventory.values() for tag in v.tags if SHA.fullmatch(tag)} for inventory in inventories]
     common = by_sha[0].keys() & by_sha[1].keys()
-    rollback = sorted(common - {latest[0]}, key=lambda sha: (max(index[sha].created for index in by_sha), sha), reverse=True)[:2]
-    keep = {latest[0], production[0], *rollback}
-    report = {"mode": "apply" if apply else "dry-run", "status": "planned", "latestSha": latest[0], "productionSha": production[0], "retainedShas": [latest[0], *rollback], "packages": []}
-    for package, inventory in zip(packages, inventories, strict=True):
+    if len(set(latest)) == 1:
+        common_rollback = sorted(common - {latest[0]}, key=lambda sha: (max(index[sha].created for index in by_sha), sha), reverse=True)[:2]
+        per_pkg_keep = [{latest[0], production[0], *common_rollback} for _ in inventories]
+        retained_shas = [latest[0], *common_rollback]
+    else:
+        per_pkg_keep = []
+        retained_shas = []
+        for idx, index in enumerate(by_sha):
+            pkg_rollback = sorted(set(index.keys()) - {latest[idx]}, key=lambda sha: (index[sha].created, sha), reverse=True)[:2]
+            per_pkg_keep.append({latest[idx], production[idx], *pkg_rollback})
+            retained_shas.extend([latest[idx], *pkg_rollback])
+    report = {
+        "mode": "apply" if apply else "dry-run",
+        "status": "planned",
+        "latestSha": latest[0],
+        "latestShas": latest,
+        "productionSha": production[0],
+        "productionShas": production,
+        "retainedShas": list(dict.fromkeys(retained_shas)),
+        "packages": [],
+    }
+    for package, inventory, keep in zip(packages, inventories, per_pkg_keep, strict=True):
         edges, subjects = package.graph(inventory)
         seeds = set()
         for version in inventory.values():
@@ -302,8 +320,8 @@ def execute(packages, inventories, report):
     for package, original in zip(packages, inventories, strict=True):
         if fingerprint(package.inventory()) != fingerprint(original):
             raise SafetyError("Registry changed after planning; no versions deleted")
-    expected_latest = report["latestSha"]
-    for package, original, result in zip(packages, inventories, report["packages"], strict=True):
+    expected_latests = report.get("latestShas") or [report["latestSha"]] * len(packages)
+    for package, original, result, expected_latest in zip(packages, inventories, report["packages"], expected_latests, strict=True):
         anchor_versions = {aliases(original, tag).id: aliases(original, tag) for tag in ("latest", "production")}.values()
         for candidate in result["delete"]:
             # Catch retagging by writers outside the Actions concurrency group.

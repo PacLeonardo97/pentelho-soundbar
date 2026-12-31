@@ -62,8 +62,6 @@ def running_pair(project, verified=None, allow_unknown=False):
             if revision is None and not allow_unknown:
                 raise DeployError("running_image_revision_unverifiable")
         pair[service] = {"image": image, "revision": revision}
-    if len({entry["revision"] for entry in pair.values() if entry["revision"] is not None}) > 1:
-        raise DeployError("running_pair_revisions_differ")
     return pair
 
 
@@ -111,8 +109,6 @@ def validate_pair(pair):
         raise DeployError("invalid_immutable_pair")
     if any(not DIGEST.fullmatch(v["image"]) or not SHA.fullmatch(v["revision"]) for v in pair.values()):
         raise DeployError("invalid_immutable_pair")
-    if len({v["revision"] for v in pair.values()}) != 1:
-        raise DeployError("pair_revisions_differ")
 
 
 def transaction(config, *, phase, report=None):
@@ -223,9 +219,11 @@ def transaction(config, *, phase, report=None):
             if new == old:
                 report["result"] = "already_current"
             else:
-                # Pull both before touching either running service or the override.
-                stage("pull", lambda: [docker("pull", v["image"], timeout=240) for v in new.values()])
-                for service in SERVICES:
+                changed = [s for s in SERVICES if new[s]["image"] != old[s]["image"]] or list(SERVICES)
+                report["changed_services"] = changed
+                # Pull only changed service images before touching any running container.
+                stage("pull", lambda: [docker("pull", new[s]["image"], timeout=240) for s in changed])
+                for service in changed:
                     labels = json.loads(docker("image", "inspect", new[service]["image"]))[0]["Config"].get("Labels", {})
                     if labels.get("org.opencontainers.image.revision") != new[service]["revision"]:
                         raise DeployError("pulled_image_revision_mismatch")
@@ -234,7 +232,7 @@ def transaction(config, *, phase, report=None):
                 try:
                     write_pair(new)
                     report.update(deployment_started=True, previous_preserved=None)
-                    stage("deploy", lambda: compose("up", "-d", "--no-build", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180", *SERVICES))
+                    stage("deploy", lambda: compose("up", "-d", "--no-build", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180", *changed))
                     stage("health", lambda: health(new))
                     report["previous_preserved"] = False
                     state["phase"] = "healthy"

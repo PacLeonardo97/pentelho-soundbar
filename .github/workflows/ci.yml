@@ -18,32 +18,82 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
+  changes:
+    name: Detect affected components
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.detect.outputs.full }}
+      backend: ${{ steps.detect.outputs.backend }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      python: ${{ steps.detect.outputs.python }}
+      cpp: ${{ steps.detect.outputs.cpp }}
+      e2e: ${{ steps.detect.outputs.e2e }}
+      containers: ${{ steps.detect.outputs.containers }}
+      toolchains: ${{ steps.detect.outputs.toolchains }}
+      reason: ${{ steps.detect.outputs.reason }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed files
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            python3 -B scripts/classify-changes.py --mode ci --force-full
+            exit 0
+          fi
+          base_sha="${PR_BASE_SHA:-$MG_BASE_SHA}"
+          python3 -B scripts/classify-changes.py --mode ci --base "$base_sha" --head "$HEAD_SHA"
   backend:
     name: Rust
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' }}
     uses: ./.github/workflows/ci-rust.yml
   frontend:
     name: Frontend
+    needs: changes
+    if: ${{ needs.changes.outputs.frontend == 'true' }}
     uses: ./.github/workflows/ci-frontend.yml
   python:
     name: Python
+    needs: changes
+    if: ${{ needs.changes.outputs.python == 'true' }}
     uses: ./.github/workflows/ci-python.yml
   cpp:
     name: C++
+    needs: changes
+    if: ${{ needs.changes.outputs.cpp == 'true' }}
     uses: ./.github/workflows/ci-cpp.yml
   e2e:
     name: Playwright
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/ci-e2e.yml
   containers:
     name: Containers
+    needs: changes
+    if: ${{ needs.changes.outputs.containers == 'true' }}
     uses: ./.github/workflows/ci-containers.yml
   toolchains:
     name: Toolchains
+    needs: changes
+    if: ${{ needs.changes.outputs.toolchains == 'true' }}
     uses: ./.github/workflows/ci-toolchains.yml
   quality-gate:
     name: Quality Gate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     needs:
+      - changes
       - backend
       - frontend
       - python
@@ -55,6 +105,15 @@ jobs:
     steps:
       - name: Verify all quality checks
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CHANGE_REASON: ${{ needs.changes.outputs.reason }}
+          BACKEND_EXPECTED: ${{ needs.changes.outputs.backend }}
+          FRONTEND_EXPECTED: ${{ needs.changes.outputs.frontend }}
+          PYTHON_EXPECTED: ${{ needs.changes.outputs.python }}
+          CPP_EXPECTED: ${{ needs.changes.outputs.cpp }}
+          E2E_EXPECTED: ${{ needs.changes.outputs.e2e }}
+          CONTAINERS_EXPECTED: ${{ needs.changes.outputs.containers }}
+          TOOLCHAINS_EXPECTED: ${{ needs.changes.outputs.toolchains }}
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
@@ -65,49 +124,40 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::change detection failed ($CHANGES_RESULT)."
+            exit 1
+          fi
+
+          echo "change selection reason: ${CHANGE_REASON:-unknown}"
           failed=0
 
-          echo "backend: $BACKEND_RESULT"
-          if [[ "$BACKEND_RESULT" != "success" ]]; then
-            echo "::error::backend quality checks failed."
-            failed=1
-          fi
+          check_job() {
+            local name="$1"
+            local expected="$2"
+            local actual="$3"
+            if [[ "$expected" == "true" ]]; then
+              echo "${name}: ${actual} (required)"
+              if [[ "$actual" != "success" ]]; then
+                echo "::error::${name} quality checks failed (${actual})."
+                failed=1
+              fi
+            else
+              echo "${name}: ${actual} (intentionally skipped)"
+              if [[ "$actual" != "skipped" && "$actual" != "success" ]]; then
+                echo "::error::${name} ended unexpectedly (${actual})."
+                failed=1
+              fi
+            fi
+          }
 
-          echo "frontend: $FRONTEND_RESULT"
-          if [[ "$FRONTEND_RESULT" != "success" ]]; then
-            echo "::error::frontend quality checks failed."
-            failed=1
-          fi
-
-          echo "python: $PYTHON_RESULT"
-          if [[ "$PYTHON_RESULT" != "success" ]]; then
-            echo "::error::python quality checks failed."
-            failed=1
-          fi
-
-          echo "cpp: $CPP_RESULT"
-          if [[ "$CPP_RESULT" != "success" ]]; then
-            echo "::error::cpp quality checks failed."
-            failed=1
-          fi
-
-          echo "e2e: $E2E_RESULT"
-          if [[ "$E2E_RESULT" != "success" ]]; then
-            echo "::error::e2e quality checks failed."
-            failed=1
-          fi
-
-          echo "containers: $CONTAINERS_RESULT"
-          if [[ "$CONTAINERS_RESULT" != "success" ]]; then
-            echo "::error::containers quality checks failed."
-            failed=1
-          fi
-
-          echo "toolchains: $TOOLCHAINS_RESULT"
-          if [[ "$TOOLCHAINS_RESULT" != "success" ]]; then
-            echo "::error::toolchains quality checks failed."
-            failed=1
-          fi
+          check_job backend "$BACKEND_EXPECTED" "$BACKEND_RESULT"
+          check_job frontend "$FRONTEND_EXPECTED" "$FRONTEND_RESULT"
+          check_job python "$PYTHON_EXPECTED" "$PYTHON_RESULT"
+          check_job cpp "$CPP_EXPECTED" "$CPP_RESULT"
+          check_job e2e "$E2E_EXPECTED" "$E2E_RESULT"
+          check_job containers "$CONTAINERS_EXPECTED" "$CONTAINERS_RESULT"
+          check_job toolchains "$TOOLCHAINS_EXPECTED" "$TOOLCHAINS_RESULT"
 
           exit "$failed"
       - name: Checkout validated revision
@@ -128,15 +178,32 @@ jobs:
   quality-dashboard:
     name: Quality Dashboard
     needs:
+      - changes
       - quality-gate
-    if: ${{ always() && !cancelled() }}
+    if: >-
+      ${{ always() && !cancelled() &&
+          (needs.changes.outputs.backend == 'true' ||
+           needs.changes.outputs.frontend == 'true' ||
+           needs.changes.outputs.python == 'true' ||
+           needs.changes.outputs.cpp == 'true') }}
     uses: ./.github/workflows/ci-quality-dashboard.yml
   artifacts:
     name: Quality artifacts
     needs:
+      - changes
       - quality-gate
     if: >-
-      github.event_name == 'pull_request' ||
-      github.event_name == 'merge_group' ||
-      github.ref == 'refs/heads/main'
+      ${{ needs.quality-gate.result == 'success' &&
+          (github.event_name == 'pull_request' ||
+           github.event_name == 'merge_group' ||
+           github.ref == 'refs/heads/main') &&
+          (needs.changes.outputs.backend == 'true' ||
+           needs.changes.outputs.frontend == 'true' ||
+           needs.changes.outputs.python == 'true' ||
+           needs.changes.outputs.cpp == 'true') }}
     uses: ./.github/workflows/ci-artifacts.yml
+    with:
+      has_backend: ${{ needs.changes.outputs.backend == 'true' }}
+      has_frontend: ${{ needs.changes.outputs.frontend == 'true' }}
+      has_python: ${{ needs.changes.outputs.python == 'true' }}
+      has_cpp: ${{ needs.changes.outputs.cpp == 'true' }}
