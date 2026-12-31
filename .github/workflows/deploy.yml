@@ -32,6 +32,7 @@ jobs:
       deploy_backend: ${{ steps.changes.outputs.deploy_backend }}
       deploy_frontend: ${{ steps.changes.outputs.deploy_frontend }}
       services_json: ${{ steps.changes.outputs.services_json }}
+      build_matrix: ${{ steps.changes.outputs.build_matrix }}
       prod_backend_sha: ${{ steps.changes.outputs.prod_backend_sha }}
       prod_frontend_sha: ${{ steps.changes.outputs.prod_frontend_sha }}
       change_reason: ${{ steps.changes.outputs.reason }}
@@ -74,18 +75,22 @@ jobs:
         id: changes
         run: |
           set -euo pipefail
-          inspect_prod_sha() {
-            local image="ghcr.io/${GITHUB_REPOSITORY,,}-$1:production"
+          inspect_tag_meta() {
+            local image="ghcr.io/${GITHUB_REPOSITORY,,}-$1:$2"
             local raw
             if raw=$(docker buildx imagetools inspect --raw "$image" 2>/dev/null); then
-              python3 -B -c 'import json, re, sys; d=json.loads(sys.stdin.read()); r=d.get("annotations",{}).get("org.opencontainers.image.revision",""); print(r if re.fullmatch(r"[0-9a-f]{40}", r) else "")' <<< "$raw"
+              python3 -B -c 'import hashlib,json,re,sys; b=sys.stdin.buffer.read(); r=json.loads(b).get("annotations",{}).get("org.opencontainers.image.revision",""); print(f"{r} sha256:{hashlib.sha256(b).hexdigest()}") if re.fullmatch(r"[0-9a-f]{40}",r) else None' <<< "$raw"
             fi
           }
-          prod_backend_sha=$(inspect_prod_sha backend || true)
-          prod_frontend_sha=$(inspect_prod_sha frontend || true)
+
+          read -r prod_backend_sha prod_backend_digest <<< "$(inspect_tag_meta backend production || true)"
+          read -r prod_frontend_sha prod_frontend_digest <<< "$(inspect_tag_meta frontend production || true)"
+          read -r latest_backend_sha latest_backend_digest <<< "$(inspect_tag_meta backend latest || true)"
+          read -r latest_frontend_sha latest_frontend_digest <<< "$(inspect_tag_meta frontend latest || true)"
+
           {
-            echo "prod_backend_sha=${prod_backend_sha}"
-            echo "prod_frontend_sha=${prod_frontend_sha}"
+            echo "prod_backend_sha=${prod_backend_sha:-}"
+            echo "prod_frontend_sha=${prod_frontend_sha:-}"
           } >> "$GITHUB_OUTPUT"
 
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -93,10 +98,24 @@ jobs:
             exit 0
           fi
 
+          # Conservative divergence check: if :latest and :production differ or either
+          # deployed revision is not an ancestor of HEAD (partial/failed/rolled-back deploy),
+          # fall back to building and deploying both services.
+          diverged_flag=()
+          if [[ -z "${prod_backend_sha:-}" || -z "${prod_frontend_sha:-}" ]]; then
+            diverged_flag=(--diverged)
+          elif [[ "${prod_backend_digest:-}" != "${latest_backend_digest:-}" || "${prod_frontend_digest:-}" != "${latest_frontend_digest:-}" ]]; then
+            diverged_flag=(--diverged)
+          elif ! git merge-base --is-ancestor "$prod_backend_sha" "$GITHUB_SHA" 2>/dev/null \
+            || ! git merge-base --is-ancestor "$prod_frontend_sha" "$GITHUB_SHA" 2>/dev/null; then
+            diverged_flag=(--diverged)
+          fi
+
           python3 -B scripts/classify-changes.py --mode cd \
-            --backend-base "$prod_backend_sha" \
-            --frontend-base "$prod_frontend_sha" \
-            --head "$GITHUB_SHA"
+            --backend-base "${prod_backend_sha:-}" \
+            --frontend-base "${prod_frontend_sha:-}" \
+            --head "$GITHUB_SHA" \
+            "${diverged_flag[@]}"
 
   build:
     permissions:
@@ -116,17 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: ${{ fromJSON(needs.authorize-deploy.outputs.services_json) }}
-        arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-          - service: backend
-            dockerfile: apps/server-rust/Dockerfile
-          - service: frontend
-            dockerfile: apps/web/Dockerfile
+        include: ${{ fromJSON(needs.authorize-deploy.outputs.build_matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -208,6 +217,8 @@ jobs:
     needs: [authorize-deploy, build]
     if: >-
       ${{ needs.authorize-deploy.result == 'success' &&
+          (needs.authorize-deploy.outputs.deploy_backend == 'true' ||
+           needs.authorize-deploy.outputs.deploy_frontend == 'true') &&
           needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15

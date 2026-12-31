@@ -166,6 +166,7 @@ def classify_ci(files: list[str] | None, *, force_full: bool = False) -> dict[st
         if path.startswith("apps/server-rust/"):
             selected["backend"] = True
             selected["e2e"] = True
+            selected["python"] = True
             if path.startswith("apps/server-rust/native/"):
                 selected["cpp"] = True
             if "Dockerfile" in path or "docker-compose" in path:
@@ -177,6 +178,7 @@ def classify_ci(files: list[str] | None, *, force_full: bool = False) -> dict[st
             selected["e2e"] = True
             if "Dockerfile" in path or "nginx" in path:
                 selected["containers"] = True
+                selected["python"] = True
             continue
 
         if path.startswith("scripts/"):
@@ -318,18 +320,45 @@ def classify_cd_files(files: list[str] | None) -> tuple[bool, bool, str]:
     return backend, frontend, ",".join(reasons[:3])
 
 
+CD_SERVICE_DOCKERFILES = {
+    "backend": "apps/server-rust/Dockerfile",
+    "frontend": "apps/web/Dockerfile",
+}
+CD_ARCH_RUNNERS = (
+    ("amd64", "ubuntu-24.04"),
+    ("arm64", "ubuntu-24.04-arm"),
+)
+
+
+def build_cd_matrix(services: list[str]) -> list[dict[str, str]]:
+    return [
+        {
+            "service": service,
+            "arch": arch,
+            "runner": runner,
+            "dockerfile": CD_SERVICE_DOCKERFILES[service],
+        }
+        for service in services
+        for arch, runner in CD_ARCH_RUNNERS
+    ]
+
+
 def classify_cd(
     *,
     backend_files: list[str] | None,
     frontend_files: list[str] | None,
     force_both: bool = False,
+    diverged: bool = False,
 ) -> dict[str, str]:
-    if force_both:
+    if force_both or diverged:
+        services = ["backend", "frontend"]
+        reason = "forced_both" if force_both else "production_state_diverged_fallback_both"
         return {
             "deploy_backend": "true",
             "deploy_frontend": "true",
-            "services_json": '["backend","frontend"]',
-            "reason": "forced_both",
+            "services_json": json.dumps(services, separators=(",", ":")),
+            "build_matrix": json.dumps(build_cd_matrix(services), separators=(",", ":")),
+            "reason": reason,
         }
 
     b_from_b, f_from_b, r_b = classify_cd_files(backend_files)
@@ -337,7 +366,7 @@ def classify_cd(
     deploy_backend = b_from_b or b_from_f
     deploy_frontend = f_from_b or f_from_f
 
-    services: list[str] = []
+    services = []
     if deploy_backend:
         services.append("backend")
     if deploy_frontend:
@@ -348,6 +377,7 @@ def classify_cd(
         "deploy_backend": "true" if deploy_backend else "false",
         "deploy_frontend": "true" if deploy_frontend else "false",
         "services_json": json.dumps(services, separators=(",", ":")),
+        "build_matrix": json.dumps(build_cd_matrix(services), separators=(",", ":")),
         "reason": reason,
     }
 
@@ -369,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend-base", default="")
     parser.add_argument("--frontend-base", default="")
     parser.add_argument("--force-full", action="store_true")
+    parser.add_argument("--diverged", action="store_true")
     parser.add_argument("--files", nargs="*", default=None)
     args = parser.parse_args(argv)
 
@@ -388,6 +419,7 @@ def main(argv: list[str] | None = None) -> int:
             backend_files=b_files,
             frontend_files=f_files,
             force_both=args.force_full,
+            diverged=args.diverged,
         )
     )
     return 0

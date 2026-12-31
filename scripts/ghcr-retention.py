@@ -321,14 +321,32 @@ def execute(packages, inventories, report):
         if fingerprint(package.inventory()) != fingerprint(original):
             raise SafetyError("Registry changed after planning; no versions deleted")
     expected_latests = report.get("latestShas") or [report["latestSha"]] * len(packages)
-    for package, original, result, expected_latest in zip(packages, inventories, report["packages"], expected_latests, strict=True):
-        anchor_versions = {aliases(original, tag).id: aliases(original, tag) for tag in ("latest", "production")}.values()
+    expected_prods = report.get("productionShas") or [report["productionSha"]] * len(packages)
+    for package, original, result, expected_latest, expected_prod in zip(
+        packages, inventories, report["packages"], expected_latests, expected_prods, strict=True
+    ):
+        latest_anchor = aliases(original, "latest")
+        prod_anchor = aliases(original, "production")
         for candidate in result["delete"]:
-            # Catch retagging by writers outside the Actions concurrency group.
-            for anchor in anchor_versions:
-                current = parse_version(package.client.api(f"{package.path}/{anchor.id}"))
-                if current != anchor or commit_of(current) != expected_latest:
-                    raise SafetyError("A protected reference changed; stopping cleanup")
+            # Catch retagging of either latest or production by writers outside the concurrency group.
+            current_latest = parse_version(package.client.api(f"{package.path}/{latest_anchor.id}"))
+            if (
+                current_latest != latest_anchor
+                or "latest" not in current_latest.tags
+                or commit_of(current_latest) != expected_latest
+            ):
+                raise SafetyError("A protected reference changed; stopping cleanup")
+            current_prod = (
+                current_latest
+                if prod_anchor.id == latest_anchor.id
+                else parse_version(package.client.api(f"{package.path}/{prod_anchor.id}"))
+            )
+            if (
+                current_prod != prod_anchor
+                or "production" not in current_prod.tags
+                or commit_of(current_prod) != expected_prod
+            ):
+                raise SafetyError("A protected reference changed; stopping cleanup")
             current = parse_version(package.client.api(f"{package.path}/{candidate['id']}"))
             if current != original[candidate["digest"]]:
                 raise SafetyError("Candidate was retagged/changed; stopping cleanup")

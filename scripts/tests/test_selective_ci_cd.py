@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,10 +11,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def load(name: str):
+    mod_name = name.replace("-", "_")
     path = ROOT / "scripts" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
+    spec = importlib.util.spec_from_file_location(mod_name, path)
     module = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
+    sys.modules[mod_name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -22,6 +25,8 @@ classifier = load("classify-changes")
 cd_report = load("cd-report")
 remote_deploy = load("deploy-production")
 verifier = load("verify-image-pair")
+promotion = load("promote-image-pair")
+retention = load("ghcr-retention")
 
 
 class SelectiveCIClassificationTests(unittest.TestCase):
@@ -36,16 +41,24 @@ class SelectiveCIClassificationTests(unittest.TestCase):
         self.assertEqual(out["containers"], "false")
         self.assertEqual(out["toolchains"], "false")
 
-    def test_backend_only_runs_backend_and_e2e_only(self):
+    def test_backend_only_runs_backend_e2e_and_python(self):
         out = classifier.classify_ci(["apps/server-rust/src/main.rs"])
         self.assertEqual(out["full"], "false")
         self.assertEqual(out["backend"], "true")
         self.assertEqual(out["e2e"], "true")
+        self.assertEqual(out["python"], "true")
         self.assertEqual(out["frontend"], "false")
-        self.assertEqual(out["python"], "false")
         self.assertEqual(out["cpp"], "false")
         self.assertEqual(out["containers"], "false")
         self.assertEqual(out["toolchains"], "false")
+
+    def test_frontend_dockerfile_or_nginx_enables_containers_and_python(self):
+        out = classifier.classify_ci(["apps/web/nginx.activity.conf"])
+        self.assertEqual(out["frontend"], "true")
+        self.assertEqual(out["e2e"], "true")
+        self.assertEqual(out["containers"], "true")
+        self.assertEqual(out["python"], "true")
+        self.assertEqual(out["backend"], "false")
 
     def test_backend_native_cpp_also_enables_cpp_job(self):
         out = classifier.classify_ci(["apps/server-rust/native/voice/vosk_worker.cpp"])
@@ -54,7 +67,7 @@ class SelectiveCIClassificationTests(unittest.TestCase):
         self.assertEqual(out["e2e"], "true")
         self.assertEqual(out["frontend"], "false")
 
-    def test_both_frontend_and_backend_enables_both_and_e2e(self):
+    def test_both_frontend_and_backend_enables_both_e2e_and_python(self):
         out = classifier.classify_ci(
             ["apps/web/src/app.tsx", "apps/server-rust/src/interfaces/http/overview.rs"]
         )
@@ -62,7 +75,7 @@ class SelectiveCIClassificationTests(unittest.TestCase):
         self.assertEqual(out["backend"], "true")
         self.assertEqual(out["frontend"], "true")
         self.assertEqual(out["e2e"], "true")
-        self.assertEqual(out["python"], "false")
+        self.assertEqual(out["python"], "true")
         self.assertEqual(out["cpp"], "false")
 
     def test_docs_only_skips_all_heavy_jobs(self):
@@ -122,7 +135,7 @@ class SelectiveCDClassificationTests(unittest.TestCase):
             self.assertEqual(out["deploy_frontend"], "true", f"expected frontend for {files}")
             self.assertEqual(out["services_json"], '["backend","frontend"]')
 
-    def test_docs_and_ci_only_skips_cd(self):
+    def test_docs_and_ci_only_skips_cd_with_empty_matrix(self):
         out = classifier.classify_cd(
             backend_files=["README.md", ".github/workflows/ci.yml", "apps/web/tests/e2e/sounds.spec.ts"],
             frontend_files=["README.md", ".github/workflows/ci.yml", "apps/web/tests/e2e/sounds.spec.ts"],
@@ -130,6 +143,23 @@ class SelectiveCDClassificationTests(unittest.TestCase):
         self.assertEqual(out["deploy_backend"], "false")
         self.assertEqual(out["deploy_frontend"], "false")
         self.assertEqual(out["services_json"], "[]")
+        self.assertEqual(out["build_matrix"], "[]")
+
+    def test_diverged_production_state_falls_back_to_both_services(self):
+        out = classifier.classify_cd(
+            backend_files=["README.md"],
+            frontend_files=["README.md"],
+            diverged=True,
+        )
+        self.assertEqual(out["deploy_backend"], "true")
+        self.assertEqual(out["deploy_frontend"], "true")
+        self.assertEqual(out["services_json"], '["backend","frontend"]')
+        matrix = json.loads(out["build_matrix"])
+        self.assertEqual(len(matrix), 4)
+        self.assertEqual(
+            {(item["service"], item["arch"]) for item in matrix},
+            {("backend", "amd64"), ("backend", "arm64"), ("frontend", "amd64"), ("frontend", "arm64")},
+        )
 
     def test_cumulative_git_diff_from_last_deployed_revision(self):
         with tempfile.TemporaryDirectory() as td:
@@ -283,6 +313,201 @@ class SelectiveContainerDeployAndReportTests(unittest.TestCase):
         verifier.verify([idx_a, idx_b], [sha_a, sha_b])
         with self.assertRaises(ValueError):
             verifier.verify([idx_a, idx_b], sha_a)
+
+
+class IndependentRevisionPromotionAndRetentionTests(unittest.TestCase):
+    @staticmethod
+    def _make_index(sha: str, digest_char: str) -> dict:
+        return {
+            "digest": "sha256:" + digest_char * 64,
+            "annotations": {"org.opencontainers.image.revision": sha},
+            "manifests": [
+                {"digest": "sha256:" + "e" * 64, "platform": {"os": "linux", "architecture": "amd64"}},
+                {"digest": "sha256:" + "f" * 64, "platform": {"os": "linux", "architecture": "arm64"}},
+            ],
+        }
+
+    def test_independent_sha_promotion_partial_failure_restores_previous_digests(self):
+        sha_a = "1" * 40
+        sha_old_fe = "2" * 40
+        sha_new_fe = "3" * 40
+        old_be = self._make_index(sha_a, "a")
+        old_fe = self._make_index(sha_old_fe, "b")
+        new_fe = self._make_index(sha_new_fe, "c")
+
+        store = {
+            f"ghcr.io/owner/repo-backend:{sha_a}": old_be,
+            f"ghcr.io/owner/repo-frontend:{sha_old_fe}": old_fe,
+            f"ghcr.io/owner/repo-frontend:{sha_new_fe}": new_fe,
+            f"ghcr.io/owner/repo-backend@{old_be['digest']}": old_be,
+            f"ghcr.io/owner/repo-frontend@{old_fe['digest']}": old_fe,
+            f"ghcr.io/owner/repo-frontend@{new_fe['digest']}": new_fe,
+            "ghcr.io/owner/repo-backend:latest": old_be,
+            "ghcr.io/owner/repo-frontend:latest": old_fe,
+        }
+        failed_once = {"hit": False}
+
+        def fake_run(cmd, **_kwargs):
+            if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                ref = cmd[5] if cmd[4] == "--raw" else cmd[4]
+                if ref not in store:
+                    return subprocess.CompletedProcess(cmd, 1, "", "404 Not Found")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(store[ref]), "")
+            if cmd[:4] == ["docker", "buildx", "imagetools", "create"]:
+                target = cmd[cmd.index("--tag") + 1]
+                source = cmd[-1]
+                if target == "ghcr.io/owner/repo-frontend:latest" and source.endswith(new_fe["digest"]) and not failed_once["hit"]:
+                    failed_once["hit"] = True
+                    return subprocess.CompletedProcess(cmd, 1, "", "simulated registry failure")
+                store[target] = store[source]
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with self.assertRaisesRegex(promotion.PromotionError, "previous service digests restored"):
+            promotion.promote(
+                "owner/repo",
+                sha_new_fe,
+                "latest",
+                run=fake_run,
+                backend_sha=sha_a,
+                frontend_sha=sha_new_fe,
+            )
+
+        # Previous independent digests must be restored and recovery-latest preserved
+        self.assertEqual(store["ghcr.io/owner/repo-backend:latest"]["digest"], old_be["digest"])
+        self.assertEqual(store["ghcr.io/owner/repo-frontend:latest"]["digest"], old_fe["digest"])
+        self.assertEqual(store["ghcr.io/owner/repo-backend:recovery-latest"]["digest"], old_be["digest"])
+        self.assertEqual(store["ghcr.io/owner/repo-frontend:recovery-latest"]["digest"], old_fe["digest"])
+
+    def test_independent_sha_recovery_from_missing_tag_restores_and_completes(self):
+        sha_a = "1" * 40
+        sha_old_fe = "2" * 40
+        sha_new_fe = "3" * 40
+        old_be = self._make_index(sha_a, "a")
+        old_fe = self._make_index(sha_old_fe, "b")
+        new_fe = self._make_index(sha_new_fe, "c")
+
+        store = {
+            f"ghcr.io/owner/repo-backend:{sha_a}": old_be,
+            f"ghcr.io/owner/repo-frontend:{sha_new_fe}": new_fe,
+            f"ghcr.io/owner/repo-backend@{old_be['digest']}": old_be,
+            f"ghcr.io/owner/repo-frontend@{old_fe['digest']}": old_fe,
+            f"ghcr.io/owner/repo-frontend@{new_fe['digest']}": new_fe,
+            # Interrupted state: backend:latest present, frontend:latest missing, recovery-latest intact
+            "ghcr.io/owner/repo-backend:latest": old_be,
+            "ghcr.io/owner/repo-backend:recovery-latest": old_be,
+            "ghcr.io/owner/repo-frontend:recovery-latest": old_fe,
+        }
+
+        def fake_run(cmd, **_kwargs):
+            if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                ref = cmd[5] if cmd[4] == "--raw" else cmd[4]
+                if ref not in store:
+                    return subprocess.CompletedProcess(cmd, 1, "", "404 Not Found")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(store[ref]), "")
+            if cmd[:4] == ["docker", "buildx", "imagetools", "create"]:
+                target = cmd[cmd.index("--tag") + 1]
+                store[target] = store[cmd[-1]]
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        result = promotion.promote(
+            "owner/repo",
+            sha_new_fe,
+            "latest",
+            run=fake_run,
+            backend_sha=sha_a,
+            frontend_sha=sha_new_fe,
+        )
+        self.assertEqual([r["digest"] for r in result], [old_be["digest"], new_fe["digest"]])
+        self.assertEqual(store["ghcr.io/owner/repo-frontend:latest"]["digest"], new_fe["digest"])
+
+    def test_ghcr_retention_validates_independent_latest_and_production_anchors(self):
+        import datetime as dt
+
+        now = dt.datetime(2026, 12, 31, 18, 0, tzinfo=dt.timezone.utc)
+        old_time = now - dt.timedelta(days=5)
+        shas = [f"{i:040x}" for i in range(1, 6)]
+
+        def make_pkg_versions(active_sha: str, prefix: str):
+            inv = {}
+            for idx, sha in enumerate(shas):
+                tags = {sha}
+                if sha == active_sha:
+                    tags.update({"latest", "production"})
+                digest = f"sha256:{prefix}{idx:063x}"
+                inv[digest] = retention.Version(
+                    id=idx + 1,
+                    digest=digest,
+                    tags=frozenset(tags),
+                    created=old_time + dt.timedelta(hours=idx),
+                )
+            return inv
+
+        # Backend active on shas[3], frontend active on shas[4] (independent!)
+        inv_be = make_pkg_versions(shas[3], "a")
+        inv_fe = make_pkg_versions(shas[4], "b")
+
+        class FakeClient:
+            def __init__(self):
+                self.by_path = {
+                    "/be": {v.id: v for v in inv_be.values()},
+                    "/fe": {v.id: v for v in inv_fe.values()},
+                }
+                self.deleted = []
+                self.mutate_prod_on_first_read = False
+
+            def api(self, path, method="GET"):
+                if method == "DELETE":
+                    self.deleted.append(path)
+                    return None
+                pkg_path, vid_str = path.rsplit("/", 1)
+                v = self.by_path[pkg_path][int(vid_str)]
+                tags = list(v.tags)
+                if self.mutate_prod_on_first_read and "production" in tags:
+                    tags.remove("production")
+                return {
+                    "id": v.id,
+                    "name": v.digest,
+                    "created_at": v.created.isoformat().replace("+00:00", "Z"),
+                    "metadata": {"container": {"tags": tags}},
+                }
+
+        class FakePackage:
+            def __init__(self, image, path, inv, client):
+                self.image = image
+                self.path = path
+                self._inv = inv
+                self.client = client
+
+            def inventory(self):
+                return dict(self._inv)
+
+            def graph(self, _inv):
+                return {}, {}
+
+        client = FakeClient()
+        pkgs = [
+            FakePackage("ghcr.io/o/r-backend", "/be", inv_be, client),
+            FakePackage("ghcr.io/o/r-frontend", "/fe", inv_fe, client),
+        ]
+        report = retention.plan_pair(pkgs, [inv_be, inv_fe], now=now, expected_sha=shas[4], apply=True)
+        self.assertEqual(report["latestShas"], [shas[3], shas[4]])
+        self.assertEqual(report["productionShas"], [shas[3], shas[4]])
+        # Each package keeps latest/production + 2 most recent rollbacks = 3 protected, 2 deletable
+        self.assertEqual(len(report["packages"][0]["delete"]), 2)
+        self.assertEqual(len(report["packages"][1]["delete"]), 2)
+
+        # If production tag disappears mid-execution, execute() must fail closed before deleting
+        client.mutate_prod_on_first_read = True
+        with self.assertRaisesRegex(retention.SafetyError, "protected reference changed"):
+            retention.execute(pkgs, [inv_be, inv_fe], report)
+        self.assertEqual(client.deleted, [])
+
+        # Without mutation, execute() deletes only the 4 old non-rollback versions
+        client.mutate_prod_on_first_read = False
+        retention.execute(pkgs, [inv_be, inv_fe], report)
+        self.assertEqual(len(client.deleted), 4)
 
 
 if __name__ == "__main__":
