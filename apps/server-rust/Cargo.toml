@@ -72,6 +72,14 @@ missing_panics_doc = "allow"
 must_use_candidate = "allow"
 struct_excessive_bools = "allow"
 
+# Reduce local debug/test artifact size while preserving file:line backtraces,
+# incremental compilation, and LLVM source-based coverage accuracy.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
 # Preserve optimized media execution and panic unwinding/backtraces. Thin LTO
 # removes cross-crate dead code; debug-only sections are not runtime payload.
 [profile.release]

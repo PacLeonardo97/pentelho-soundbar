@@ -175,6 +175,21 @@ Existing migration debt does not authorize parallel implementations.
 - `make` starts both services; `npm run dev` starts the web application.
 - Do not change global developer configuration.
 
+## Local storage and Rust build artifact management
+
+- Keep `[profile.dev]` and `[profile.test]` configured with `debug = "line-tables-only"` in `apps/server-rust/Cargo.toml` to bound local artifact growth while preserving file:line backtraces, incremental compilation and LLVM coverage accuracy.
+- Preserve `[profile.release]` (`lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"`) for production AMD64/ARM64/Raspberry Pi 5 builds.
+- Keep LLVM coverage artifacts isolated in `packages/code-quality/.cache/rust-target` (`CARGO_LLVM_COV_TARGET_DIR`) so they never overlap with standard Cargo target caches.
+- Never run bare `cargo clean` inside `apps/server-rust` without `--profile`, because it deletes `apps/server-rust/target/voice-native` alongside build artifacts.
+- Never delete individual Cargo hash subdirectories manually; always use Cargo-supported mechanisms (`cargo clean --profile dev|release`, `cargo clean --doc`, `cargo clean --target-dir`) or the repository storage commands:
+  - `npm run storage:status`: inspect allocated vs logical usage, hardlink deduplication, available disk space and non-blocking Rust artifact alerts (default thresholds: 25 GB warning, 50 GB critical via `STORAGE_WARN_GB` / `STORAGE_CRITICAL_GB`).
+  - `npm run storage:clean:preview`: dry-run preview of reclaimable space and E2E manifest invalidation with zero file mutations.
+  - `npm run storage:clean:debug`: selectively clean debug/test artifacts and invalidate `.cache/e2e-backend-manifest.json` if it references the removed profile.
+  - `npm run storage:clean:coverage`: selectively clean the isolated LLVM coverage target and LCOV report.
+  - `npm run storage:clean`: selectively clean all cleanable Rust build artifacts (debug, release, coverage, doc) with explicit confirmation and active-build protection.
+- Strictly preserve user and runtime data during any cleanup: `apps/server-rust/data/` (SQLite database, AI models, sounds, videos, identity), `apps/server-rust/target/voice-native/`, `.env` files, credentials, and global/shared caches (`~/.cargo`, `~/.rustup`, external `CARGO_TARGET_DIR`).
+- Do not leave temporary benchmark targets, scratch builds, or ad-hoc artifacts inside the repository or persistent directories.
+
 ## Testing and quality gates
 
 Inspect current manifests, Makefile and CI before selecting commands.
