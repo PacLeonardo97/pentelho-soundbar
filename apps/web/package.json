@@ -16,7 +16,15 @@
     "test:unit": "bash ../../scripts/toolchain.sh exec node vitest run tests/unit",
     "test:components": "bash ../../scripts/toolchain.sh exec node vitest run tests/components",
     "test:coverage": "bash ../../scripts/toolchain.sh exec node vitest run --coverage",
-    "test:e2e": "bash ../../scripts/toolchain.sh exec node playwright test"
+    "test:e2e": "bash ../../scripts/toolchain.sh exec node playwright test",
+    "test:e2e:mocked": "E2E_MODE=mocked bash ../../scripts/toolchain.sh exec node playwright test",
+    "test:e2e:real": "E2E_MODE=real bash ../../scripts/toolchain.sh exec node playwright test",
+    "test:e2e:all": "E2E_MODE=all bash ../../scripts/toolchain.sh exec node playwright test",
+    "test:e2e:soak": "E2E_MODE=soak bash ../../scripts/toolchain.sh exec node playwright test",
+    "test:e2e:external": "E2E_MODE=external bash ../../scripts/toolchain.sh exec node playwright test",
+    "test:e2e:headed": "bash ../../scripts/toolchain.sh exec node playwright test --headed",
+    "test:e2e:ui": "bash ../../scripts/toolchain.sh exec node playwright test --ui",
+    "test:e2e:report": "bash ../../scripts/toolchain.sh exec node playwright show-report"
   },
   "dependencies": {
     "@soundbot/shared": "0.1.0",

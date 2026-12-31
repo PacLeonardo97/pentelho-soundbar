@@ -29,12 +29,12 @@ function badgeTone(s: S) {
   return "bg-emerald-950 text-emerald-300";
 }
 
-export function AutoChannelStatus({ status: providedStatus }: { status?: S } = {}) {
+export function AutoChannelStatus({ status: providedStatus }: { status?: S | null } = {}) {
   const { data: fetched } = useQuery({
     ...resourceOptions<S>("/auto-channel/status"),
     enabled: providedStatus === undefined,
   });
-  const s = providedStatus ?? fetched;
+  const s = providedStatus === undefined ? fetched : providedStatus;
   if (!s) return null;
 
   const willDisconnect =

@@ -20,6 +20,21 @@ function formatNowPlaying(data: OverviewResponse | undefined): string {
   return "Nenhuma mídia tocando";
 }
 
+function DashboardStatsGrid({ data }: { data: OverviewResponse | undefined }) {
+  const counts = data?.counts;
+
+  return (
+    <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
+      <Card title="Conexão" value={data?.bot?.connected ? "Online" : "Offline"} />
+      <Card title="Canal" value={data?.bot?.channelId || "—"} />
+      <Card title="Usuários" value={counts?.users ?? 0} />
+      <Card title="Canais" value={counts?.channels ?? 0} />
+      <Card title="Sons" value={counts?.sounds ?? 0} />
+      <Card title="Comandos" value={counts?.commands ?? 0} />
+    </div>
+  );
+}
+
 export function Dashboard() {
   const overview = useQuery({
     queryKey: ["/overview"],
@@ -29,20 +44,14 @@ export function Dashboard() {
   });
   const data = overview.data;
   const recent = data?.recentHistory ?? [];
-  const counts = data?.counts;
 
   return (
     <>
       <PageHeader title="Visão geral" />
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
-        <Card title="Conexão" value={data?.bot?.connected ? "Online" : "Offline"} />
-        <Card title="Canal" value={data?.bot?.channelId || "—"} />
-        <Card title="Usuários" value={counts?.users ?? 0} />
-        <Card title="Canais" value={counts?.channels ?? 0} />
-        <Card title="Sons" value={counts?.sounds ?? 0} />
-        <Card title="Comandos" value={counts?.commands ?? 0} />
-      </div>
-      <AutoChannelStatus status={data?.autoChannel as AutoChannelStatusModel | undefined} />
+      <DashboardStatsGrid data={data} />
+      <AutoChannelStatus
+        status={(data?.autoChannel as AutoChannelStatusModel | undefined) ?? null}
+      />
       <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <div>
           <Panel>

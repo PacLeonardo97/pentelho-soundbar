@@ -115,6 +115,11 @@ impl Environment {
         let get = |k: &str| source.get(k).cloned().unwrap_or_default();
         let node_env = parse_node_env(source.get("NODE_ENV"))?;
         let log_level = parse_log_level(source.get("LOG_LEVEL"))?;
+        let server_port = parse_port(
+            source.get("PORT").or_else(|| source.get("SERVER_PORT")),
+            SERVER_PORT,
+            "PORT",
+        )?;
         let web_port = parse_port(source.get("WEB_PORT"), 8080, "WEB_PORT")?;
         let ts_port = parse_port(source.get("TS_PORT"), 9987, "TS_PORT")?;
         let ts_query_protocol = parse_query_protocol(source.get("TS_QUERY_PROTOCOL"))?;
@@ -151,7 +156,7 @@ impl Environment {
         Ok(Self {
             node_env,
             log_level,
-            server_port: SERVER_PORT,
+            server_port,
             web_port,
             web_bind_address: non_empty(source.get("WEB_BIND_ADDRESS"), "127.0.0.1"),
             ts_host,

@@ -91,8 +91,11 @@ export default defineConfig({
   server: {
     port: 8080,
     proxy: {
-      "/api": "http://localhost:3030",
-      "/ws": { target: "ws://localhost:3030", ws: true },
+      "/api": process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030",
+      "/ws": {
+        target: (process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030").replace(/^http/, "ws"),
+        ws: true,
+      },
     },
   },
 });

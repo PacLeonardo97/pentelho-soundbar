@@ -1,37 +1,90 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const port = Number(process.env.PLAYWRIGHT_PORT ?? 4179);
-const baseURL = `http://127.0.0.1:${port}`;
+const mode = (process.env.E2E_MODE ?? "mocked").toLowerCase();
+const mockedPort = Number(process.env.PLAYWRIGHT_PORT ?? 4179);
+const realPort = Number(process.env.PLAYWRIGHT_REAL_PORT ?? 4180);
+const backendPort = Number(process.env.E2E_BACKEND_PORT ?? 3039);
+
+const mockedBaseURL = `http://127.0.0.1:${mockedPort}`;
+const realBaseURL = `http://127.0.0.1:${realPort}`;
+
+const includeMocked = mode === "mocked" || mode === "all";
+const includeReal = mode === "real" || mode === "all" || mode === "soak" || mode === "external";
+
+const projects = [];
+const webServers = [];
+
+if (includeMocked) {
+  projects.push({
+    name: "mocked",
+    testIgnore: ["**/real/**", "**/soak/**", "**/external/**"],
+    use: {
+      ...devices["Desktop Chrome"],
+      baseURL: mockedBaseURL,
+    },
+  });
+  webServers.push({
+    command: `npx vite --bypass-lock --host 127.0.0.1 --port ${mockedPort} --strictPort`,
+    url: `${mockedBaseURL}/tests/e2e/harness.html`,
+    reuseExistingServer: !process.env.CI,
+    timeout: 30_000,
+  });
+}
+
+if (includeReal) {
+  const testMatch =
+    mode === "soak"
+      ? ["**/soak/**/*.spec.ts"]
+      : mode === "external"
+        ? ["**/external/**/*.spec.ts"]
+        : ["**/real/**/*.spec.ts"];
+
+  projects.push({
+    name: mode === "soak" ? "soak" : mode === "external" ? "external" : "real",
+    testMatch,
+    // Real E2E suites share one isolated SQLite backend; run spec files serially for determinism.
+    fullyParallel: false,
+    use: {
+      ...devices["Desktop Chrome"],
+      baseURL: realBaseURL,
+    },
+  });
+
+  webServers.push(
+    {
+      command: "node tests/e2e/fixtures/real-backend-server.mjs",
+      url: `http://127.0.0.1:${backendPort}/api/ready`,
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+    {
+      command: `VITE_PROXY_TARGET=http://127.0.0.1:${backendPort} npx vite --bypass-lock --host 127.0.0.1 --port ${realPort} --strictPort`,
+      url: `${realBaseURL}/version.json`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
+  );
+}
 
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: "**/*.spec.ts",
-  fullyParallel: true,
+  fullyParallel: mode === "mocked",
   forbidOnly: Boolean(process.env.CI),
-  retries: process.env.CI ? 1 : 0,
-  workers: process.env.CI ? 2 : undefined,
-  timeout: 30_000,
+  retries: 0,
+  workers: includeReal ? 1 : process.env.CI ? 2 : undefined,
+  timeout: mode === "soak" ? 3_700_000 : 45_000,
   expect: {
-    timeout: 5_000,
+    timeout: 8_000,
   },
-  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
+  reporter: process.env.CI
+    ? [["list"], ["html", { open: "never" }], ["json", { outputFile: "test-results/results.json" }]]
+    : [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL,
-    trace: "on-first-retry",
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
     headless: true,
   },
-  projects: [
-    {
-      name: "chromium",
-      use: {
-        ...devices["Desktop Chrome"],
-      },
-    },
-  ],
-  webServer: {
-    command: `npx vite --host 127.0.0.1 --port ${port} --strictPort`,
-    url: `${baseURL}/tests/e2e/harness.html`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 30_000,
-  },
+  projects,
+  webServer: webServers,
 });
