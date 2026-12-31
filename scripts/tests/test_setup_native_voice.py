@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -406,7 +407,17 @@ class SetupNativeVoiceTests(unittest.TestCase):
         action = (ROOT / ".github/actions/setup-native-voice/action.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("shared-key: backend-arm64-v2", ci_rust)
+        shared_key_match = re.search(r"shared-key:\s*backend-arm64-v(\d+)\b", ci_rust)
+        self.assertIsNotNone(
+            shared_key_match,
+            "ci-rust.yml must define a versioned shared-key (backend-arm64-v<N>) for rust-cache",
+        )
+        assert shared_key_match is not None
+        self.assertGreaterEqual(
+            int(shared_key_match.group(1)),
+            2,
+            "rust-cache shared-key must stay >= v2 to avoid restoring legacy unisolated voice-native caches",
+        )
         self.assertIn("rm -rf apps/server-rust/target/voice-native", ci_rust)
         self.assertIn("path: .cache/voice-native", action)
         self.assertIn(

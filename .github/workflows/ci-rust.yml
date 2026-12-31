@@ -40,13 +40,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/server-rust -> target
-          shared-key: backend-arm64-v2
+          shared-key: backend-arm64-v3
           cache-on-failure: "true"
       - name: Cache instrumented LLVM coverage target (isolated from Cargo target)
         uses: actions/cache@v6
         with:
           path: packages/code-quality/.cache/rust-target
-          key: llvm-cov-target-0.9.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/server-rust/Cargo.lock', '.github/actions/setup-rust/action.yml', 'packages/code-quality/scripts/coverage-tools/rust.sh') }}
+          key: llvm-cov-target-0.9.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/server-rust/Cargo.toml', 'apps/server-rust/Cargo.lock', '.github/actions/setup-rust/action.yml', 'packages/code-quality/scripts/coverage-tools/rust.sh') }}
           restore-keys: |
             llvm-cov-target-0.9.4-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache cargo-llvm-cov binary

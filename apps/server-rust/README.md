@@ -27,6 +27,29 @@ cargo test --all-targets --all-features
 cargo build --release --locked
 ```
 
+## Limpeza segura de artefatos de compilação
+
+Use os mecanismos nativos do Cargo com `--profile` ou `--target-dir` para liberar espaço sem apagar `target/voice-native` nem os dados em `data/` (banco SQLite, modelos de IA, sons, vídeos e identidade):
+
+```bash
+cd apps/server-rust
+
+# Simular limpeza (dry-run)
+cargo clean --profile dev --dry-run
+
+# Limpar apenas artefatos de desenvolvimento/testes (dev e test compartilham target/debug)
+cargo clean --profile dev
+
+# Limpar apenas artefatos de release ou documentação
+cargo clean --profile release
+cargo clean --doc
+
+# Limpar apenas o target isolado de cobertura LLVM
+cargo clean --target-dir ../../packages/code-quality/.cache/rust-target
+```
+
+Não execute `cargo clean` sem `--profile` dentro de `apps/server-rust`, pois isso remove também `target/voice-native`. Após limpar o profile `debug`, gere novamente o binário E2E com `npm run test:e2e:prepare` na raiz caso utilize `E2E_NO_CARGO_BUILD=1`.
+
 ## Execução Local
 
 ```bash

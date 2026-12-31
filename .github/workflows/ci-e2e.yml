@@ -37,7 +37,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/server-rust -> target
-          shared-key: e2e-backend-x64-v1
+          shared-key: e2e-backend-x64-v2
           cache-on-failure: "true"
       - name: Install Node dependencies
         run: npm ci
