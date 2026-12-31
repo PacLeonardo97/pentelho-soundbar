@@ -107,20 +107,20 @@ def deploy(ssh, repository, new, report=None):
     if any(not value.get("revision") for value in previous.values()):
         promotion = load("promote-image-pair")
         indexes = [promotion.inspect(previous[service]["image"], subprocess.run, require_index=True) for service in ("teamspeak-soundbot-server", "teamspeak-soundbot-web")]
-        revision = indexes[0].get("annotations", {}).get("org.opencontainers.image.revision", "")
-        promotion.verifier.verify(indexes, revision)
+        revisions = [idx.get("annotations", {}).get("org.opencontainers.image.revision", "") for idx in indexes]
+        promotion.verifier.verify(indexes, revisions)
         previous = {service: dict(value) for service, value in previous.items()}
-        for service in previous:
-            if previous[service].get("revision") not in {None, revision}:
+        for service, rev in zip(("teamspeak-soundbot-server", "teamspeak-soundbot-web"), revisions):
+            if previous[service].get("revision") not in {None, rev}:
                 raise RuntimeError("running_revision_metadata_conflict")
-            previous[service]["revision"] = revision
+            previous[service]["revision"] = rev
     report["previous"] = previous
     report["previous_preserved"] = snapshot.get("previous_preserved", True)
-    revision = next(iter(previous.values()))["revision"]
     if previous != new:
         promotion = load("promote-image-pair")
         pair = [promotion.inspect(previous[s]["image"], subprocess.run, require_index=True) for s in ("teamspeak-soundbot-server", "teamspeak-soundbot-web")]
-        promotion.verifier.verify(pair, revision)
+        prev_revisions = [previous[s]["revision"] for s in ("teamspeak-soundbot-server", "teamspeak-soundbot-web")]
+        promotion.verifier.verify(pair, prev_revisions)
         timed("protect_rollback_images", lambda: promotion.protect_pair(repository, pair, "rollback"))
     try:
         response = timed("remote_apply", lambda: ssh.execute({"phase": "apply", "new": new, "expected_previous": previous, "transaction_id": transaction_id, "registry": registry}))
@@ -154,11 +154,17 @@ def main():
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise RuntimeError("invalid_revision")
         new = {}
-        for service, variable, suffix in (("teamspeak-soundbot-server", "BACKEND_IMAGE", "backend"), ("teamspeak-soundbot-web", "FRONTEND_IMAGE", "frontend")):
+        for service, variable, rev_var, suffix in (
+            ("teamspeak-soundbot-server", "BACKEND_IMAGE", "BACKEND_REVISION", "backend"),
+            ("teamspeak-soundbot-web", "FRONTEND_IMAGE", "FRONTEND_REVISION", "frontend"),
+        ):
             reference = os.environ[variable]
+            service_rev = os.environ.get(rev_var) or revision
+            if not re.fullmatch(r"[0-9a-f]{40}", service_rev):
+                raise RuntimeError("invalid_revision")
             if not re.fullmatch(re.escape(f"ghcr.io/{repository.lower()}-{suffix}@sha256:") + r"[0-9a-f]{64}", reference):
                 raise RuntimeError("immutable_image_pair_required")
-            new[service] = {"image": reference, "revision": revision}
+            new[service] = {"image": reference, "revision": service_rev}
         report["new"] = new
         at = time.monotonic()
         connectivity(os.environ["PI_HOST"])

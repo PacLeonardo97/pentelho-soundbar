@@ -27,10 +27,20 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+      packages: read
+    outputs:
+      deploy_backend: ${{ steps.changes.outputs.deploy_backend }}
+      deploy_frontend: ${{ steps.changes.outputs.deploy_frontend }}
+      services_json: ${{ steps.changes.outputs.services_json }}
+      build_matrix: ${{ steps.changes.outputs.build_matrix }}
+      prod_backend_sha: ${{ steps.changes.outputs.prod_backend_sha }}
+      prod_frontend_sha: ${{ steps.changes.outputs.prod_frontend_sha }}
+      change_reason: ${{ steps.changes.outputs.reason }}
     steps:
       - name: Checkout authorization helpers
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify caller and current revision
         env:
@@ -53,6 +63,56 @@ jobs:
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           test "$current" = "$GITHUB_SHA"
           python3 -B scripts/authorize-production.py
+      - name: Set up Docker Buildx for production revision lookup
+        uses: docker/setup-buildx-action@v4
+      - name: Log in to GitHub Container Registry (read-only lookup)
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Detect affected production services since last deployed revision
+        id: changes
+        run: |
+          set -euo pipefail
+          inspect_tag_meta() {
+            local image="ghcr.io/${GITHUB_REPOSITORY,,}-$1:$2"
+            docker buildx imagetools inspect --raw "$image" 2>/dev/null | python3 -B -c 'import hashlib,json,re,sys; b=sys.stdin.buffer.read(); d=json.loads(b) if b else {}; r=d.get("annotations",{}).get("org.opencontainers.image.revision",""); print(f"{r} sha256:{hashlib.sha256(b).hexdigest()}") if re.fullmatch(r"[0-9a-f]{40}",r) else None'
+          }
+
+          read -r prod_backend_sha prod_backend_digest <<< "$(inspect_tag_meta backend production || true)"
+          read -r prod_frontend_sha prod_frontend_digest <<< "$(inspect_tag_meta frontend production || true)"
+          read -r latest_backend_sha latest_backend_digest <<< "$(inspect_tag_meta backend latest || true)"
+          read -r latest_frontend_sha latest_frontend_digest <<< "$(inspect_tag_meta frontend latest || true)"
+
+          {
+            echo "prod_backend_sha=${prod_backend_sha:-}"
+            echo "prod_frontend_sha=${prod_frontend_sha:-}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            python3 -B scripts/classify-changes.py --mode cd --force-full
+            exit 0
+          fi
+
+          # Conservative divergence check: if :latest and :production differ or either
+          # deployed revision is not an ancestor of HEAD (partial/failed/rolled-back deploy),
+          # fall back to building and deploying both services.
+          diverged_flag=()
+          if [[ -z "${prod_backend_sha:-}" || -z "${prod_frontend_sha:-}" ]]; then
+            diverged_flag=(--diverged)
+          elif [[ "${prod_backend_digest:-}" != "${latest_backend_digest:-}" || "${prod_frontend_digest:-}" != "${latest_frontend_digest:-}" ]]; then
+            diverged_flag=(--diverged)
+          elif ! git merge-base --is-ancestor "$prod_backend_sha" "$GITHUB_SHA" 2>/dev/null \
+            || ! git merge-base --is-ancestor "$prod_frontend_sha" "$GITHUB_SHA" 2>/dev/null; then
+            diverged_flag=(--diverged)
+          fi
+
+          python3 -B scripts/classify-changes.py --mode cd \
+            --backend-base "${prod_backend_sha:-}" \
+            --frontend-base "${prod_frontend_sha:-}" \
+            --head "$GITHUB_SHA" \
+            "${diverged_flag[@]}"
 
   build:
     permissions:
@@ -64,23 +124,15 @@ jobs:
     name: Build ${{ matrix.service }} (${{ matrix.arch }})
     if: >-
       ${{ needs.authorize-deploy.result == 'success' &&
+          (needs.authorize-deploy.outputs.deploy_backend == 'true' ||
+           needs.authorize-deploy.outputs.deploy_frontend == 'true') &&
           github.workflow_ref == format('{0}/.github/workflows/cd.yml@refs/heads/main', github.repository) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        service: [backend, frontend]
-        arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-          - service: backend
-            dockerfile: apps/server-rust/Dockerfile
-          - service: frontend
-            dockerfile: apps/web/Dockerfile
+        include: ${{ fromJSON(needs.authorize-deploy.outputs.build_matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -155,9 +207,16 @@ jobs:
     outputs:
       backend: ${{ steps.pair.outputs.backend }}
       frontend: ${{ steps.pair.outputs.frontend }}
+      backend_sha: ${{ steps.pair.outputs.backend_sha }}
+      frontend_sha: ${{ steps.pair.outputs.frontend_sha }}
       report: ${{ steps.pair.outputs.report }}
     name: Publish matching multiarch pair
-    needs: build
+    needs: [authorize-deploy, build]
+    if: >-
+      ${{ needs.authorize-deploy.result == 'success' &&
+          (needs.authorize-deploy.outputs.deploy_backend == 'true' ||
+           needs.authorize-deploy.outputs.deploy_frontend == 'true') &&
+          needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -197,33 +256,62 @@ jobs:
 
           echo "Current main revision verified: $GITHUB_SHA"
 
-      - name: Assemble both SHAs before promoting latest
+      - name: Assemble affected SHAs and preserve unchanged production service before promoting latest
         id: pair
         env:
           DIGEST_DIR: ${{ runner.temp }}/digests
+          DEPLOY_BACKEND: ${{ needs.authorize-deploy.outputs.deploy_backend }}
+          DEPLOY_FRONTEND: ${{ needs.authorize-deploy.outputs.deploy_frontend }}
+          PROD_BACKEND_SHA: ${{ needs.authorize-deploy.outputs.prod_backend_sha }}
+          PROD_FRONTEND_SHA: ${{ needs.authorize-deploy.outputs.prod_frontend_sha }}
         run: |
           set -euo pipefail
+          declare -A service_sha
           for service in backend frontend; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}-${service}"
-            amd64=$(cat "$DIGEST_DIR/${service}-amd64")
-            arm64=$(cat "$DIGEST_DIR/${service}-arm64")
-            [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
-            docker buildx imagetools create --tag "$image:$GITHUB_SHA" \
-              --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-              "$image@$amd64" "$image@$arm64"
-            docker buildx imagetools inspect --raw "$image:$GITHUB_SHA" > "$DIGEST_DIR/${service}-index.json"
+            if [[ "$service" == "backend" ]]; then
+              should_build="$DEPLOY_BACKEND"
+              reused_sha="$PROD_BACKEND_SHA"
+            else
+              should_build="$DEPLOY_FRONTEND"
+              reused_sha="$PROD_FRONTEND_SHA"
+            fi
+
+            if [[ "$should_build" == "true" ]]; then
+              amd64=$(cat "$DIGEST_DIR/${service}-amd64")
+              arm64=$(cat "$DIGEST_DIR/${service}-arm64")
+              [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
+              docker buildx imagetools create --tag "$image:$GITHUB_SHA" \
+                --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+                "$image@$amd64" "$image@$arm64"
+              service_sha[$service]="$GITHUB_SHA"
+            else
+              [[ "$reused_sha" =~ ^[0-9a-f]{40}$ ]]
+              service_sha[$service]="$reused_sha"
+            fi
+            docker buildx imagetools inspect --raw "$image:${service_sha[$service]}" > "$DIGEST_DIR/${service}-index.json"
           done
-          python3 -B scripts/verify-image-pair.py --sha "$GITHUB_SHA" \
+
+          BACKEND_SHA="${service_sha[backend]}"
+          FRONTEND_SHA="${service_sha[frontend]}"
+          {
+            echo "backend_sha=${BACKEND_SHA}"
+            echo "frontend_sha=${FRONTEND_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+          python3 -B scripts/verify-image-pair.py \
+            --backend-sha "$BACKEND_SHA" --frontend-sha "$FRONTEND_SHA" \
             "$DIGEST_DIR/backend-index.json" "$DIGEST_DIR/frontend-index.json"
-          backend="ghcr.io/${GITHUB_REPOSITORY,,}-backend:$GITHUB_SHA"
-          frontend="ghcr.io/${GITHUB_REPOSITORY,,}-frontend:$GITHUB_SHA"
+          backend="ghcr.io/${GITHUB_REPOSITORY,,}-backend:${BACKEND_SHA}"
+          frontend="ghcr.io/${GITHUB_REPOSITORY,,}-frontend:${FRONTEND_SHA}"
           docker pull --platform linux/amd64 "$backend"
           docker pull --platform linux/amd64 "$frontend"
           python3 -B scripts/smoke-container-images.py --image "$backend" \
             --frontend-image "$frontend" --service backend --architecture amd64 \
             --report "$RUNNER_TEMP/paired-runtime.json"
           python3 -B scripts/promote-image-pair.py --repository "$GITHUB_REPOSITORY" \
-            --sha "$GITHUB_SHA" --tag latest
+            --sha "$GITHUB_SHA" --backend-sha "$BACKEND_SHA" --frontend-sha "$FRONTEND_SHA" \
+            --tag latest
 
       - name: Upload paired runtime verification
         if: ${{ always() }}
@@ -283,6 +371,8 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BACKEND_IMAGE: ${{ needs.publish.outputs.backend }}
           FRONTEND_IMAGE: ${{ needs.publish.outputs.frontend }}
+          BACKEND_REVISION: ${{ needs.publish.outputs.backend_sha }}
+          FRONTEND_REVISION: ${{ needs.publish.outputs.frontend_sha }}
           PI_HOST: ${{ secrets.PI_HOST }}
           PI_USER: ${{ secrets.PI_USER }}
           PI_SSH_KEY: ${{ secrets.PI_SSH_KEY }}
@@ -293,7 +383,10 @@ jobs:
         id: production
         run: |
           python3 -B scripts/promote-image-pair.py --repository "$GITHUB_REPOSITORY" \
-            --sha "$GITHUB_SHA" --tag production
+            --sha "$GITHUB_SHA" \
+            --backend-sha "${{ needs.publish.outputs.backend_sha }}" \
+            --frontend-sha "${{ needs.publish.outputs.frontend_sha }}" \
+            --tag production
 
   retention:
     name: Retain latest and two rollback pairs

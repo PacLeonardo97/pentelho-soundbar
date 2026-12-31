@@ -42,8 +42,13 @@ class ContainerPolicyTests(unittest.TestCase):
 
     def test_workflow_publishes_pair_before_deploy_and_retains_after_health_gate(self):
         workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
-        self.assertIn("service: [backend, frontend]", workflow)
-        self.assertIn("arch: [amd64, arm64]", workflow)
+        self.assertIn("include: ${{ fromJSON(needs.authorize-deploy.outputs.build_matrix) }}", workflow)
+        self.assertIn("scripts/classify-changes.py --mode cd", workflow)
+        classifier_src = (ROOT / "scripts/classify-changes.py").read_text()
+        self.assertIn('"amd64"', classifier_src)
+        self.assertIn('"arm64"', classifier_src)
+        self.assertIn('"backend": "apps/server-rust/Dockerfile"', classifier_src)
+        self.assertIn('"frontend": "apps/web/Dockerfile"', classifier_src)
         self.assertIn("group: deploy-raspberry-pi", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("needs: [authorize-deploy, publish, deploy]", workflow)

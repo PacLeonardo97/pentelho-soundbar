@@ -1,6 +1,23 @@
 name: CI - Artifacts
 "on":
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      has_backend:
+        type: boolean
+        required: false
+        default: true
+      has_frontend:
+        type: boolean
+        required: false
+        default: true
+      has_python:
+        type: boolean
+        required: false
+        default: true
+      has_cpp:
+        type: boolean
+        required: false
+        default: true
 permissions:
   contents: read
 jobs:
@@ -14,21 +31,25 @@ jobs:
       - name: setup-python
         uses: ./.github/actions/setup-python
       - name: Download intermediate rust report
+        if: ${{ inputs.has_backend }}
         uses: actions/download-artifact@v8
         with:
           name: intermediate-rust-${{ github.sha }}
           path: packages/code-quality/.cache/reports
       - name: Download intermediate cpp report
+        if: ${{ inputs.has_cpp }}
         uses: actions/download-artifact@v8
         with:
           name: intermediate-cpp-${{ github.sha }}
           path: packages/code-quality/.cache/reports
       - name: Download intermediate frontend report
+        if: ${{ inputs.has_frontend }}
         uses: actions/download-artifact@v8
         with:
           name: intermediate-frontend-${{ github.sha }}
           path: packages/code-quality/.cache/reports
       - name: Download intermediate python report
+        if: ${{ inputs.has_python }}
         uses: actions/download-artifact@v8
         with:
           name: intermediate-python-${{ github.sha }}
@@ -37,6 +58,7 @@ jobs:
         working-directory: .
         run: python3 packages/code-quality/scripts/coverage-tools/normalize.py
       - name: Prepare backend quality artifacts
+        if: ${{ inputs.has_backend || inputs.has_cpp }}
         working-directory: .
         shell: bash
         run: |
@@ -44,11 +66,17 @@ jobs:
 
           reports=packages/code-quality/.cache/reports
           target="$RUNNER_TEMP/quality-backend"
-
           mkdir "$target"
 
-          cp "$reports/rust.lcov" "$target/"
-          cp "$reports/cppcheck.xml" "$target/"
+          report_args=()
+          if [[ "${{ inputs.has_backend }}" == "true" ]]; then
+            cp "$reports/rust.lcov" "$target/"
+            report_args+=("rust.lcov")
+          fi
+          if [[ "${{ inputs.has_cpp }}" == "true" ]]; then
+            cp "$reports/cppcheck.xml" "$target/"
+            report_args+=("cppcheck.xml")
+          fi
 
           python3 packages/code-quality/scripts/coverage-tools/report-manifest.py create \
             --directory "$target" \
@@ -58,8 +86,9 @@ jobs:
             --sha "$GITHUB_SHA" \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --reports rust.lcov cppcheck.xml
+            --reports "${report_args[@]}"
       - name: Upload backend quality artifacts
+        if: ${{ inputs.has_backend || inputs.has_cpp }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: quality-backend-${{ github.sha }}-${{ github.run_attempt }}
@@ -67,17 +96,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Prepare frontend quality artifacts
+        if: ${{ inputs.has_frontend || inputs.has_python }}
         shell: bash
         run: |
           set -euo pipefail
 
           reports=packages/code-quality/.cache/reports
           target="$RUNNER_TEMP/quality-frontend"
-
           mkdir "$target"
 
-          cp "$reports/frontend.lcov" "$target/"
-          cp "$reports/python.xml" "$target/"
+          report_args=()
+          if [[ "${{ inputs.has_frontend }}" == "true" ]]; then
+            cp "$reports/frontend.lcov" "$target/"
+            report_args+=("frontend.lcov")
+          fi
+          if [[ "${{ inputs.has_python }}" == "true" ]]; then
+            cp "$reports/python.xml" "$target/"
+            report_args+=("python.xml")
+          fi
 
           python3 packages/code-quality/scripts/coverage-tools/report-manifest.py create \
             --directory "$target" \
@@ -87,8 +123,9 @@ jobs:
             --sha "$GITHUB_SHA" \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --reports frontend.lcov python.xml
+            --reports "${report_args[@]}"
       - name: Upload frontend quality artifacts
+        if: ${{ inputs.has_frontend || inputs.has_python }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: quality-frontend-${{ github.sha }}-${{ github.run_attempt }}
