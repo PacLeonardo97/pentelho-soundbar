@@ -413,7 +413,13 @@ pub async fn get_voice_engine_providers(
             ),
             None => CommercialTtsAdapter::disabled(kind),
         };
-        list.push(adapter.health());
+        let health = adapter.health();
+
+        if !list.iter().any(|existing| {
+            existing.category == health.category && existing.provider_id == health.provider_id
+        }) {
+            list.push(health);
+        }
     }
     Json(
         list.into_iter()
