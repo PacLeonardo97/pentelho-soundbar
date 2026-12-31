@@ -361,10 +361,8 @@ def classify_cd(
             "reason": reason,
         }
 
-    b_from_b, f_from_b, r_b = classify_cd_files(backend_files)
-    b_from_f, f_from_f, r_f = classify_cd_files(frontend_files)
-    deploy_backend = b_from_b or b_from_f
-    deploy_frontend = f_from_b or f_from_f
+    deploy_backend, _, r_b = classify_cd_files(backend_files)
+    _, deploy_frontend, r_f = classify_cd_files(frontend_files)
 
     services = []
     if deploy_backend:

@@ -219,7 +219,7 @@ def transaction(config, *, phase, report=None):
             if new == old:
                 report["result"] = "already_current"
             else:
-                changed = [s for s in SERVICES if new[s]["image"] != old[s]["image"]] or list(SERVICES)
+                changed = [s for s in SERVICES if new[s] != old[s]] or list(SERVICES)
                 report["changed_services"] = changed
                 # Pull only changed service images before touching any running container.
                 stage("pull", lambda: [docker("pull", new[s]["image"], timeout=240) for s in changed])

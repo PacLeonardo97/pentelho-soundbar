@@ -196,6 +196,26 @@ class SelectiveCDClassificationTests(unittest.TestCase):
             self.assertEqual(out["deploy_backend"], "true")
             self.assertEqual(out["deploy_frontend"], "false")
 
+    def test_per_service_base_revisions_avoid_redundant_rebuilds_while_keeping_shared(self):
+        # Backend diff since C0 contains historical frontend change (already deployed at C1) + new backend change (C2);
+        # Frontend diff since C1 contains only the new backend change (C2).
+        out = classifier.classify_cd(
+            backend_files=["apps/web/src/already_deployed.tsx", "apps/server-rust/src/main.rs"],
+            frontend_files=["apps/server-rust/src/main.rs"],
+        )
+        self.assertEqual(out["deploy_backend"], "true")
+        self.assertEqual(out["deploy_frontend"], "false")
+        self.assertEqual(out["services_json"], '["backend"]')
+
+        # Shared change since both deployed revisions triggers both services
+        shared_out = classifier.classify_cd(
+            backend_files=["apps/web/src/already_deployed.tsx", "packages/shared/src/ws.ts"],
+            frontend_files=["packages/shared/src/ws.ts"],
+        )
+        self.assertEqual(shared_out["deploy_backend"], "true")
+        self.assertEqual(shared_out["deploy_frontend"], "true")
+        self.assertEqual(shared_out["services_json"], '["backend","frontend"]')
+
 
 class SelectiveContainerDeployAndReportTests(unittest.TestCase):
     def test_deploy_production_updates_only_changed_container(self):
@@ -279,6 +299,89 @@ class SelectiveContainerDeployAndReportTests(unittest.TestCase):
                 restarted_services,
                 ["teamspeak-soundbot-web"],
                 "unchanged backend container must not be restarted",
+            )
+
+    def test_deploy_production_reconciles_drifted_running_container_conservatively(self):
+        stale_sha = "0" * 40
+        prod_sha = "a" * 40
+        new_sha = "b" * 40
+        stale_be = f"ghcr.io/owner/repo-backend@sha256:{'0' * 64}"
+        prod_be = f"ghcr.io/owner/repo-backend@sha256:{'1' * 64}"
+        old_fe = f"ghcr.io/owner/repo-frontend@sha256:{'2' * 64}"
+        new_fe = f"ghcr.io/owner/repo-frontend@sha256:{'3' * 64}"
+
+        # Real running Pi state drifted on backend (stale_be instead of prod_be)
+        running = {
+            "teamspeak-soundbot-server": {"image": stale_be, "revision": stale_sha},
+            "teamspeak-soundbot-web": {"image": old_fe, "revision": prod_sha},
+        }
+        desired = {
+            "teamspeak-soundbot-server": {"image": prod_be, "revision": prod_sha},
+            "teamspeak-soundbot-web": {"image": new_fe, "revision": new_sha},
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            compose_file = folder / "docker-compose.yml"
+            compose_file.write_text("services: {}\n")
+            current = {k: dict(v) for k, v in running.items()}
+            restarted: list[str] = []
+
+            def fake_docker(*args, **_kwargs):
+                if args[:2] == ("ps", "-aq"):
+                    svc = next(
+                        a.split("com.docker.compose.service=")[1]
+                        for a in args
+                        if "com.docker.compose.service=" in a
+                    )
+                    return f"cid-{svc}"
+                if args[0] == "inspect":
+                    svc = args[1].replace("cid-", "")
+                    return json.dumps(
+                        [
+                            {
+                                "Config": {
+                                    "Image": current[svc]["image"],
+                                    "Labels": {
+                                        "com.docker.compose.project": "soundbar",
+                                        "com.docker.compose.project.working_dir": str(folder),
+                                        "com.docker.compose.project.config_files": str(compose_file),
+                                        "org.opencontainers.image.revision": current[svc]["revision"],
+                                    },
+                                },
+                                "Image": current[svc]["image"],
+                                "State": {"Running": True, "Health": {"Status": "healthy"}},
+                            }
+                        ]
+                    )
+                if args[:2] == ("image", "inspect"):
+                    img = args[2]
+                    rev = new_sha if img == new_fe else (prod_sha if img == prod_be else stale_sha)
+                    return json.dumps(
+                        [{"Config": {"Labels": {"org.opencontainers.image.revision": rev}, "ExposedPorts": {"81/tcp": {}}}}]
+                    )
+                if args[0] == "pull":
+                    return ""
+                if args[0] == "compose":
+                    up_idx = args.index("up")
+                    services = [a for a in args[up_idx:] if a in remote_deploy.SERVICES]
+                    restarted.extend(services)
+                    for s in services:
+                        current[s] = dict(desired[s])
+                    return ""
+                raise AssertionError(f"Unexpected docker call: {args}")
+
+            with patch.object(remote_deploy, "docker", side_effect=fake_docker):
+                report = remote_deploy.transaction(
+                    {"new": desired, "expected_previous": running, "transaction_id": "tx-drift"},
+                    phase="apply",
+                )
+
+            self.assertEqual(report["result"], "success")
+            self.assertEqual(
+                set(restarted),
+                {"teamspeak-soundbot-server", "teamspeak-soundbot-web"},
+                "drifted backend container must be reconciled alongside frontend",
             )
 
     def test_cd_report_renders_skipped_when_no_runtime_changes(self):
@@ -508,6 +611,72 @@ class IndependentRevisionPromotionAndRetentionTests(unittest.TestCase):
         client.mutate_prod_on_first_read = False
         retention.execute(pkgs, [inv_be, inv_fe], report)
         self.assertEqual(len(client.deleted), 4)
+
+    def test_transition_from_independent_ab_to_unified_cc_and_rollback(self):
+        sha_a = "1" * 40
+        sha_b = "2" * 40
+        sha_c = "3" * 40
+        old_be = self._make_index(sha_a, "a")
+        old_fe = self._make_index(sha_b, "b")
+        new_be = self._make_index(sha_c, "c")
+        new_fe = self._make_index(sha_c, "d")
+
+        def make_store():
+            return {
+                f"ghcr.io/owner/repo-backend:{sha_c}": new_be,
+                f"ghcr.io/owner/repo-frontend:{sha_c}": new_fe,
+                f"ghcr.io/owner/repo-backend@{old_be['digest']}": old_be,
+                f"ghcr.io/owner/repo-frontend@{old_fe['digest']}": old_fe,
+                f"ghcr.io/owner/repo-backend@{new_be['digest']}": new_be,
+                f"ghcr.io/owner/repo-frontend@{new_fe['digest']}": new_fe,
+                "ghcr.io/owner/repo-backend:latest": old_be,
+                "ghcr.io/owner/repo-frontend:latest": old_fe,
+            }
+
+        # 1. Clean transition: [A, B] -> [C, C]
+        store_ok = make_store()
+
+        def run_ok(cmd, **_kwargs):
+            if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                ref = cmd[5] if cmd[4] == "--raw" else cmd[4]
+                if ref not in store_ok:
+                    return subprocess.CompletedProcess(cmd, 1, "", "404 Not Found")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(store_ok[ref]), "")
+            if cmd[:4] == ["docker", "buildx", "imagetools", "create"]:
+                store_ok[cmd[cmd.index("--tag") + 1]] = store_ok[cmd[-1]]
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        promoted = promotion.promote("owner/repo", sha_c, "latest", run=run_ok)
+        self.assertEqual([r["digest"] for r in promoted], [new_be["digest"], new_fe["digest"]])
+        self.assertEqual(store_ok["ghcr.io/owner/repo-backend:recovery-latest"]["digest"], old_be["digest"])
+        self.assertEqual(store_ok["ghcr.io/owner/repo-frontend:recovery-latest"]["digest"], old_fe["digest"])
+
+        # 2. Failure mid-promotion: [A, B] -> [C, C] fails on frontend and rolls back to [A, B]
+        store_fail = make_store()
+        failed_once = {"hit": False}
+
+        def run_fail(cmd, **_kwargs):
+            if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                ref = cmd[5] if cmd[4] == "--raw" else cmd[4]
+                if ref not in store_fail:
+                    return subprocess.CompletedProcess(cmd, 1, "", "404 Not Found")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(store_fail[ref]), "")
+            if cmd[:4] == ["docker", "buildx", "imagetools", "create"]:
+                target = cmd[cmd.index("--tag") + 1]
+                source = cmd[-1]
+                if target == "ghcr.io/owner/repo-frontend:latest" and source.endswith(new_fe["digest"]) and not failed_once["hit"]:
+                    failed_once["hit"] = True
+                    return subprocess.CompletedProcess(cmd, 1, "", "simulated failure")
+                store_fail[target] = store_fail[source]
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with self.assertRaisesRegex(promotion.PromotionError, "previous service digests restored"):
+            promotion.promote("owner/repo", sha_c, "latest", run=run_fail)
+
+        self.assertEqual(store_fail["ghcr.io/owner/repo-backend:latest"]["digest"], old_be["digest"])
+        self.assertEqual(store_fail["ghcr.io/owner/repo-frontend:latest"]["digest"], old_fe["digest"])
 
 
 if __name__ == "__main__":

@@ -121,8 +121,7 @@ def deploy(ssh, repository, new, report=None):
         pair = [promotion.inspect(previous[s]["image"], subprocess.run, require_index=True) for s in ("teamspeak-soundbot-server", "teamspeak-soundbot-web")]
         prev_revisions = [previous[s]["revision"] for s in ("teamspeak-soundbot-server", "teamspeak-soundbot-web")]
         promotion.verifier.verify(pair, prev_revisions)
-        protect_kwargs = {"allow_independent": True} if len(set(prev_revisions)) != 1 else {}
-        timed("protect_rollback_images", lambda: promotion.protect_pair(repository, pair, "rollback", **protect_kwargs))
+        timed("protect_rollback_images", lambda: promotion.protect_pair(repository, pair, "rollback"))
     try:
         response = timed("remote_apply", lambda: ssh.execute({"phase": "apply", "new": new, "expected_previous": previous, "transaction_id": transaction_id, "registry": registry}))
         if response["result"] not in {"success", "already_current"}:

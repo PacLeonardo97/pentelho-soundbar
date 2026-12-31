@@ -77,10 +77,7 @@ jobs:
           set -euo pipefail
           inspect_tag_meta() {
             local image="ghcr.io/${GITHUB_REPOSITORY,,}-$1:$2"
-            local raw
-            if raw=$(docker buildx imagetools inspect --raw "$image" 2>/dev/null); then
-              python3 -B -c 'import hashlib,json,re,sys; b=sys.stdin.buffer.read(); r=json.loads(b).get("annotations",{}).get("org.opencontainers.image.revision",""); print(f"{r} sha256:{hashlib.sha256(b).hexdigest()}") if re.fullmatch(r"[0-9a-f]{40}",r) else None' <<< "$raw"
-            fi
+            docker buildx imagetools inspect --raw "$image" 2>/dev/null | python3 -B -c 'import hashlib,json,re,sys; b=sys.stdin.buffer.read(); d=json.loads(b) if b else {}; r=d.get("annotations",{}).get("org.opencontainers.image.revision",""); print(f"{r} sha256:{hashlib.sha256(b).hexdigest()}") if re.fullmatch(r"[0-9a-f]{40}",r) else None'
           }
 
           read -r prod_backend_sha prod_backend_digest <<< "$(inspect_tag_meta backend production || true)"
