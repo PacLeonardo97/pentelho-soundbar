@@ -53,11 +53,3 @@ All backend features and refactors MUST follow these permanent observability rul
    - Do not silently discard meaningful errors with `let _ = ...` or `.ok()` on persistence, audio/voice, or subprocess boundaries; log recoverable errors at `WARN` with context and correlation IDs.
 4. **Honest engine lifecycle states**:
    - Differentiate `unavailable`, `installed`, `validated`, `loaded`, `operational`, and `failed` states; never report an STT/TTS engine as operational solely because a model file exists on disk.
-
-## Build Artifact and Storage Retention Rules
-
-- Maintain `debug = "line-tables-only"` in `[profile.dev]` and `[profile.test]` (keeping `incremental = true` by default) to minimize DWARF bloat across `.rlib`, `.rcgu.o`, and integration test binaries without degrading backtraces or `cargo llvm-cov`.
-- Do not modify `[profile.release]` (`lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"`) for local disk-saving experiments.
-- Never execute bare `cargo clean` inside `apps/server-rust` (it would erase `target/voice-native`); use `cargo clean --profile dev`, `cargo clean --profile release`, `cargo clean --doc`, or the root `npm run storage:clean*` commands.
-- After cleaning `debug` or `release`, regenerate `.cache/e2e-backend-manifest.json` via `npm run test:e2e:prepare` before running Playwright with `E2E_NO_CARGO_BUILD=1`.
-- Never share a single `CARGO_TARGET_DIR` across worktrees with different revisions, toolchains, features, or concurrent builds unless explicitly isolated and synchronized.
