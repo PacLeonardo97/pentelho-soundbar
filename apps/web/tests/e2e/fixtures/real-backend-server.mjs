@@ -20,6 +20,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { verifyPrecompiledBinaryContract } from "../../../../../scripts/e2e-backend-manifest.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../../..");
 const serverDir = path.join(repoRoot, "apps/server-rust");
@@ -107,58 +109,34 @@ function resolveTargetDir() {
   return metadata.target_directory;
 }
 
-function verifyPrecompiledBinary(candidatePath) {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit precompiled binary contract via E2E_BACKEND_BIN
-  if (!fs.existsSync(candidatePath)) {
-    throw new Error(`Precompiled E2E backend binary not found: ${candidatePath}`);
+function resolveExpectedGitSha() {
+  if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
+  try {
+    return execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repoRoot,
+      env: buildIsolatedEnv(),
+      encoding: "utf8",
+    }).trim();
+  } catch {
+    return undefined;
   }
-
-  fs.accessSync(candidatePath, fs.constants.X_OK);
-
-  const manifestFile = process.env.E2E_BACKEND_MANIFEST;
-  if (manifestFile) {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit manifest contract via E2E_BACKEND_MANIFEST
-    const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
-    if (manifest.platform !== process.platform || manifest.arch !== process.arch) {
-      throw new Error(
-        `Precompiled binary platform/arch mismatch: manifest=${manifest.platform}/${manifest.arch}, host=${process.platform}/${process.arch}`,
-      );
-    }
-
-    if (process.env.GITHUB_SHA && manifest.gitSha && manifest.gitSha !== process.env.GITHUB_SHA) {
-      throw new Error(
-        `Precompiled binary revision mismatch: manifest=${manifest.gitSha}, expected=${process.env.GITHUB_SHA}`,
-      );
-    }
-
-    const actualSha256 = crypto
-      .createHash("sha256")
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit precompiled binary contract
-      .update(fs.readFileSync(candidatePath))
-      .digest("hex");
-    if (manifest.sha256 && manifest.sha256 !== actualSha256) {
-      throw new Error(
-        `Precompiled binary SHA-256 mismatch: manifest=${manifest.sha256}, actual=${actualSha256}`,
-      );
-    }
-  }
-
-  binaryPath = candidatePath;
-  process.stdout.write(`[e2e-backend] Using verified precompiled binary: ${binaryPath}\n`);
 }
 
 function ensureUpToDateBinary() {
   const precompiled = process.env.E2E_BACKEND_BIN;
-  if (precompiled) {
-    verifyPrecompiledBinary(precompiled);
+  if (precompiled || process.env.E2E_NO_CARGO_BUILD === "1") {
+    verifyPrecompiledBinaryContract({
+      binaryPath: precompiled,
+      manifestPath: process.env.E2E_BACKEND_MANIFEST,
+      expectedProfile: cargoProfile,
+      expectedGitSha: resolveExpectedGitSha(),
+      expectedPlatform: process.platform,
+      expectedArch: process.arch,
+    });
+    binaryPath = precompiled;
+    process.stdout.write(`[e2e-backend] Using verified precompiled binary: ${binaryPath}\n`);
 
     return;
-  }
-
-  if (process.env.E2E_NO_CARGO_BUILD === "1") {
-    throw new Error(
-      "E2E_NO_CARGO_BUILD=1 is set, but E2E_BACKEND_BIN was not provided. Run `node scripts/prepare-e2e-backend.mjs` before launching Playwright.",
-    );
   }
 
   const targetDir = resolveTargetDir();

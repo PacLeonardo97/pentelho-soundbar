@@ -71,17 +71,18 @@ if (includeReal) {
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: "**/*.spec.ts",
+  outputDir: process.env.E2E_RESULTS_DIR || "test-results",
   fullyParallel: mode === "mocked",
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
-  workers: includeReal ? 1 : process.env.CI ? 2 : undefined,
+  workers: includeReal ? 1 : process.env.CI ? 2 : 3,
   timeout: mode === "soak" ? 3_700_000 : 60_000,
   expect: {
     timeout: 8_000,
   },
   reporter:
     process.env.E2E_BLOB_REPORT === "1"
-      ? [["list"], ["blob", { outputDir: "blob-report" }]]
+      ? [["list"], ["blob", { outputDir: process.env.E2E_BLOB_DIR || "blob-report" }]]
       : [
           ["list"],
           ["html", { open: "never", outputFolder: "playwright-report" }],

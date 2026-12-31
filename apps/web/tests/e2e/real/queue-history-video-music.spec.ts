@@ -37,93 +37,111 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
     expect(badVideo.status()).toBeGreaterThanOrEqual(400);
     expect(badVideo.status()).toBeLessThan(500);
 
-    // 2. Real MP4 video upload + UI rendering + real Web playback controls (play, pause, resume, seek, volume, stop)
-    if (media.mp4Buffer) {
-      const up = await page.request.post("/api/videos/upload", {
-        multipart: {
-          title: "E2E Sample Clip",
-          description: "Uploaded via real Playwright E2E",
-          file: {
-            name: "sample-video-2s.mp4",
-            mimeType: "video/mp4",
-            buffer: media.mp4Buffer,
-          },
+    // 2. Real MP4 video upload + UI rendering + real Web playback controls (unconditional assertions)
+    expect(media.mp4Buffer, "ffmpeg must generate deterministic MP4 fixture").not.toBeNull();
+
+    const mp4Buffer = media.mp4Buffer as Buffer;
+
+    const up = await page.request.post("/api/videos/upload", {
+      multipart: {
+        title: "E2E Sample Clip",
+        description: "Uploaded via real Playwright E2E",
+        file: {
+          name: "sample-video-2s.mp4",
+          mimeType: "video/mp4",
+          buffer: mp4Buffer,
         },
-      });
-      expect(up.ok(), `video upload failed: ${await up.text()}`).toBe(true);
+      },
+    });
+    expect(up.ok(), `video upload failed: ${await up.text()}`).toBe(true);
 
-      const video = (await up.json()) as { id: string; title: string };
+    const video = (await up.json()) as { id: string; title: string };
 
-      await page.goto("/videos");
-      await expect(page.getByText("E2E Sample Clip")).toBeVisible();
+    await page.goto("/videos");
+    await expect(page.getByText("E2E Sample Clip")).toBeVisible();
 
-      // Update title and verify persistence across reload
-      const patch = await page.request.patch(`/api/videos/${encodeURIComponent(video.id)}`, {
-        data: { title: "E2E Sample Clip Edited", description: "Updated" },
-      });
-      expect(patch.ok()).toBe(true);
-      await page.reload();
-      await expect(page.getByText("E2E Sample Clip Edited")).toBeVisible();
-      await page.waitForLoadState("networkidle");
+    // Update title and verify persistence across reload
+    const patch = await page.request.patch(`/api/videos/${encodeURIComponent(video.id)}`, {
+      data: { title: "E2E Sample Clip Edited", description: "Updated" },
+    });
+    expect(patch.ok()).toBe(true);
+    await page.reload();
+    await expect(page.getByText("E2E Sample Clip Edited")).toBeVisible();
+    await page.waitForLoadState("networkidle");
 
-      // Play uploaded local video on Web adapter (zero TeamSpeak viewers required)
-      const playVideo = await page.request.post("/api/videos/player/play", {
-        data: { provider: "local", videoId: video.id, target: "web" },
-      });
-      expect(playVideo.ok(), `play video failed: ${await playVideo.text()}`).toBe(true);
+    // Play uploaded local video on Web adapter (zero TeamSpeak viewers required)
+    const playVideo = await page.request.post("/api/videos/player/play", {
+      data: { provider: "local", videoId: video.id, target: "web" },
+    });
+    expect(playVideo.ok(), `play video failed: ${await playVideo.text()}`).toBe(true);
 
-      // Verify backend player status reflects the active video session (not just HTTP 200)
-      const playerStatusRes = await page.request.get("/api/videos/player?target=web");
-      expect(playerStatusRes.status()).toBe(200);
+    // Verify backend player status reflects the active seekable video session
+    const playerStatusRes = await page.request.get("/api/videos/player?target=web");
+    expect(playerStatusRes.status()).toBe(200);
 
-      const playerStatus = (await playerStatusRes.json()) as {
-        currentVideo?: { id?: string; title?: string } | null;
-        seekable?: boolean;
-      };
-      expect(playerStatus.currentVideo?.title ?? "").toContain("E2E Sample Clip");
+    const playerStatus = (await playerStatusRes.json()) as {
+      currentVideo?: { id?: string; title?: string } | null;
+      seekable?: boolean;
+      state?: string;
+    };
+    expect(playerStatus.currentVideo?.title ?? "").toContain("E2E Sample Clip");
+    expect(playerStatus.seekable).toBe(true);
 
-      // Verify real generated thumbnail bytes are served
-      const thumbRes = await page.request.get(
-        `/api/videos/${encodeURIComponent(video.id)}/thumbnail`,
-      );
-      if (thumbRes.status() === 200) {
-        expect((await thumbRes.body()).byteLength).toBeGreaterThan(100);
-      }
+    // Verify generated thumbnail is served unconditionally with non-empty image bytes
+    const thumbRes = await page.request.get(
+      `/api/videos/${encodeURIComponent(video.id)}/thumbnail`,
+    );
+    expect(thumbRes.status()).toBe(200);
+    expect((await thumbRes.body()).byteLength).toBeGreaterThan(100);
 
-      // Exercise real volume, pause, resume, conditional seek, and stop controls
-      expect(
-        (
-          await page.request.post("/api/videos/player/volume", {
-            data: { volume: 65, target: "web" },
-          })
-        ).ok(),
-      ).toBe(true);
-      expect(
-        (await page.request.post("/api/videos/player/pause", { data: { target: "web" } })).ok(),
-      ).toBe(true);
-      expect(
-        (await page.request.post("/api/videos/player/resume", { data: { target: "web" } })).ok(),
-      ).toBe(true);
-      if (playerStatus.seekable) {
-        const seekRes = await page.request.post("/api/videos/player/seek", {
-          data: { position: 0.5 },
-        });
-        expect(seekRes.ok(), `seek failed: ${await seekRes.text()}`).toBe(true);
-      }
+    // Exercise real volume, pause, resume, seek, and stop controls and verify observable state transitions
+    expect(
+      (
+        await page.request.post("/api/videos/player/volume", {
+          data: { volume: 65, target: "web" },
+        })
+      ).ok(),
+    ).toBe(true);
 
-      expect(
-        (await page.request.post("/api/videos/player/stop", { data: { target: "web" } })).ok(),
-      ).toBe(true);
+    const pausedRes = await page.request.post("/api/videos/player/pause", {
+      data: { target: "web" },
+    });
+    expect(pausedRes.ok()).toBe(true);
 
-      // Verify video history recorded the playback on Web target
-      const videoHistRes = await page.request.get("/api/history?page=1&limit=10&target=web");
-      expect(videoHistRes.status()).toBe(200);
+    const pausedStatus = (await pausedRes.json()) as { state?: string };
+    expect(pausedStatus.state?.toUpperCase()).toBe("PAUSED");
 
-      // Clean up uploaded video
-      expect((await page.request.delete(`/api/videos/${encodeURIComponent(video.id)}`)).ok()).toBe(
-        true,
-      );
-    }
+    const resumedRes = await page.request.post("/api/videos/player/resume", {
+      data: { target: "web" },
+    });
+    expect(resumedRes.ok()).toBe(true);
+
+    const resumedStatus = (await resumedRes.json()) as { state?: string };
+    expect(["PLAYING", "LOADING", "BUFFERING"]).toContain(resumedStatus.state?.toUpperCase());
+
+    const seekRes = await page.request.post("/api/videos/player/seek", {
+      data: { position: 0.5 },
+    });
+    expect(seekRes.ok(), `seek failed: ${await seekRes.text()}`).toBe(true);
+
+    const stoppedRes = await page.request.post("/api/videos/player/stop", {
+      data: { target: "web" },
+    });
+    expect(stoppedRes.ok()).toBe(true);
+
+    const afterStopStatus = (await (
+      await page.request.get("/api/videos/player?target=web")
+    ).json()) as { currentVideo?: unknown | null; state?: string };
+    expect(afterStopStatus.currentVideo ?? null).toBeNull();
+
+    // Verify video history recorded the playback on Web target
+    const videoHistRes = await page.request.get("/api/history?page=1&limit=10&target=web");
+    expect(videoHistRes.status()).toBe(200);
+
+    // Clean up uploaded video
+    expect((await page.request.delete(`/api/videos/${encodeURIComponent(video.id)}`)).ok()).toBe(
+      true,
+    );
 
     // 3. Playlists CRUD persists in real SQLite
     const createPl = await page.request.post("/api/music/playlists", {
@@ -180,7 +198,7 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
     const soundB = (await upB.json()) as { id: number };
 
     try {
-      // Enqueue two items on TeamSpeak and one on Discord (adapters not connected, so items stay queued deterministically)
+      // Enqueue 3 items on TeamSpeak (1 active + 2 pending in queue) and 1 on Discord
       expect(
         (
           await page.request.post("/api/playback/play", {
@@ -192,6 +210,13 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
         (
           await page.request.post("/api/playback/play", {
             data: { soundId: soundB.id, target: "teamspeak" },
+          })
+        ).ok(),
+      ).toBe(true);
+      expect(
+        (
+          await page.request.post("/api/playback/play", {
+            data: { soundId: soundA.id, target: "teamspeak" },
           })
         ).ok(),
       ).toBe(true);
@@ -234,22 +259,29 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
       expect(canonicalQueue.meta.total).toBe(legacyQueueTotal);
       expect(canonicalQueue.data.map((i) => i.id)).toEqual(legacyItems.map((i) => i.id));
 
-      // Verify explicit reorder and single-item removal when >= 2 items are queued
-      if (canonicalQueue.data.length >= 2) {
-        const reversedIds = [...canonicalQueue.data.map((i) => i.id)].reverse();
-        const reorderRes = await page.request.patch("/api/queue/reorder", {
-          data: { ids: reversedIds, target: "teamspeak" },
-        });
-        expect(reorderRes.ok()).toBe(true);
+      // Unconditionally require >= 2 queued items, verify reorder, and prove single-item removal
+      expect(canonicalQueue.data.length).toBeGreaterThanOrEqual(2);
 
-        const afterReorder = (await (
-          await page.request.get("/api/queue?page=1&limit=20&target=teamspeak")
-        ).json()) as { data: Array<{ id: string }> };
-        expect(afterReorder.data.map((i) => i.id)).toEqual(reversedIds);
+      const reversedIds = [...canonicalQueue.data.map((i) => i.id)].reverse();
+      const reorderRes = await page.request.patch("/api/queue/reorder", {
+        data: { ids: reversedIds, target: "teamspeak" },
+      });
+      expect(reorderRes.ok()).toBe(true);
 
-        const removeRes = await page.request.delete(`/api/queue/${reversedIds[0]}`);
-        expect(removeRes.ok()).toBe(true);
-      }
+      const afterReorder = (await (
+        await page.request.get("/api/queue?page=1&limit=20&target=teamspeak")
+      ).json()) as { data: Array<{ id: string }> };
+      expect(afterReorder.data.map((i) => i.id)).toEqual(reversedIds);
+
+      const removedId = reversedIds[0];
+      const removeRes = await page.request.delete(`/api/queue/${removedId}`);
+      expect(removeRes.ok()).toBe(true);
+
+      const afterRemove = (await (
+        await page.request.get("/api/queue?page=1&limit=20&target=teamspeak")
+      ).json()) as { data: Array<{ id: string }> };
+      expect(afterRemove.data.map((i) => i.id)).not.toContain(removedId);
+      expect(afterRemove.data.length).toBe(reversedIds.length - 1);
 
       // Verify clearing video queue does NOT remove sound items
       expect((await page.request.delete("/api/queue?kind=video")).ok()).toBe(true);
@@ -257,7 +289,7 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
       const afterVideoClear = (await (
         await page.request.get("/api/queue?page=1&limit=20&target=teamspeak")
       ).json()) as { meta: { total: number } };
-      expect(afterVideoClear.meta.total).toBe(canonicalQueue.meta.total);
+      expect(afterVideoClear.meta.total).toBe(afterRemove.data.length);
 
       // Shuffle and clear queues cleanly
       expect((await page.request.post("/api/queue/shuffle?target=teamspeak")).ok()).toBe(true);

@@ -2,8 +2,9 @@
 /**
  * Explicit backend preparation script for Playwright real-backend E2E tests.
  * Compiles `soundbot-server` incrementally via the pinned Rust toolchain and emits
- * a signed metadata manifest (revision, platform, arch, profile, SHA-256) so
- * Playwright can verify and launch the binary without invoking Cargo at test time.
+ * a metadata & SHA-256 integrity manifest (revision, platform, arch, profile, features,
+ * binaryPath, sha256) so Playwright can verify and launch the binary without invoking
+ * Cargo at test startup.
  */
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -18,6 +19,10 @@ const manifestCargoPath = path.join(serverDir, "Cargo.toml");
 const toolchainScript = path.join(repoRoot, "scripts/toolchain.sh");
 
 const profile = process.env.E2E_CARGO_PROFILE === "release" ? "release" : "debug";
+const features = (process.env.E2E_CARGO_FEATURES ?? "default")
+  .split(",")
+  .map((f) => f.trim())
+  .filter(Boolean);
 const outputManifest =
   process.env.E2E_BACKEND_MANIFEST || path.join(repoRoot, ".cache/e2e-backend-manifest.json");
 
@@ -50,7 +55,7 @@ function resolveGitSha() {
       encoding: "utf8",
     }).trim();
   } catch {
-    return "unknown";
+    throw new Error("Unable to determine git revision (set GITHUB_SHA or run inside git repo)");
   }
 }
 
@@ -90,6 +95,7 @@ const manifest = {
   platform: process.platform,
   arch: process.arch,
   profile,
+  features,
   sha256,
   builtAt: new Date().toISOString(),
 };
@@ -108,5 +114,5 @@ if (process.env.GITHUB_ENV) {
 }
 
 process.stdout.write(
-  `[e2e-prepare] Manifest written to ${outputManifest} (sha256=${sha256.slice(0, 12)}, arch=${process.arch}, profile=${profile})\n`,
+  `[e2e-prepare] Integrity manifest written to ${outputManifest} (sha256=${sha256.slice(0, 12)}, arch=${process.arch}, profile=${profile}, features=${features.join(",")})\n`,
 );

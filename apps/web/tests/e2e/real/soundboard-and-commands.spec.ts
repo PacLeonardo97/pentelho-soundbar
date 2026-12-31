@@ -93,11 +93,32 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
     await page.reload();
     await expect(page.getByText("E2E Sine Renamed")).toBeVisible();
 
-    // Verify real audio bytes are served via preview endpoint
+    // Verify real audio bytes are served AND genuinely decodable by the browser Web Audio API
     const fileRes = await page.request.get(`/api/sounds/${uploaded.id}/stream`);
     expect(fileRes.status()).toBe(200);
     expect(fileRes.headers()["content-type"] ?? "").toContain("audio/");
     expect((await fileRes.body()).byteLength).toBeGreaterThan(1_000);
+
+    const decoded = await page.evaluate(async (soundId: number) => {
+      const resp = await fetch(`/api/sounds/${soundId}/stream`);
+      const buf = await resp.arrayBuffer();
+      const ctx = new AudioContext();
+      try {
+        const audio = await ctx.decodeAudioData(buf);
+
+        return {
+          duration: audio.duration,
+          channels: audio.numberOfChannels,
+          sampleRate: audio.sampleRate,
+        };
+      } finally {
+        await ctx.close();
+      }
+    }, uploaded.id);
+    expect(decoded.channels).toBeGreaterThanOrEqual(1);
+    expect(decoded.sampleRate).toBeGreaterThanOrEqual(8_000);
+    expect(decoded.duration).toBeGreaterThanOrEqual(1.0);
+    expect(decoded.duration).toBeLessThanOrEqual(2.2);
 
     // 3b. Trigger real sound playback on Web adapter and verify history entry
     const playRes = await page.request.post("/api/playback/play", {
@@ -141,6 +162,19 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
       },
     });
     expect(dupRes.status()).toBe(409);
+
+    // Edit command description & cooldown and verify persistence
+    const patchCmd = await page.request.patch(`/api/commands/${createdCmd.id}`, {
+      data: { description: "Comando E2E Atualizado", cooldown_seconds: 5 },
+    });
+    expect(patchCmd.ok()).toBe(true);
+
+    const updatedCmd = (await patchCmd.json()) as {
+      description: string;
+      cooldown_seconds: number;
+    };
+    expect(updatedCmd.description).toBe("Comando E2E Atualizado");
+    expect(updatedCmd.cooldown_seconds).toBe(5);
 
     await page.goto("/commands");
     await expect(page.getByText("e2e_sine").first()).toBeVisible();

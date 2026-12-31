@@ -4,7 +4,7 @@ import { getBackendInfo, loginAsAdmin } from "../fixtures/auth-helpers";
 import { createMediaFixtures, type MediaFixtureSet } from "../fixtures/media-fixtures";
 import { expect, test } from "../fixtures/runtime-guard";
 
-// Configurable soak duration: defaults to 15s for routine CI/dev smoke; set E2E_SOAK_DURATION_MS=3600000 for 1h+.
+// Configurable soak duration: defaults to 15s for routine smoke; set E2E_SOAK_DURATION_MS=3600000 for 1h+.
 const soakDurationMs = Number(process.env.E2E_SOAK_DURATION_MS ?? 15_000);
 const sampleIntervalMs = Number(process.env.E2E_SOAK_INTERVAL_MS ?? 3_000);
 
@@ -22,6 +22,7 @@ interface DiagnosticsSnapshot {
   websocket?: { activeClients?: number };
 }
 
+/** Reads the exact process RSS (in bytes) of the soundbot-server PID via OS `ps` when /proc is absent (macOS). */
 function readOsProcessRssBytes(pid: number | undefined): number | null {
   if (!pid) return null;
 
@@ -38,7 +39,7 @@ function readOsProcessRssBytes(pid: number | undefined): number | null {
   }
 }
 
-test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Diagnostics)", () => {
+test.describe("Soak / Prolonged Stability Profile (Continuous Real Media & Separated Metrics)", () => {
   let media: MediaFixtureSet;
 
   test.beforeAll(() => {
@@ -58,7 +59,7 @@ test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Dia
 
     const backendInfo = (await getBackendInfo()) as { pid?: number };
 
-    // Upload real WAV and MP4 fixtures for actual media playback cycles during the soak window
+    // Upload real WAV (4s) and MP4 (8s) fixtures for continuous overlapping playback
     const upSound = await page.request.post("/api/sounds", {
       multipart: {
         name: "E2E Soak Audio",
@@ -69,40 +70,63 @@ test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Dia
 
     const sound = (await upSound.json()) as { id: number };
 
-    let videoId: string | null = null;
-    if (media.mp4Buffer) {
-      const upVideo = await page.request.post("/api/videos/upload", {
-        multipart: {
-          title: "E2E Soak Video",
-          description: "Prolonged stability fixture",
-          file: { name: "soak-video.mp4", mimeType: "video/mp4", buffer: media.mp4Buffer },
+    expect(media.mp4Buffer, "ffmpeg must generate MP4 fixture for soak").not.toBeNull();
+
+    const upVideo = await page.request.post("/api/videos/upload", {
+      multipart: {
+        title: "E2E Soak Video",
+        description: "Continuous stability fixture",
+        file: {
+          name: "soak-video.mp4",
+          mimeType: "video/mp4",
+          buffer: media.mp4Buffer as Buffer,
         },
-      });
-      expect(upVideo.ok()).toBe(true);
+      },
+    });
+    expect(upVideo.ok()).toBe(true);
 
-      const video = (await upVideo.json()) as { id: string };
-      videoId = video.id;
-    }
+    const video = (await upVideo.json()) as { id: string };
 
-    const rssSamples: number[] = [];
+    // Distinct metric series (never mix process RSS with system RAM or substitute 0 for unavailable metrics)
+    const processRssSamples: number[] = [];
+    const systemMemorySamples: number[] = [];
+    const cpuSamples: number[] = [];
     const latenciesMs: number[] = [];
     let iterations = 0;
 
     try {
+      // Start continuous video playback on Web target and keep it running across samples
+      expect(
+        (
+          await page.request.post("/api/videos/player/play", {
+            data: { provider: "local", videoId: video.id, target: "web" },
+          })
+        ).ok(),
+      ).toBe(true);
+
       const deadline = Date.now() + soakDurationMs;
 
       while (Date.now() < deadline) {
-        // Trigger real audio & video playback cycles on Web target
-        const playSound = await page.request.post("/api/playback/play", {
-          data: { soundId: sound.id, target: "web" },
-        });
-        expect(playSound.ok()).toBe(true);
+        // Keep audio & video continuously active across the entire soak window
+        expect(
+          (
+            await page.request.post("/api/playback/play", {
+              data: { soundId: sound.id, target: "web" },
+            })
+          ).ok(),
+        ).toBe(true);
 
-        if (videoId && iterations % 2 === 0) {
-          const playVideo = await page.request.post("/api/videos/player/play", {
-            data: { provider: "local", videoId, target: "web" },
-          });
-          expect(playVideo.ok()).toBe(true);
+        const videoStatus = (await (
+          await page.request.get("/api/videos/player?target=web")
+        ).json()) as { currentVideo?: unknown | null };
+        if (!videoStatus.currentVideo) {
+          expect(
+            (
+              await page.request.post("/api/videos/player/play", {
+                data: { provider: "local", videoId: video.id, target: "web" },
+              })
+            ).ok(),
+          ).toBe(true);
         }
 
         const t0 = Date.now();
@@ -114,51 +138,68 @@ test.describe("Soak / Prolonged Stability Profile (Configurable Real Media & Dia
         expect(overviewRes.status()).toBe(200);
 
         const diag = (await diagRes.json()) as DiagnosticsSnapshot;
-        // Prefer backend-reported MetricValue (Linux /proc/self/status), falling back to live OS `ps` RSS on macOS.
-        const rss =
-          diag.system?.processRssBytes?.value ??
-          diag.system?.memoryUsedBytes?.value ??
-          readOsProcessRssBytes(backendInfo.pid);
 
-        expect(
-          rss,
-          "Real positive RSS memory measurement must be collected (never substituted with 0)",
-        ).not.toBeNull();
-        expect(rss as number).toBeGreaterThan(0);
-        rssSamples.push(rss as number);
+        // 1. Process RSS (same metric only: backend /proc/self/status or OS `ps -o rss=` for exact PID)
+        const processRss =
+          diag.system?.processRssBytes?.value ?? readOsProcessRssBytes(backendInfo.pid);
+        expect(processRss, "Real process RSS bytes must be measured").not.toBeNull();
+        expect(processRss as number).toBeGreaterThan(0);
+        processRssSamples.push(processRss as number);
 
-        // Stop active playback before next cycle to verify clean resource release
-        await page.request.post("/api/playback/stop", { data: { target: "web" } });
-        if (videoId && iterations % 2 === 0) {
-          await page.request.post("/api/videos/player/stop", { data: { target: "web" } });
+        // 2. System RAM (tracked strictly separately when reported by OS)
+        const sysMem = diag.system?.memoryUsedBytes?.value;
+        if (typeof sysMem === "number") {
+          expect(sysMem).toBeGreaterThan(0);
+          systemMemorySamples.push(sysMem);
+        }
+
+        // 3. CPU usage (tracked strictly separately when reported by OS)
+        const cpu = diag.system?.cpuUsagePercent?.value;
+        if (typeof cpu === "number") {
+          expect(cpu).toBeGreaterThanOrEqual(0);
+          cpuSamples.push(cpu);
         }
 
         iterations += 1;
         await page.waitForTimeout(sampleIntervalMs);
       }
 
+      // Stop playback and verify clean release of active sessions
+      expect(
+        (await page.request.post("/api/playback/stop", { data: { target: "web" } })).ok(),
+      ).toBe(true);
+      expect(
+        (await page.request.post("/api/videos/player/stop", { data: { target: "web" } })).ok(),
+      ).toBe(true);
+
+      const postStopVideo = (await (
+        await page.request.get("/api/videos/player?target=web")
+      ).json()) as { currentVideo?: unknown | null };
+      expect(postStopVideo.currentVideo ?? null).toBeNull();
+
       // Verify UI remains responsive after sustained media + API load
       await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
       expect(iterations).toBeGreaterThanOrEqual(2);
 
-      // Verify bounded API latency (p95 < 2000ms even under dev/debug Rust builds)
+      // Verify bounded API latency (p95 < 2000ms even under debug Rust builds)
       const sortedLatencies = [...latenciesMs].sort((a, b) => a - b);
       const p95 = sortedLatencies[Math.floor(sortedLatencies.length * 0.95)] ?? 0;
       expect(p95).toBeLessThan(2_000);
 
-      // Verify real RSS samples were collected and memory growth remained bounded
-      expect(rssSamples.length).toBeGreaterThanOrEqual(2);
+      // Verify bounded process RSS growth across the continuous soak window
+      expect(processRssSamples.length).toBeGreaterThanOrEqual(2);
 
-      const baseline = rssSamples[0];
-      const peak = Math.max(...rssSamples);
-      expect(peak - baseline).toBeLessThan(256 * 1024 * 1024);
+      const baselineRss = processRssSamples[0];
+      const peakRss = Math.max(...processRssSamples);
+      expect(peakRss - baselineRss).toBeLessThan(256 * 1024 * 1024);
+
+      // Keep systemMemorySamples & cpuSamples referenced for observability without mixing with RSS
+      expect(systemMemorySamples.every((v) => v > 0)).toBe(true);
+      expect(cpuSamples.every((v) => v >= 0)).toBe(true);
     } finally {
       await page.request.post("/api/playback/stop", { data: { target: "web" } });
-      if (videoId) {
-        await page.request.post("/api/videos/player/stop", { data: { target: "web" } });
-        await page.request.delete(`/api/videos/${encodeURIComponent(videoId)}`);
-      }
-
+      await page.request.post("/api/videos/player/stop", { data: { target: "web" } });
+      await page.request.delete(`/api/videos/${encodeURIComponent(video.id)}`);
       await page.request.delete(`/api/sounds/${sound.id}`);
     }
   });

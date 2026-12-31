@@ -57,7 +57,7 @@
     {
       "id": "soundboard.upload-trim-playback-cleanup",
       "domain": "Soundboard",
-      "scenario": "Real WAV upload with FFmpeg trim verified via ffprobe, invalid file rejection, rename/volume persistence, real Web playback + history entry, and physical file deletion on disk",
+      "scenario": "Real WAV upload with FFmpeg trim verified via ffprobe, real browser Web Audio API decodeAudioData verification on /stream, invalid file rejection, rename/volume persistence, real Web playback + history entry, and physical file deletion on disk",
       "testFile": "apps/web/tests/e2e/real/soundboard-and-commands.spec.ts",
       "testCase": "uploads WAV, validates invalid upload, trims real audio, edits, creates/executes command, and cleans physical files",
       "validationType": "e2e_browser",
@@ -96,7 +96,7 @@
     {
       "id": "videos.upload-playback-controls",
       "domain": "Videos",
-      "scenario": "Real MP4 upload, invalid file rejection, title edit persistence across reload, real Web playback controls (play, volume, pause, resume, seek, stop), and deletion",
+      "scenario": "Real 8s MP4 upload, invalid file rejection, title edit persistence across reload, unconditional thumbnail HTTP 200 + bytes, real Web playback state transitions (play, volume, pause->paused, resume->playing, unconditional seek, stop->idle), and deletion",
       "testFile": "apps/web/tests/e2e/real/queue-history-video-music.spec.ts",
       "testCase": "uploads real MP4 video, exercises real playback controls on Web, validates invalid file, manages playlists, and validates torrent magnets",
       "validationType": "e2e_browser",
@@ -135,7 +135,7 @@
     {
       "id": "queue-history.real-isolation-parity-pagination",
       "domain": "Queues & History",
-      "scenario": "Multi-item real sound enqueue across TeamSpeak/Discord, kind=video clear isolation, shuffle, semantic parity between canonical and legacy endpoints, RFC 8594 headers, and HTTP 400 pagination validation",
+      "scenario": "Multi-item real sound enqueue across TeamSpeak/Discord, unconditional reorder & single-item removal verification, kind=video clear isolation, shuffle, exact-ID semantic parity between canonical and legacy endpoints, RFC 8594 headers, and HTTP 400 pagination validation",
       "testFile": "apps/web/tests/e2e/real/queue-history-video-music.spec.ts",
       "testCase": "verifies real multi-item queue ordering, shuffling, adapter/kind isolation, semantic canonical vs legacy parity, and pagination",
       "validationType": "e2e_browser",
@@ -328,9 +328,22 @@
       "notExecutedReason": null
     },
     {
+      "id": "e2e-infra.precompiled-binary-contract",
+      "domain": "Test Infrastructure (E2E Binary Integrity Contract)",
+      "scenario": "Automated unit tests verifying E2E_NO_CARGO_BUILD=1 requires manifest, mandatory fields (features/sha256/gitSha/platform/arch/profile/binaryPath), executable permission, and rejects tampered/stale artifacts",
+      "testFile": "scripts/tests/test_e2e_backend_contract.py",
+      "testCase": "test_rejects_sha_revision_arch_profile_path_and_non_executable",
+      "validationType": "python_policy",
+      "dependencies": ["node", "python3"],
+      "coverageMode": "real",
+      "implementationStatus": "implemented",
+      "executionStatus": "passed_local",
+      "notExecutedReason": null
+    },
+    {
       "id": "soak.real-media-stability",
       "domain": "Soak / Prolonged Stability",
-      "scenario": "Sustained real WAV & MP4 playback cycles with RSS memory growth, p95 latency, UI responsiveness, and resource cleanup checks (15s local smoke; configurable 1h+)",
+      "scenario": "Continuous overlapping real WAV & MP4 playback with strictly separated process RSS vs system RAM vs CPU metrics, p95 latency, UI responsiveness, and post-stop release (15s local smoke; configurable 1h+)",
       "testFile": "apps/web/tests/e2e/soak/stability.spec.ts",
       "testCase": "sustains continuous real audio/video playback, overview, diagnostics, and WS stability",
       "validationType": "soak",

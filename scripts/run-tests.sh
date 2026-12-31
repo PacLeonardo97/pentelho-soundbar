@@ -74,24 +74,61 @@ run_frontend_components() {
 
 run_frontend_e2e() {
     local web_dir="$repo_root/apps/web"
-    rm -rf "$web_dir/blob-report"
+    rm -rf "$web_dir/blob-report" "$web_dir/blob-report-mocked" "$web_dir/blob-report-real" "$web_dir/blob-report-merged"
+    rm -rf "$web_dir/test-results/mocked" "$web_dir/test-results/real"
 
     echo "==> [frontend] Playwright E2E mocked suite (parallel workers)"
     local mocked_rc=0
     local real_rc=0
-    E2E_BLOB_REPORT=1 bash "$tools" exec node npm run test:e2e:mocked --workspace=@soundbot/web || mocked_rc=$?
+    E2E_BLOB_REPORT=1 E2E_BLOB_DIR=blob-report-mocked E2E_RESULTS_DIR=test-results/mocked \
+        bash "$tools" exec node npm run test:e2e:mocked --workspace=@soundbot/web || mocked_rc=$?
 
     echo "==> [frontend] Playwright E2E real-backend suite (isolated SQLite)"
-    E2E_BLOB_REPORT=1 bash "$tools" exec node npm run test:e2e:real --workspace=@soundbot/web || real_rc=$?
+    E2E_BLOB_REPORT=1 E2E_BLOB_DIR=blob-report-real E2E_RESULTS_DIR=test-results/real \
+        bash "$tools" exec node npm run test:e2e:real --workspace=@soundbot/web || real_rc=$?
 
-    if [[ -d "$web_dir/blob-report" ]]; then
-        echo "==> [frontend] Merging Playwright blob reports into consolidated HTML report"
+    mkdir -p "$web_dir/blob-report-merged" "$web_dir/test-results"
+    local blob_count=0
+    for f in "$web_dir"/blob-report-mocked/*.zip; do
+        if [[ -f "$f" ]]; then
+            cp "$f" "$web_dir/blob-report-merged/mocked-${blob_count}.zip"
+            blob_count=$((blob_count + 1))
+        fi
+    done
+    for f in "$web_dir"/blob-report-real/*.zip; do
+        if [[ -f "$f" ]]; then
+            cp "$f" "$web_dir/blob-report-merged/real-${blob_count}.zip"
+            blob_count=$((blob_count + 1))
+        fi
+    done
+
+    if [[ "$blob_count" -gt 0 ]]; then
+        echo "==> [frontend] Merging ${blob_count} Playwright blob reports (mocked + real)"
         (
             cd "$web_dir"
-            PLAYWRIGHT_HTML_OPEN=never bash "$tools" exec node npx playwright merge-reports --reporter html blob-report
+            PLAYWRIGHT_HTML_OPEN=never bash "$tools" exec node npx playwright merge-reports --reporter html blob-report-merged
+            PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/results.json bash "$tools" exec node npx playwright merge-reports --reporter json blob-report-merged
         )
-        rm -rf "$web_dir/blob-report"
+        python3 -B -c '
+import json, sys
+data = json.loads(open(sys.argv[1], encoding="utf-8").read())
+projects = {}
+def walk(suite):
+    for spec in suite.get("specs", []):
+        for test in spec.get("tests", []):
+            p = test.get("projectName", "unknown")
+            projects[p] = projects.get(p, 0) + 1
+    for child in suite.get("suites", []):
+        walk(child)
+for s in data.get("suites", []):
+    walk(s)
+print(f"Merged Playwright report verified: {projects}")
+assert projects.get("mocked", 0) > 0, f"missing mocked tests in merged report: {projects}"
+assert projects.get("real", 0) > 0, f"missing real tests in merged report: {projects}"
+' "$web_dir/test-results/results.json"
     fi
+
+    rm -rf "$web_dir/blob-report-mocked" "$web_dir/blob-report-real" "$web_dir/blob-report-merged"
 
     if [[ "$mocked_rc" -ne 0 || "$real_rc" -ne 0 ]]; then
         return 1
