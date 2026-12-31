@@ -24,8 +24,8 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
     page,
     guard,
   }) => {
-    guard.expectHttpError({ url: "/api/sounds", status: [400, 415] });
-    guard.expectHttpError({ url: "/api/commands", status: [400, 409] });
+    guard.expectHttpError({ url: "/api/sounds", status: [400, 415], method: "POST" });
+    guard.expectHttpError({ url: "/api/commands", status: 409, method: "POST" });
 
     await loginAsAdmin(page);
 
@@ -93,7 +93,22 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
     await page.reload();
     await expect(page.getByText("E2E Sine Renamed")).toBeVisible();
 
-    // 4. Create command, reject duplicate trigger, edit, verify in /commands UI and Dashboard overview
+    // 3b. Trigger real sound playback on Web adapter and verify history entry
+    const playRes = await page.request.post("/api/playback/play", {
+      data: { soundId: uploaded.id, target: "web" },
+    });
+    expect(playRes.ok(), `play sound on web failed: ${await playRes.text()}`).toBe(true);
+
+    // Wait briefly for playback history recording and stop cleanly
+    await page.waitForTimeout(300);
+    await page.request.post("/api/playback/stop", { data: { target: "web" } });
+
+    const webHistory = (await (
+      await page.request.get("/api/history?page=1&limit=10&target=web")
+    ).json()) as { data: Array<{ title: string; targetAdapter?: string }> };
+    expect(webHistory.data.some((item) => item.title.includes("E2E Sine Renamed"))).toBe(true);
+
+    // 4. Create command, reject duplicate trigger with exact HTTP 409, verify in /commands UI and Dashboard overview
     const cmdRes = await page.request.post("/api/commands", {
       data: {
         name: "e2e_sine",
@@ -108,7 +123,7 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
 
     const createdCmd = (await cmdRes.json()) as { id: number; trigger: string };
 
-    // Duplicate trigger rejected
+    // Duplicate trigger MUST return exact HTTP 409 Conflict (regression check)
     const dupRes = await page.request.post("/api/commands", {
       data: {
         name: "e2e_sine_dup",
@@ -119,7 +134,7 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
         enabled: true,
       },
     });
-    expect([400, 409]).toContain(dupRes.status());
+    expect(dupRes.status()).toBe(409);
 
     await page.goto("/commands");
     await expect(page.getByText("e2e_sine").first()).toBeVisible();

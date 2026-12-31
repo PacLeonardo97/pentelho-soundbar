@@ -37,9 +37,12 @@ test.describe("Real E2E — Authentication, RBAC, Navigation, and Dashboard Over
     await logoutBtn.click();
     await expect(page.getByLabel(/Usuário/i)).toBeVisible();
 
-    // Direct API check confirms session cookie is invalidated
+    // Direct API check confirms session cookie is invalidated on both auth and domain endpoints
     const meAfterLogout = await page.request.get("/api/auth/me");
     expect(meAfterLogout.status()).toBe(401);
+
+    const overviewAfterLogout = await page.request.get("/api/overview");
+    expect(overviewAfterLogout.status()).toBe(401);
   });
 
   test("Dashboard cold load uses <= 2 domain GET requests via /api/overview aggregation", async ({
@@ -70,8 +73,12 @@ test.describe("Real E2E — Authentication, RBAC, Navigation, and Dashboard Over
     expect(uniqueDomainPaths).toContain("/api/overview");
     expect(uniqueDomainPaths).toContain("/api/queue");
     expect(
+      domainGets.length,
+      `unexpected total domain GET count on Dashboard cold load: ${domainGets.join(", ")}`,
+    ).toBeLessThanOrEqual(2);
+    expect(
       uniqueDomainPaths.length,
-      `unexpected domain GETs on Dashboard cold load: ${uniqueDomainPaths.join(", ")}`,
+      `unexpected unique domain GETs on Dashboard cold load: ${uniqueDomainPaths.join(", ")}`,
     ).toBeLessThanOrEqual(2);
     expect(uniqueDomainPaths).not.toContain("/api/sounds");
     expect(uniqueDomainPaths).not.toContain("/api/commands");

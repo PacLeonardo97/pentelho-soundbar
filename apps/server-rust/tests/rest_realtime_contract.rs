@@ -374,16 +374,22 @@ fn ws_hub_sequencing_replay_and_topic_authorization_work() {
     assert!(WsTopic::Playback.is_authorized_for_role("user"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ws_hub_concurrent_publishers_preserve_strict_broadcast_and_replay_order() {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
     let hub = WsHub::new(256);
     let epoch = hub.epoch().to_owned();
     let mut rx = hub.subscribe();
+    let barrier = Arc::new(Barrier::new(8));
 
     let mut handles = Vec::new();
     for worker in 0..8usize {
         let h = hub.clone();
+        let b = Arc::clone(&barrier);
         handles.push(tokio::spawn(async move {
+            b.wait().await;
             for idx in 0..10usize {
                 let _ = h.publish("queue.updated", json!({ "worker": worker, "idx": idx }));
             }

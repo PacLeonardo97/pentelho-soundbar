@@ -90,12 +90,19 @@ export default defineConfig({
   },
   server: {
     port: 8080,
-    proxy: {
-      "/api": process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030",
-      "/ws": {
-        target: (process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030").replace(/^http/, "ws"),
-        ws: true,
-      },
-    },
+    ...(process.env.VITE_DISABLE_BACKEND_PROXY === "1"
+      ? {}
+      : {
+          proxy: {
+            "/api": process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030",
+            "/ws": {
+              target: (process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030").replace(
+                /^http/,
+                "ws",
+              ),
+              ws: true,
+            },
+          },
+        }),
   },
 });

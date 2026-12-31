@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures/runtime-guard";
 
 function wav(milliseconds: number) {
   const samples = milliseconds * 8;
@@ -23,7 +23,9 @@ function wav(milliseconds: number) {
   return buffer;
 }
 
-test("manages sounds without transmitting a local preview", async ({ page }) => {
+test("manages sounds without transmitting a local preview", async ({ page, guard }) => {
+  guard.expectHttpError({ url: "/api/sounds", status: 400, method: "POST" });
+
   let sounds = [
     { id: 1, name: "Buzina", volume: 50, duration_ms: 1000, size_bytes: 1024 },
     { id: 2, name: "Tambor", volume: 70, duration_ms: 2000, size_bytes: 2048 },

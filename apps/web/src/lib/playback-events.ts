@@ -128,6 +128,18 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   if (applyQueueOrPlaybackEvent(queryClient, type, payload, refresh)) return;
   if (type === "auto_channel.status") {
     queryClient.setQueryData(["/auto-channel/status"], payload);
+    queryClient.setQueryData(["/overview"], (prev: Record<string, unknown> | undefined) =>
+      prev ? { ...prev, autoChannel: payload } : prev,
+    );
+
+    return;
+  }
+
+  if (type === "bot.status") {
+    queryClient.setQueryData(["/bot/status"], payload);
+    queryClient.setQueryData(["/overview"], (prev: Record<string, unknown> | undefined) =>
+      prev ? { ...prev, bot: payload } : prev,
+    );
 
     return;
   }

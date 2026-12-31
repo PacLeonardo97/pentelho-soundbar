@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const mode = (process.env.E2E_MODE ?? "mocked").toLowerCase();
+// Default mode runs both deterministic mocked and real-backend suites.
+const mode = (process.env.E2E_MODE ?? "all").toLowerCase();
 const mockedPort = Number(process.env.PLAYWRIGHT_PORT ?? 4179);
 const realPort = Number(process.env.PLAYWRIGHT_REAL_PORT ?? 4180);
 const backendPort = Number(process.env.E2E_BACKEND_PORT ?? 3039);
@@ -24,7 +25,7 @@ if (includeMocked) {
     },
   });
   webServers.push({
-    command: `npx vite --bypass-lock --host 127.0.0.1 --port ${mockedPort} --strictPort`,
+    command: `VITE_DISABLE_BACKEND_PROXY=1 npx vite --bypass-lock --host 127.0.0.1 --port ${mockedPort} --strictPort`,
     url: `${mockedBaseURL}/tests/e2e/harness.html`,
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,
@@ -55,7 +56,8 @@ if (includeReal) {
       command: "node tests/e2e/fixtures/real-backend-server.mjs",
       url: `http://127.0.0.1:${backendPort}/api/ready`,
       reuseExistingServer: false,
-      timeout: 120_000,
+      // Allow enough time for incremental Cargo compilation in CI/local runs.
+      timeout: 300_000,
     },
     {
       command: `VITE_PROXY_TARGET=http://127.0.0.1:${backendPort} npx vite --bypass-lock --host 127.0.0.1 --port ${realPort} --strictPort`,
@@ -73,16 +75,19 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
   workers: includeReal ? 1 : process.env.CI ? 2 : undefined,
-  timeout: mode === "soak" ? 3_700_000 : 45_000,
+  timeout: mode === "soak" ? 3_700_000 : 60_000,
   expect: {
     timeout: 8_000,
   },
-  reporter: process.env.CI
-    ? [["list"], ["html", { open: "never" }], ["json", { outputFile: "test-results/results.json" }]]
-    : [["list"], ["html", { open: "never" }]],
+  reporter: [
+    ["list"],
+    ["html", { open: "never", outputFolder: "playwright-report" }],
+    ["json", { outputFile: "test-results/results.json" }],
+  ],
   use: {
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    video: "retain-on-failure",
     headless: true,
   },
   projects,

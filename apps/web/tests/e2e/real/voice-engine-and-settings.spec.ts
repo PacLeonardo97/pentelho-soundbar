@@ -139,6 +139,17 @@ test.describe("Real E2E — Voice Engine (provider uniqueness regression, trigge
     ).text();
     expect(cfgBody).not.toContain(secretKey);
     expect(cfgBody).toContain("hasApiKey");
+
+    // 4. Verify provider list remains strictly unique and consistent after config mutation
+    const providersAfterRes = await page.request.get("/api/voice-triggers/engine/providers");
+    expect(providersAfterRes.status()).toBe(200);
+
+    const providersAfter = (await providersAfterRes.json()) as Array<{
+      providerId: string;
+      category: string;
+    }>;
+    const keysAfter = providersAfter.map((p) => `${p.category}:${p.providerId}`);
+    expect(new Set(keysAfter).size).toBe(keysAfter.length);
   });
 
   test("verifies Settings persistence, Diagnostics sanitized export, /version.json no-store, and Activity auth boundaries", async ({

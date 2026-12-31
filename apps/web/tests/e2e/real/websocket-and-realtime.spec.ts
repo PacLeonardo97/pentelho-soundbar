@@ -1,6 +1,6 @@
-import { loginAsAdmin, restartRealBackend } from "../fixtures/auth-helpers";
+import { getBackendInfo, loginAsAdmin, restartRealBackend } from "../fixtures/auth-helpers";
 import { createMediaFixtures, type MediaFixtureSet } from "../fixtures/media-fixtures";
-import { attachRuntimeGuard, expect, test } from "../fixtures/runtime-guard";
+import { expect, test } from "../fixtures/runtime-guard";
 
 test.describe("Real E2E — Multi-Session WebSocket Sync, No Redundant Polling, and Backend Restart Recovery", () => {
   let media: MediaFixtureSet;
@@ -13,87 +13,113 @@ test.describe("Real E2E — Multi-Session WebSocket Sync, No Redundant Polling, 
     media.cleanup();
   });
 
-  test("synchronizes sounds and commands across two independent browser sessions via real WebSocket without redundant polling", async ({
+  test("synchronizes real sound & command mutations between two independent browser sessions via real WebSocket without redundant polling", async ({
     browser,
+    page,
+    guard,
   }) => {
-    const contextA = await browser.newContext();
+    await loginAsAdmin(page);
+    await page.goto("/sounds");
+    await expect(page.getByRole("heading", { name: /Sons/i }).first()).toBeVisible();
+
+    // Open a second completely independent browser context (Session B) watched by runtime-guard
     const contextB = await browser.newContext();
-    const pageA = await contextA.newPage();
+    guard.watchContext(contextB);
+
     const pageB = await contextB.newPage();
-    const guardA = attachRuntimeGuard(pageA);
-    const guardB = attachRuntimeGuard(pageB);
 
     try {
-      await loginAsAdmin(pageA);
       await loginAsAdmin(pageB);
-
-      await pageA.goto("/sounds");
       await pageB.goto("/sounds");
-      await expect(pageA.getByRole("heading", { name: /Sons/i }).first()).toBeVisible();
       await expect(pageB.getByRole("heading", { name: /Sons/i }).first()).toBeVisible();
 
-      // Upload a real sound via session A
-      const up = await pageA.request.post("/api/sounds", {
+      // Track background HTTP GETs on Session B to verify zero redundant polling while WS is connected
+      const bgOverviewGets: string[] = [];
+      pageB.on("request", (req) => {
+        if (req.method() === "GET" && new URL(req.url()).pathname === "/api/overview") {
+          bgOverviewGets.push(req.url());
+        }
+      });
+
+      // Upload a real WAV sound from Session A -> Rust broadcasts sound.created over real /ws
+      const uploadRes = await page.request.post("/api/sounds", {
         multipart: {
-          name: "E2E Cross-Tab Sync Sound",
+          name: "E2E Realtime Sync Clip",
           file: {
-            name: "tone-2s.wav",
+            name: "sync-clip.wav",
             mimeType: "audio/wav",
             buffer: media.wav2sBuffer,
           },
         },
       });
-      expect(up.ok()).toBe(true);
+      expect(uploadRes.ok()).toBe(true);
 
-      const sound = (await up.json()) as { id: number };
+      const uploaded = (await uploadRes.json()) as { id: number };
 
-      // Session B receives `sound.created` over real WS and renders the sound WITHOUT reload
-      await expect(pageB.getByText("E2E Cross-Tab Sync Sound")).toBeVisible({ timeout: 10_000 });
+      // Session B must receive the sound in real time WITHOUT reloading the page
+      await expect(pageB.getByText("E2E Realtime Sync Clip")).toBeVisible({ timeout: 8_000 });
 
-      // Navigate session B to Dashboard and confirm zero redundant polling while WS is operational
-      await pageB.goto("/");
-      await expect(pageB.getByRole("heading", { name: "Visão geral" })).toBeVisible();
-      await pageB.waitForTimeout(300);
+      // Wait 5s to confirm zero redundant /api/overview polling while WebSocket is connected
+      await pageB.waitForTimeout(5_000);
+      expect(bgOverviewGets.length).toBe(0);
 
-      let extraOverviewPolls = 0;
-      pageB.on("request", (req) => {
-        if (req.method() === "GET" && new URL(req.url()).pathname === "/api/overview") {
-          extraOverviewPolls++;
-        }
-      });
-      await pageB.waitForTimeout(3_000);
-      expect(extraOverviewPolls).toBe(0);
-
-      // Cleanup sound from A -> B's Dashboard updates automatically
-      expect((await pageA.request.delete(`/api/sounds/${sound.id}`)).ok()).toBe(true);
-
-      guardA.assertClean();
-      guardB.assertClean();
+      // Clean up sound and confirm live removal syncs to Session B without reload
+      expect((await page.request.delete(`/api/sounds/${uploaded.id}`)).ok()).toBe(true);
+      await expect(pageB.getByText("E2E Realtime Sync Clip")).toBeHidden({ timeout: 8_000 });
     } finally {
-      await contextA.close();
       await contextB.close();
     }
   });
 
-  test("recovers automatically after a controlled real Rust backend restart", async ({
+  test("recovers WebSocket event delivery automatically after a controlled real Rust backend restart", async ({
     page,
     guard,
   }) => {
     // Expect transient 401/502/503 and WS handshake errors only during the brief restart window
     guard.expectHttpError({ url: "/api/", status: [401, 502, 503] });
     guard.expectConsoleError(/WebSocket connection to .*\/ws.* failed/i);
+    guard.expectWebSocketError(/\/ws/);
 
     await loginAsAdmin(page);
-    await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
+    await page.goto("/sounds");
+    await expect(page.getByRole("heading", { name: /Sons/i }).first()).toBeVisible();
 
-    // Restart the actual Rust server process on the same SQLite DB (new epoch!)
+    const infoBefore = (await getBackendInfo()) as { pid?: number };
+
+    // Restart the actual Rust server process on the same SQLite DB (new PID + new WS epoch!)
     await restartRealBackend();
 
-    // Re-authenticate (in-memory session store resets on server restart) and confirm live recovery
+    const infoAfter = (await getBackendInfo()) as { pid?: number };
+    if (infoBefore.pid && infoAfter.pid) {
+      expect(infoAfter.pid).not.toBe(infoBefore.pid);
+    }
+
+    // Re-authenticate cookie on the new server instance WITHOUT reloading /sounds
     await loginAsAdmin(page);
-    await page.reload();
-    await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
+
+    // Give the WebSocket client a moment to reconnect to the new server epoch
+    await page.waitForTimeout(2_000);
+
+    // Create a new sound on the restarted backend and verify live delivery on the ALREADY-OPEN /sounds page
+    const uploadRes = await page.request.post("/api/sounds", {
+      multipart: {
+        name: "E2E Post-Restart Live Sync",
+        file: {
+          name: "post-restart.wav",
+          mimeType: "audio/wav",
+          buffer: media.wav2sBuffer,
+        },
+      },
+    });
+    expect(uploadRes.ok()).toBe(true);
+
+    const created = (await uploadRes.json()) as { id: number };
+
+    try {
+      await expect(page.getByText("E2E Post-Restart Live Sync")).toBeVisible({ timeout: 10_000 });
+    } finally {
+      await page.request.delete(`/api/sounds/${created.id}`);
+    }
 
     const readyRes = await page.request.get("/api/ready");
     expect(readyRes.status()).toBe(200);
