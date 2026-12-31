@@ -1,5 +1,5 @@
-import json
 import hashlib
+import json
 import os
 import stat
 import subprocess
@@ -36,6 +36,7 @@ class E2EBackendContractTests(unittest.TestCase):
         manifest = {
             "binaryPath": str(bin_path),
             "gitSha": "deadbeef1234",
+            "sourceDigest": "a" * 64,
             "platform": "darwin" if os.uname().sysname == "Darwin" else "linux",
             "arch": "arm64" if os.uname().machine in ("arm64", "aarch64") else "x64",
             "profile": "debug",
@@ -46,15 +47,19 @@ class E2EBackendContractTests(unittest.TestCase):
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return bin_path, manifest_path, manifest
 
-    def test_accepts_valid_precompiled_binary_and_manifest(self):
+    def test_accepts_valid_precompiled_binary_and_normalizes_features(self):
         with tempfile.TemporaryDirectory() as td:
             bin_path, manifest_path, manifest = self._create_fixture(Path(td))
+            manifest["features"] = ["beta", "alpha", "alpha"]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             res = run_verify(
                 {
                     "binaryPath": str(bin_path),
                     "manifestPath": str(manifest_path),
                     "expectedProfile": "debug",
                     "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
+                    "expectedFeatures": ["alpha", "beta"],
                     "expectedPlatform": manifest["platform"],
                     "expectedArch": manifest["arch"],
                 }
@@ -62,29 +67,81 @@ class E2EBackendContractTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("VERIFIED_OK", res.stdout)
 
-    def test_rejects_missing_manifest_and_missing_fields(self):
+    def test_rejects_missing_manifest_missing_git_sha_and_invalid_features(self):
         with tempfile.TemporaryDirectory() as td:
             bin_path, manifest_path, manifest = self._create_fixture(Path(td))
-            res_missing = run_verify({"binaryPath": str(bin_path), "manifestPath": ""})
+
+            # Missing manifest path
+            res_missing = run_verify(
+                {
+                    "binaryPath": str(bin_path),
+                    "manifestPath": "",
+                    "expectedGitSha": manifest["gitSha"],
+                }
+            )
             self.assertNotEqual(res_missing.returncode, 0)
             self.assertIn("E2E_BACKEND_MANIFEST is required", res_missing.stderr)
 
-            bad = dict(manifest)
-            del bad["features"]
-            manifest_path.write_text(json.dumps(bad), encoding="utf-8")
-            res_field = run_verify(
+            # Missing expectedGitSha must NOT be silently skipped
+            res_no_sha = run_verify(
+                {
+                    "binaryPath": str(bin_path),
+                    "manifestPath": str(manifest_path),
+                    "expectedGitSha": "",
+                }
+            )
+            self.assertNotEqual(res_no_sha.returncode, 0)
+            self.assertIn("Expected Git revision is required", res_no_sha.stderr)
+
+            # Invalid feature characters
+            bad_feat = dict(manifest, features=["default;rm -rf"])
+            manifest_path.write_text(json.dumps(bad_feat), encoding="utf-8")
+            res_bad_feat = run_verify(
                 {
                     "binaryPath": str(bin_path),
                     "manifestPath": str(manifest_path),
                     "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
+                    "expectedPlatform": manifest["platform"],
+                    "expectedArch": manifest["arch"],
                 }
             )
-            self.assertNotEqual(res_field.returncode, 0)
-            self.assertIn("features", res_field.stderr)
+            self.assertNotEqual(res_bad_feat.returncode, 0)
+            self.assertIn("Invalid Cargo feature name", res_bad_feat.stderr)
 
-    def test_rejects_sha_revision_arch_profile_path_and_non_executable(self):
+            # Feature mismatch
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            res_mismatch = run_verify(
+                {
+                    "binaryPath": str(bin_path),
+                    "manifestPath": str(manifest_path),
+                    "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
+                    "expectedFeatures": ["custom_feature"],
+                    "expectedPlatform": manifest["platform"],
+                    "expectedArch": manifest["arch"],
+                }
+            )
+            self.assertNotEqual(res_mismatch.returncode, 0)
+            self.assertIn("features mismatch", res_mismatch.stderr)
+
+    def test_rejects_dirty_source_sha_revision_arch_profile_path_and_non_executable(self):
         with tempfile.TemporaryDirectory() as td:
             bin_path, manifest_path, manifest = self._create_fixture(Path(td))
+
+            # Uncommitted local source dirty-tree mismatch
+            r_dirty = run_verify(
+                {
+                    "binaryPath": str(bin_path),
+                    "manifestPath": str(manifest_path),
+                    "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": "b" * 64,
+                    "expectedPlatform": manifest["platform"],
+                    "expectedArch": manifest["arch"],
+                }
+            )
+            self.assertNotEqual(r_dirty.returncode, 0)
+            self.assertIn("uncommitted Rust changes", r_dirty.stderr)
 
             # Bad SHA-256
             bad_sha = dict(manifest, sha256="0" * 64)
@@ -94,6 +151,7 @@ class E2EBackendContractTests(unittest.TestCase):
                     "binaryPath": str(bin_path),
                     "manifestPath": str(manifest_path),
                     "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
                     "expectedPlatform": manifest["platform"],
                     "expectedArch": manifest["arch"],
                 }
@@ -108,6 +166,7 @@ class E2EBackendContractTests(unittest.TestCase):
                     "binaryPath": str(bin_path),
                     "manifestPath": str(manifest_path),
                     "expectedGitSha": "different-sha",
+                    "expectedSourceDigest": manifest["sourceDigest"],
                     "expectedPlatform": manifest["platform"],
                     "expectedArch": manifest["arch"],
                 }
@@ -121,6 +180,7 @@ class E2EBackendContractTests(unittest.TestCase):
                     "binaryPath": str(bin_path),
                     "manifestPath": str(manifest_path),
                     "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
                     "expectedPlatform": manifest["platform"],
                     "expectedArch": "riscv64",
                 }
@@ -135,12 +195,30 @@ class E2EBackendContractTests(unittest.TestCase):
                     "manifestPath": str(manifest_path),
                     "expectedProfile": "release",
                     "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
                     "expectedPlatform": manifest["platform"],
                     "expectedArch": manifest["arch"],
                 }
             )
             self.assertNotEqual(r4.returncode, 0)
             self.assertIn("profile mismatch", r4.stderr)
+
+            # Wrong binary path
+            other_bin = Path(td) / "other-server"
+            other_bin.write_bytes(bin_path.read_bytes())
+            os.chmod(other_bin, 0o755)
+            r_path = run_verify(
+                {
+                    "binaryPath": str(other_bin),
+                    "manifestPath": str(manifest_path),
+                    "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
+                    "expectedPlatform": manifest["platform"],
+                    "expectedArch": manifest["arch"],
+                }
+            )
+            self.assertNotEqual(r_path.returncode, 0)
+            self.assertIn("path mismatch", r_path.stderr)
 
             # Non-executable binary
             os.chmod(bin_path, stat.S_IRUSR | stat.S_IWUSR)
@@ -149,6 +227,7 @@ class E2EBackendContractTests(unittest.TestCase):
                     "binaryPath": str(bin_path),
                     "manifestPath": str(manifest_path),
                     "expectedGitSha": manifest["gitSha"],
+                    "expectedSourceDigest": manifest["sourceDigest"],
                     "expectedPlatform": manifest["platform"],
                     "expectedArch": manifest["arch"],
                 }

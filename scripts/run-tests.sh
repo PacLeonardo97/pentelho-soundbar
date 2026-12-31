@@ -88,33 +88,50 @@ run_frontend_e2e() {
         bash "$tools" exec node npm run test:e2e:real --workspace=@soundbot/web || real_rc=$?
 
     mkdir -p "$web_dir/blob-report-merged" "$web_dir/test-results"
+    local mocked_blobs=0
+    local real_blobs=0
     local blob_count=0
     for f in "$web_dir"/blob-report-mocked/*.zip; do
         if [[ -f "$f" ]]; then
             cp "$f" "$web_dir/blob-report-merged/mocked-${blob_count}.zip"
+            mocked_blobs=$((mocked_blobs + 1))
             blob_count=$((blob_count + 1))
         fi
     done
     for f in "$web_dir"/blob-report-real/*.zip; do
         if [[ -f "$f" ]]; then
             cp "$f" "$web_dir/blob-report-merged/real-${blob_count}.zip"
+            real_blobs=$((real_blobs + 1))
             blob_count=$((blob_count + 1))
         fi
     done
 
+    local verify_rc=0
+    if [[ "$mocked_blobs" -eq 0 || "$real_blobs" -eq 0 ]]; then
+        echo "ERROR: Missing Playwright blob reports (mocked_blobs=${mocked_blobs}, real_blobs=${real_blobs})" >&2
+        verify_rc=1
+    fi
+
     if [[ "$blob_count" -gt 0 ]]; then
-        echo "==> [frontend] Merging ${blob_count} Playwright blob reports (mocked + real)"
+        echo "==> [frontend] Merging ${blob_count} Playwright blob reports (mocked=${mocked_blobs}, real=${real_blobs})"
         (
             cd "$web_dir"
             PLAYWRIGHT_HTML_OPEN=never bash "$tools" exec node npx playwright merge-reports --reporter html blob-report-merged
             PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/results.json bash "$tools" exec node npx playwright merge-reports --reporter json blob-report-merged
-        )
+        ) || verify_rc=1
         python3 -B -c '
-import json, sys
-data = json.loads(open(sys.argv[1], encoding="utf-8").read())
+import json, pathlib, sys
+report_path = pathlib.Path(sys.argv[1])
+e2e_root = pathlib.Path(sys.argv[2])
+data = json.loads(report_path.read_text(encoding="utf-8"))
 projects = {}
+reported_files = set()
 def walk(suite):
+    if suite.get("file"):
+        reported_files.add(suite["file"])
     for spec in suite.get("specs", []):
+        if spec.get("file"):
+            reported_files.add(spec["file"])
         for test in spec.get("tests", []):
             p = test.get("projectName", "unknown")
             projects[p] = projects.get(p, 0) + 1
@@ -122,15 +139,19 @@ def walk(suite):
         walk(child)
 for s in data.get("suites", []):
     walk(s)
-print(f"Merged Playwright report verified: {projects}")
+expected_mocked = sorted(p.name for p in e2e_root.glob("*.spec.ts"))
+expected_real = sorted(f"real/{p.name}" for p in (e2e_root / "real").glob("*.spec.ts"))
+missing = [f for f in expected_mocked + expected_real if f not in reported_files]
+print(f"Merged Playwright report verified: projects={projects} specFiles={len(reported_files)}")
 assert projects.get("mocked", 0) > 0, f"missing mocked tests in merged report: {projects}"
 assert projects.get("real", 0) > 0, f"missing real tests in merged report: {projects}"
-' "$web_dir/test-results/results.json"
+assert not missing, f"spec files missing from merged Playwright report: {missing}"
+' "$web_dir/test-results/results.json" "$web_dir/tests/e2e" || verify_rc=1
     fi
 
     rm -rf "$web_dir/blob-report-mocked" "$web_dir/blob-report-real" "$web_dir/blob-report-merged"
 
-    if [[ "$mocked_rc" -ne 0 || "$real_rc" -ne 0 ]]; then
+    if [[ "$mocked_rc" -ne 0 || "$real_rc" -ne 0 || "$verify_rc" -ne 0 ]]; then
         return 1
     fi
 }

@@ -42,16 +42,16 @@ jobs:
           workspaces: apps/server-rust -> target
           shared-key: backend-arm64-v2
           cache-on-failure: "true"
-      - name: Cache instrumented LLVM coverage target
-        uses: actions/cache@v4
+      - name: Cache instrumented LLVM coverage target (isolated from Cargo target)
+        uses: actions/cache@v6
         with:
-          path: apps/server-rust/target/llvm-cov-target
-          key: llvm-cov-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/server-rust/Cargo.lock', '.github/actions/setup-rust/action.yml') }}
+          path: packages/code-quality/.cache/rust-target
+          key: llvm-cov-target-0.9.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/server-rust/Cargo.lock', '.github/actions/setup-rust/action.yml', 'packages/code-quality/scripts/coverage-tools/rust.sh') }}
           restore-keys: |
-            llvm-cov-target-${{ runner.os }}-${{ runner.arch }}-
+            llvm-cov-target-0.9.4-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache cargo-llvm-cov binary
         id: cache-llvm-cov
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-llvm-cov
           key: cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
@@ -74,14 +74,14 @@ jobs:
           rustup component add llvm-tools-preview \
             --toolchain 1.100.1
 
-          if ! command -v cargo-llvm-cov >/dev/null 2>&1 || ! cargo llvm-cov --version | grep -q "0.9.4"; then
+          if ! command -v cargo-llvm-cov >/dev/null 2>&1 || ! cargo llvm-cov --version | grep -Fxq "cargo-llvm-cov 0.9.4"; then
             cargo install cargo-llvm-cov \
               --version 0.9.4 \
               --locked \
               --force
           fi
 
-          cargo llvm-cov --version | grep -q "0.9.4"
+          cargo llvm-cov --version | grep -Fxq "cargo-llvm-cov 0.9.4"
       - name: setup-native-voice
         uses: ./.github/actions/setup-native-voice
       - name: Run consolidated Rust tests, coverage, boundaries, and native voice suites

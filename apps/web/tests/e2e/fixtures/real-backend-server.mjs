@@ -20,7 +20,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { verifyPrecompiledBinaryContract } from "../../../../../scripts/e2e-backend-manifest.mjs";
+import {
+  computeRustSourceDigest,
+  normalizeFeatures,
+  verifyPrecompiledBinaryContract,
+} from "../../../../../scripts/e2e-backend-manifest.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../../..");
@@ -117,19 +121,30 @@ function resolveExpectedGitSha() {
       env: buildIsolatedEnv(),
       encoding: "utf8",
     }).trim();
-  } catch {
-    return undefined;
+  } catch (err) {
+    throw new Error("Unable to determine expected Git revision for E2E binary verification", {
+      cause: err,
+    });
   }
 }
 
 function ensureUpToDateBinary() {
   const precompiled = process.env.E2E_BACKEND_BIN;
   if (precompiled || process.env.E2E_NO_CARGO_BUILD === "1") {
+    const expectedFeatures = normalizeFeatures(
+      (process.env.E2E_CARGO_FEATURES ?? "default")
+        .split(",")
+        .map((f) => f.trim())
+        .filter(Boolean),
+      "E2E_CARGO_FEATURES",
+    );
     verifyPrecompiledBinaryContract({
       binaryPath: precompiled,
       manifestPath: process.env.E2E_BACKEND_MANIFEST,
       expectedProfile: cargoProfile,
       expectedGitSha: resolveExpectedGitSha(),
+      expectedSourceDigest: computeRustSourceDigest(repoRoot),
+      expectedFeatures,
       expectedPlatform: process.platform,
       expectedArch: process.arch,
     });

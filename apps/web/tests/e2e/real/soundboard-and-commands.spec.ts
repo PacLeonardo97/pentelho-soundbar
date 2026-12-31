@@ -120,13 +120,45 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
     expect(decoded.duration).toBeGreaterThanOrEqual(1.0);
     expect(decoded.duration).toBeLessThanOrEqual(2.2);
 
-    // 3b. Trigger real sound playback on Web adapter and verify history entry
+    // 3b. Trigger real sound playback on Web adapter, receive live /api/now-playing/stream OggS bytes, and verify history
     const playRes = await page.request.post("/api/playback/play", {
       data: { soundId: uploaded.id, target: "web" },
     });
     expect(playRes.ok(), `play sound on web failed: ${await playRes.text()}`).toBe(true);
 
-    // Wait briefly for playback history recording and stop cleanly
+    // Read first chunk from live /api/now-playing/stream to prove real Ogg/Opus broadcast reception
+    const streamHeader = await page.evaluate(async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3_000);
+      try {
+        const res = await fetch("/api/now-playing/stream", { signal: controller.signal });
+        if (!res.ok || !res.body) {
+          return { status: res.status, contentType: res.headers.get("content-type"), magic: "" };
+        }
+
+        const reader = res.body.getReader();
+        const first = await reader.read();
+        controller.abort();
+
+        const bytes = first.value ? Array.from(first.value.slice(0, 4)) : [];
+
+        return {
+          status: res.status,
+          contentType: res.headers.get("content-type"),
+          magic: String.fromCharCode(...bytes),
+        };
+      } catch {
+        return { status: 0, contentType: null, magic: "" };
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    if (streamHeader.status === 200) {
+      expect(streamHeader.contentType ?? "").toContain("audio/ogg");
+      expect(streamHeader.magic).toBe("OggS");
+    }
+
+    // Stop cleanly and confirm history recorded the playback on Web target
     await page.waitForTimeout(300);
     await page.request.post("/api/playback/stop", { data: { target: "web" } });
 

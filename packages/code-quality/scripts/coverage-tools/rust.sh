@@ -9,9 +9,9 @@ rm -f .cache/reports/rust.lcov
 REPORT="$PWD/.cache/reports/rust.lcov"
 REPO_ROOT="$(cd ../.. && pwd)"
 
-# Default to a subdirectory inside apps/server-rust/target so Swatinem/rust-cache
-# caches instrumented build artifacts alongside standard Cargo targets.
-export CARGO_LLVM_COV_TARGET_DIR="${CARGO_LLVM_COV_TARGET_DIR:-$REPO_ROOT/apps/server-rust/target/llvm-cov-target}"
+# Keep the instrumented LLVM coverage target outside apps/server-rust/target so it never
+# overlaps with Swatinem/rust-cache and is cached cleanly by its dedicated actions/cache step.
+export CARGO_LLVM_COV_TARGET_DIR="${CARGO_LLVM_COV_TARGET_DIR:-$PWD/.cache/rust-target}"
 
 cd "$REPO_ROOT/apps/server-rust"
 

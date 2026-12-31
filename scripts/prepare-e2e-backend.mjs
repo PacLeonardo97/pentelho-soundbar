@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 /**
  * Explicit backend preparation script for Playwright real-backend E2E tests.
- * Compiles `soundbot-server` incrementally via the pinned Rust toolchain and emits
- * a metadata & SHA-256 integrity manifest (revision, platform, arch, profile, features,
- * binaryPath, sha256) so Playwright can verify and launch the binary without invoking
- * Cargo at test startup.
+ * Compiles `soundbot-server` incrementally via the pinned Rust toolchain with the
+ * exact declared Cargo features and emits an integrity manifest (revision, dirty-tree
+ * source digest, platform, arch, profile, features, binaryPath, sha256) so Playwright
+ * can verify and launch the binary without invoking Cargo at test startup.
  */
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { computeRustSourceDigest, normalizeFeatures } from "./e2e-backend-manifest.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -19,10 +21,13 @@ const manifestCargoPath = path.join(serverDir, "Cargo.toml");
 const toolchainScript = path.join(repoRoot, "scripts/toolchain.sh");
 
 const profile = process.env.E2E_CARGO_PROFILE === "release" ? "release" : "debug";
-const features = (process.env.E2E_CARGO_FEATURES ?? "default")
-  .split(",")
-  .map((f) => f.trim())
-  .filter(Boolean);
+const features = normalizeFeatures(
+  (process.env.E2E_CARGO_FEATURES ?? "default")
+    .split(",")
+    .map((f) => f.trim())
+    .filter(Boolean),
+  "E2E_CARGO_FEATURES",
+);
 const outputManifest =
   process.env.E2E_BACKEND_MANIFEST || path.join(repoRoot, ".cache/e2e-backend-manifest.json");
 
@@ -54,8 +59,10 @@ function resolveGitSha() {
       cwd: repoRoot,
       encoding: "utf8",
     }).trim();
-  } catch {
-    throw new Error("Unable to determine git revision (set GITHUB_SHA or run inside git repo)");
+  } catch (err) {
+    throw new Error("Unable to determine git revision (set GITHUB_SHA or run inside git repo)", {
+      cause: err,
+    });
   }
 }
 
@@ -79,7 +86,20 @@ if (profile === "release") {
   cargoArgs.push("--release");
 }
 
-process.stdout.write(`[e2e-prepare] Building soundbot-server (${profile})...\n`);
+// Pass exact features to Cargo so manifest.features strictly matches the compiled binary.
+const hasDefault = features.includes("default");
+const extraFeatures = features.filter((f) => f !== "default");
+if (!hasDefault) {
+  cargoArgs.push("--no-default-features");
+}
+
+if (extraFeatures.length > 0) {
+  cargoArgs.push("--features", extraFeatures.join(","));
+}
+
+process.stdout.write(
+  `[e2e-prepare] Building soundbot-server (profile=${profile}, features=${features.join(",")})...\n`,
+);
 execFileSync("bash", cargoArgs, { cwd: repoRoot, stdio: "inherit" });
 
 // eslint-disable-next-line security/detect-non-literal-fs-filename -- resolved from cargo metadata target_directory
@@ -92,6 +112,7 @@ const sha256 = crypto.createHash("sha256").update(fs.readFileSync(binaryPath)).d
 const manifest = {
   binaryPath,
   gitSha: resolveGitSha(),
+  sourceDigest: computeRustSourceDigest(repoRoot),
   platform: process.platform,
   arch: process.arch,
   profile,

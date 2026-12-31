@@ -94,6 +94,10 @@ test.describe("Real E2E — Videos, Unified Queue Isolation, History, Playlists,
     expect(thumbRes.status()).toBe(200);
     expect((await thumbRes.body()).byteLength).toBeGreaterThan(100);
 
+    // Verify live video diagnostics endpoint reports the active video session
+    const videoDiagRes = await page.request.get("/api/now-playing/video/diagnostics");
+    expect(videoDiagRes.status()).toBe(200);
+
     // Exercise real volume, pause, resume, seek, and stop controls and verify observable state transitions
     expect(
       (

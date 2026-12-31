@@ -193,9 +193,19 @@ test.describe("Soak / Prolonged Stability Profile (Continuous Real Media & Separ
       const peakRss = Math.max(...processRssSamples);
       expect(peakRss - baselineRss).toBeLessThan(256 * 1024 * 1024);
 
-      // Keep systemMemorySamples & cpuSamples referenced for observability without mixing with RSS
-      expect(systemMemorySamples.every((v) => v > 0)).toBe(true);
-      expect(cpuSamples.every((v) => v >= 0)).toBe(true);
+      // On Linux (/proc available), require real system RAM and CPU samples; never pass vacuous empty arrays
+      if (process.platform === "linux") {
+        expect(systemMemorySamples.length).toBeGreaterThanOrEqual(2);
+        expect(cpuSamples.length).toBeGreaterThanOrEqual(2);
+      }
+
+      if (systemMemorySamples.length > 0) {
+        expect(Math.min(...systemMemorySamples)).toBeGreaterThan(0);
+      }
+
+      if (cpuSamples.length > 0) {
+        expect(Math.min(...cpuSamples)).toBeGreaterThanOrEqual(0);
+      }
     } finally {
       await page.request.post("/api/playback/stop", { data: { target: "web" } });
       await page.request.post("/api/videos/player/stop", { data: { target: "web" } });
