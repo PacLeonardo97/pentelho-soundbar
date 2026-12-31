@@ -15,6 +15,17 @@ fn main() -> anyhow::Result<()> {
         return soundbot_server::domain::voice::whisper::run_whisper_worker_stdio();
     }
 
+    if let Some(pos) = std::env::args().position(|arg| arg == "--dump-openapi") {
+        use utoipa::OpenApi as _;
+        let json = soundbot_server::app::ApiDoc::openapi().to_pretty_json()?;
+        if let Some(path) = std::env::args().nth(pos + 1) {
+            std::fs::write(&path, format!("{json}\n"))?;
+        } else {
+            println!("{json}");
+        }
+        return Ok(());
+    }
+
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?

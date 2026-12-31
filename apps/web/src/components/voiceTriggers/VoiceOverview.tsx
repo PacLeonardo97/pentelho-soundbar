@@ -24,7 +24,8 @@ export function VoiceStatus() {
   const client = useQueryClient();
   const { data, error, isFetching } = useQuery({
     ...resourceOptions<VoiceRecognitionStatus>("/voice-triggers/status"),
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
 
   return (
@@ -71,7 +72,8 @@ export function VoiceStatus() {
 export function VoiceProviders() {
   const { data, error } = useQuery({
     ...resourceOptions<VoiceProvider[]>("/voice-triggers/providers"),
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
 
   return (

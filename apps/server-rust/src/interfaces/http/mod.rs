@@ -10,6 +10,7 @@ pub mod host_admin;
 pub mod middleware;
 pub mod music;
 pub mod now_playing;
+pub mod overview;
 pub mod queue;
 pub mod settings;
 pub mod soundboard;

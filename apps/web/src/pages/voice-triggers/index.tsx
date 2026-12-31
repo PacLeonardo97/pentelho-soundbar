@@ -109,7 +109,7 @@ function isVoiceTab(value: string | null): value is VoiceTab {
 function VoiceSetupChecklist({ onOpenTab }: { onOpenTab: (tab: VoiceTab) => void }) {
   const { data: providers } = useQuery({
     ...resourceOptions<VoiceEngineProviderHealth[]>("/voice-triggers/engine/providers"),
-    refetchInterval: 30_000,
+    refetchInterval: false,
   });
 
   const isCategoryReady = (cat: VoiceEngineProviderHealth["category"]) =>

@@ -1,6 +1,8 @@
 FROM node:24.20.0-bookworm-slim AS build
 
 ARG TARGETARCH
+ARG BUILD_GIT_SHA=unknown
+ENV BUILD_GIT_SHA=${BUILD_GIT_SHA}
 
 WORKDIR /app
 
@@ -31,6 +33,9 @@ RUN npm run build -w @soundbot/web \
       fs.mkdirSync(path.join(out, "assets"), { recursive: true }); \
       const html = fs.readFileSync(path.join(dist, "activity.html"), "utf8"); \
       fs.writeFileSync(path.join(out, "index.html"), html); \
+      if (fs.existsSync(path.join(dist, "version.json"))) { \
+        fs.copyFileSync(path.join(dist, "version.json"), path.join(out, "version.json")); \
+      } \
       const seen = new Set(); \
       const queue = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]); \
       while (queue.length > 0) { \

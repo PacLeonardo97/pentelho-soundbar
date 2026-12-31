@@ -48,14 +48,14 @@ export function useVideoActions(target: VideoMediaTarget) {
     play: (video: VideoItem) =>
       run(
         () => videoApi.play(video, target),
-        ["/videos/player", "/videos/history", "/videos/queue", "/queue"],
+        ["/videos/player", "/videos/history", "/queue", "/overview"],
       ),
     enqueue: (video: VideoItem, overrideTarget?: VideoMediaTarget) => {
       const destination = overrideTarget ?? target;
 
       return run(
         () => videoApi.enqueue(video, destination),
-        ["/queue", "/videos/queue", "/videos/player"],
+        ["/queue", "/videos/player", "/overview"],
         `Vídeo adicionado à fila de ${mediaTargetLabel(destination)}.`,
       );
     },
@@ -65,7 +65,7 @@ export function useVideoActions(target: VideoMediaTarget) {
         [
           "/videos/player",
           ...(["next", "previous", "stop", "shuffle"].includes(action)
-            ? ["/queue", "/videos/queue", "/videos/history", "/playback/status"]
+            ? ["/queue", "/videos/history", "/playback/status", "/overview"]
             : []),
         ],
       ),
@@ -84,9 +84,9 @@ export function useVideoActions(target: VideoMediaTarget) {
             items.map((item) => item.id),
             target,
           ),
-        ["/queue", "/videos/queue"],
+        ["/queue"],
       ),
-    removeQueue: (id: string) => run(() => videoApi.removeQueue(id), ["/queue", "/videos/queue"]),
-    clearQueue: () => run(() => videoApi.clearQueue(target), ["/queue", "/videos/queue"]),
+    removeQueue: (id: string) => run(() => videoApi.removeQueue(id), ["/queue"]),
+    clearQueue: () => run(() => videoApi.clearQueue(target), ["/queue"]),
   };
 }

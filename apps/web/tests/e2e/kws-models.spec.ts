@@ -1,12 +1,18 @@
-import { expect, test } from "@playwright/test";
-
 import { createVoiceTriggerMock } from "../../src/mocks/voiceTriggerMock";
 import type { VoiceModelInfo } from "../../src/types/voiceTriggers";
+import { expect, test } from "./fixtures/runtime-guard";
 
 test.describe("KWS enrollment, preview, settings, test lab, and deletion", () => {
   test("validates WAV uploads, retries failed samples without duplication, groups models, tests KWS, and cleans object URLs (18 checks)", async ({
     page,
+    guard,
   }) => {
+    guard.expectHttpError({
+      url: "/api/voice-triggers/models/import-kws",
+      status: 400,
+      method: "POST",
+    });
+
     const mock = createVoiceTriggerMock();
     const models: VoiceModelInfo[] = [];
     const uploads: string[] = [];

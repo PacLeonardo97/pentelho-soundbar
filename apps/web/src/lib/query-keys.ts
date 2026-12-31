@@ -17,18 +17,23 @@ export const queryKeys = {
 };
 export function affectedResources(path: string) {
   if (path.startsWith("/bot/"))
-    return ["/bot/status", "/teamspeak/channels", "/teamspeak/users", "/auto-channel/status"];
+    return [
+      "/overview",
+      "/bot/status",
+      "/teamspeak/channels",
+      "/teamspeak/users",
+      "/auto-channel/status",
+    ];
   if (path.startsWith("/discord/")) return ["/discord/status"];
   if (path.startsWith("/commands"))
     return [
       "/commands",
-      ...(path.endsWith("/execute")
-        ? ["/playback/status", "/playback/queue", "/queue", "/history"]
-        : []),
+      "/overview",
+      ...(path.endsWith("/execute") ? ["/playback/status", "/queue", "/history"] : []),
     ];
-  if (path.startsWith("/sounds")) return ["/sounds"];
+  if (path.startsWith("/sounds")) return ["/sounds", "/overview"];
   if (path.startsWith("/playback"))
-    return ["/playback/status", "/playback/queue", "/queue", "/videos/player", "/history"];
+    return ["/overview", "/playback/status", "/queue", "/videos/player", "/history"];
 
   return [path.split("?")[0]];
 }

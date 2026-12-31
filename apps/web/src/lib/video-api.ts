@@ -46,7 +46,7 @@ export const videoApi = {
   },
   queue: (page: number, signal?: AbortSignal, target?: VideoMediaTarget) =>
     api<VideoList<VideoQueueItem>>(
-      `/videos/queue?${pageQuery(page, 100)}${targetParam(target)}`,
+      `/queue?kind=video&${pageQuery(page, 100)}${targetParam(target)}`,
       "GET",
       undefined,
       { signal },
@@ -67,10 +67,13 @@ export const videoApi = {
     return api(`/videos/player/${action}${scoped}`, "POST", body);
   },
   reorder: (ids: string[], target?: VideoMediaTarget) =>
-    api("/videos/queue/reorder", "PATCH", target ? { ids, target } : { ids }),
-  removeQueue: (id: string) => api(`/videos/queue/${encodeURIComponent(id)}`, "DELETE"),
+    api("/queue/reorder", "PATCH", target ? { ids, target } : { ids }),
+  removeQueue: (id: string) => api(`/queue/${encodeURIComponent(id)}`, "DELETE"),
   clearQueue: (target?: VideoMediaTarget) =>
-    api(target ? `/videos/queue?target=${encodeURIComponent(target)}` : "/videos/queue", "DELETE"),
+    api(
+      target ? `/queue?kind=video&target=${encodeURIComponent(target)}` : "/queue?kind=video",
+      "DELETE",
+    ),
 };
 
 type UploadOptions = {

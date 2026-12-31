@@ -1,6 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
-import { useApi } from "../../hooks/useApi";
+import { resourceOptions } from "../../lib/query-options";
 import {
   type AutoChannelStatus as S,
   formatCountdown,
@@ -28,8 +29,12 @@ function badgeTone(s: S) {
   return "bg-emerald-950 text-emerald-300";
 }
 
-export function AutoChannelStatus() {
-  const { data: s } = useApi<S>("/auto-channel/status");
+export function AutoChannelStatus({ status: providedStatus }: { status?: S | null } = {}) {
+  const { data: fetched } = useQuery({
+    ...resourceOptions<S>("/auto-channel/status"),
+    enabled: providedStatus === undefined,
+  });
+  const s = providedStatus === undefined ? fetched : providedStatus;
   if (!s) return null;
 
   const willDisconnect =
@@ -78,10 +83,12 @@ export function AutoChannelStatus() {
 function Countdown({ deadline }: { deadline: string | null }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
+    if (!deadline) return;
+
     const t = setInterval(() => setNow(Date.now()), 1000);
 
     return () => clearInterval(t);
-  }, []);
+  }, [deadline]);
 
   return <>{formatCountdown(secondsLeft(deadline, now))}</>;
 }

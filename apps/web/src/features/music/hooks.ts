@@ -50,11 +50,7 @@ export function useMusicActions(target: MediaTarget = "teamspeak") {
     addToQueue: (track: MusicTrack) =>
       run(async () => {
         await api("/music/queue", "POST", { url: track.url, target });
-        await Promise.all([
-          refresh("/queue"),
-          refresh("/playback/queue"),
-          refresh("/playback/status"),
-        ]);
+        await Promise.all([refresh("/queue"), refresh("/playback/status"), refresh("/overview")]);
       }),
     saveFavorite: (track: MusicTrack) =>
       run(async () => {
@@ -83,11 +79,7 @@ export function useMusicActions(target: MediaTarget = "teamspeak") {
         await api(`/playback/${path}`, method, body);
         await refresh("/playback/status");
         if (["shuffle", "skip", "previous", "stop"].includes(path))
-          await Promise.all([
-            refresh("/queue"),
-            refresh("/playback/queue"),
-            refresh("/videos/player"),
-          ]);
+          await Promise.all([refresh("/queue"), refresh("/videos/player"), refresh("/overview")]);
       }),
   };
 }

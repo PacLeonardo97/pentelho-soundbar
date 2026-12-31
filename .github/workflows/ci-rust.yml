@@ -7,7 +7,7 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: apps/server-rust
@@ -42,9 +42,22 @@ jobs:
           workspaces: apps/server-rust -> target
           shared-key: backend-arm64-v2
           cache-on-failure: "true"
+      - name: Cache instrumented LLVM coverage target (isolated from Cargo target)
+        uses: actions/cache@v6
+        with:
+          path: packages/code-quality/.cache/rust-target
+          key: llvm-cov-target-0.9.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/server-rust/Cargo.lock', '.github/actions/setup-rust/action.yml', 'packages/code-quality/scripts/coverage-tools/rust.sh') }}
+          restore-keys: |
+            llvm-cov-target-0.9.4-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache cargo-llvm-cov binary
+        id: cache-llvm-cov
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-llvm-cov
+          key: cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Run Clippy
+      - name: Run Clippy (full workspace, all targets, all features, -D warnings)
         run: |
           cargo clippy \
             --locked \
@@ -52,21 +65,7 @@ jobs:
             --all-targets \
             --all-features \
             -- -D warnings
-      - name: Check compilation
-        run: |
-          cargo check \
-            --locked \
-            --workspace \
-            --all-targets \
-            --all-features
-      - name: setup-native-voice
-        uses: ./.github/actions/setup-native-voice
-      - name: Run consolidated Rust test suite
-        working-directory: .
-        run: bash scripts/run-tests.sh rust
-      - name: Build production binary
-        run: cargo build --locked --release
-      - name: Install Rust coverage tools
+      - name: Ensure Rust coverage tools
         working-directory: .
         shell: bash
         run: |
@@ -75,18 +74,25 @@ jobs:
           rustup component add llvm-tools-preview \
             --toolchain 1.100.1
 
-          cargo install cargo-llvm-cov \
-            --version 0.9.4 \
-            --locked
+          if ! command -v cargo-llvm-cov >/dev/null 2>&1 || ! cargo llvm-cov --version | grep -Fxq "cargo-llvm-cov 0.9.4"; then
+            cargo install cargo-llvm-cov \
+              --version 0.9.4 \
+              --locked \
+              --force
+          fi
 
-          cargo llvm-cov --version
-      - name: Generate Rust coverage
-        working-directory: packages/code-quality
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          bash scripts/coverage-tools/rust.sh
+          cargo llvm-cov --version | grep -Fxq "cargo-llvm-cov 0.9.4"
+      - name: setup-native-voice
+        uses: ./.github/actions/setup-native-voice
+      - name: Run consolidated Rust tests, coverage, boundaries, and native voice suites
+        working-directory: .
+        env:
+          RUST_TESTS_VIA_COVERAGE: "1"
+        run: bash scripts/run-tests.sh rust
+      - name: Verify release compilation (parallel CI codegen; production Dockerfile keeps codegen-units=1)
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: cargo build --locked --release
       - name: Normalize backend quality reports
         working-directory: .
         run: python3 packages/code-quality/scripts/coverage-tools/normalize.py

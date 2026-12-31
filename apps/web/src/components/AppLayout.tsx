@@ -35,6 +35,7 @@ import { FloatingDebugControls } from "./nowPlaying/FloatingDebugControls";
 import { FloatingMediaPlayer } from "./nowPlaying/FloatingMediaPlayer";
 import { FloatingPlayerHeaderTrigger } from "./nowPlaying/FloatingPlayerHeaderTrigger";
 import { Button } from "./ui";
+import { UpdateAvailableBanner } from "./UpdateAvailableBanner";
 
 const SIDEBAR_STORAGE_KEY = "soundbot:sidebar:open";
 
@@ -385,6 +386,10 @@ export function AppLayout() {
               </span>
             </div>
           </header>
+
+          <div className="mt-4">
+            <UpdateAvailableBanner />
+          </div>
 
           <Routes>
             <Route path="/" element={<Dashboard />} />

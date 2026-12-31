@@ -1,4 +1,26 @@
+export type {
+  ApiMethod,
+  ApiPath,
+  ApiRequestBody,
+  ApiResponse,
+  components as OpenApiComponents,
+  paths as OpenApiPaths,
+  Schema as OpenApiSchema,
+} from "./generated/openapi-types";
+export {
+  ALL_WS_TOPICS,
+  WS_PROTOCOL_VERSION,
+  type WsClientCommand,
+  type WsServerEnvelope,
+  type WsTopic,
+} from "./ws";
+import type { Schema as OpenApiSchema } from "./generated/openapi-types";
+
 export type BotStatus = { connected: boolean; channelId: string | null; error: string | null };
+export type BotStatusResponse = OpenApiSchema<"BotStatusResponse">;
+export type OverviewCounts = OpenApiSchema<"OverviewCounts">;
+export type OverviewResponse = OpenApiSchema<"OverviewResponse">;
+export type DatabaseMetricsSnapshot = OpenApiSchema<"DatabaseMetricsSnapshot">;
 export type Sound = {
   id: number;
   name: string;
@@ -12,27 +34,10 @@ export type Sound = {
   created_at: string;
   updated_at: string;
 };
-export type Command = {
-  id: number;
-  name: string;
-  description: string;
-  trigger: string;
-  sound_id: number;
-  enabled: number;
-  cooldown_seconds: number;
-  created_at: string;
-  updated_at: string;
-};
+export type Command = OpenApiSchema<"Command">;
 export type WsEvent = { type: string; payload: unknown; at: string };
 
-export type PaginationMeta = {
-  page: number;
-  limit: number;
-  total: number;
-  totalPages: number;
-  hasNextPage: boolean;
-  hasPreviousPage: boolean;
-};
+export type PaginationMeta = OpenApiSchema<"PaginationMeta">;
 export type PaginatedResponse<T> = { data: T[]; meta: PaginationMeta };
 
 export type VideoProvider = "local" | "youtube" | "torrent";

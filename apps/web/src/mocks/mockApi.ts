@@ -160,6 +160,7 @@ db.commands = [
     sound_id: 1,
     enabled: 1,
     cooldown_seconds: 3,
+    permission: "everyone",
     created_at: now(),
     updated_at: now(),
   },
@@ -171,6 +172,7 @@ db.commands = [
     sound_id: 2,
     enabled: 0,
     cooldown_seconds: 5,
+    permission: "everyone",
     created_at: now(),
     updated_at: now(),
   },
@@ -573,6 +575,7 @@ function handle(path: string, method: string, body: MockBody): unknown {
           trigger: body.name,
           enabled: 1,
           cooldown_seconds: 3,
+          permission: "everyone",
           ...(body as unknown as Partial<Command>),
           name: body.name,
           sound_id: body.sound_id,
@@ -766,6 +769,34 @@ export async function mockApi<T>(path: string, method = "GET", body?: unknown): 
     videoMockActive = true;
 
     return clone(videoMock.handle(path, method.toUpperCase(), body)) as T;
+  }
+
+  if (path.split("?")[0] === "/overview" && method.toUpperCase() === "GET") {
+    const emptyBody = {} as MockBody;
+    const bot = handle("/bot/status", "GET", emptyBody) as Record<string, unknown>;
+    const sounds = handle("/sounds", "GET", emptyBody) as unknown[];
+    const commands = handle("/commands", "GET", emptyBody) as unknown[];
+    const users = handle("/teamspeak/users", "GET", emptyBody) as unknown[];
+    const channels = handle("/teamspeak/channels", "GET", emptyBody) as unknown[];
+    const autoChannel = handle("/auto-channel/status", "GET", emptyBody) as Record<string, unknown>;
+    const playback = handle("/playback/status", "GET", emptyBody) as Record<string, unknown>;
+    const historyPage = handle("/history?page=1&limit=8", "GET", emptyBody) as { data: unknown[] };
+    const video = videoMock.handle("/videos/player", "GET");
+
+    return clone({
+      bot,
+      counts: {
+        sounds: sounds.length,
+        commands: commands.length,
+        users: users.length,
+        channels: channels.length,
+      },
+      autoChannel,
+      playback,
+      video,
+      recentHistory: historyPage.data,
+      generatedAt: new Date().toISOString(),
+    }) as T;
   }
 
   return clone(handle(path, method.toUpperCase(), body as MockBody)) as T;

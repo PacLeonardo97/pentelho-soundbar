@@ -1,4 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { expect, test } from "./fixtures/runtime-guard";
 
 const LONG_MUSIC_TITLE =
   "Bohemian Rhapsody — Live at Wembley Stadium 1986 Full Remastered Audio Stream Edition With Very Long Title";

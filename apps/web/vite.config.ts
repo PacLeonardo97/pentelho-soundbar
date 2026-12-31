@@ -1,20 +1,47 @@
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
+const buildTime = new Date().toISOString();
+const gitSha = (process.env.BUILD_GIT_SHA || process.env.GITHUB_SHA || "dev").slice(0, 12);
+const buildVersion =
+  gitSha !== "dev"
+    ? `${gitSha}-${createHash("sha256").update(`${gitSha}:${buildTime}`).digest("hex").slice(0, 8)}`
+    : `dev-${createHash("sha256").update(buildTime).digest("hex").slice(0, 8)}`;
+
 export default defineConfig({
+  define: {
+    __APP_BUILD_VERSION__: JSON.stringify(buildVersion),
+    __APP_BUILD_TIME__: JSON.stringify(buildTime),
+  },
   plugins: [
     tailwindcss(),
     {
       name: "activity-dev-route",
       configureServer(server) {
-        server.middlewares.use((req, _res, next) => {
+        server.middlewares.use((req, res, next) => {
+          if (req.url === "/version.json") {
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store, must-revalidate");
+            res.end(JSON.stringify({ version: buildVersion, builtAt: buildTime }));
+
+            return;
+          }
+
           if (req.url === "/activity" || req.url?.startsWith("/activity?")) {
             req.url = req.url.replace(/^\/activity/, "/activity.html");
           }
 
           next();
+        });
+      },
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "version.json",
+          source: `${JSON.stringify({ version: buildVersion, builtAt: buildTime }, null, 2)}\n`,
         });
       },
     },
@@ -63,9 +90,19 @@ export default defineConfig({
   },
   server: {
     port: 8080,
-    proxy: {
-      "/api": "http://localhost:3030",
-      "/ws": { target: "ws://localhost:3030", ws: true },
-    },
+    ...(process.env.VITE_DISABLE_BACKEND_PROXY === "1"
+      ? {}
+      : {
+          proxy: {
+            "/api": process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030",
+            "/ws": {
+              target: (process.env.VITE_PROXY_TARGET || "http://127.0.0.1:3030").replace(
+                /^http/,
+                "ws",
+              ),
+              ws: true,
+            },
+          },
+        }),
   },
 });

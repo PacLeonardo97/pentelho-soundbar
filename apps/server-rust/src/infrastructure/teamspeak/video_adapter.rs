@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 use crate::app::AppState;
@@ -28,7 +28,7 @@ use crate::infrastructure::teamspeak::stream_signaling::{
     build_stop_stream_cmd, build_stream_signaling_cmd, encode_ice_candidate_signal,
     parse_signaling_json,
 };
-use crate::interfaces::ws::WsEnvelope;
+use crate::interfaces::ws::WsHub;
 
 type IceCandidateEvent = (u64, String, Option<String>, Option<u16>);
 
@@ -48,7 +48,7 @@ struct PendingStart {
 #[derive(Clone)]
 pub struct TeamSpeakVideoAdapter {
     teamspeak: TeamSpeakManager,
-    ws_tx: broadcast::Sender<WsEnvelope>,
+    ws_hub: WsHub,
     generation: Arc<AtomicU64>,
     active_session_id: Arc<RwLock<Option<String>>>,
     binding: Arc<Mutex<Option<TeamSpeakVideoBinding>>>,
@@ -58,10 +58,10 @@ pub struct TeamSpeakVideoAdapter {
 
 impl TeamSpeakVideoAdapter {
     #[must_use]
-    pub fn new(teamspeak: TeamSpeakManager, ws_tx: broadcast::Sender<WsEnvelope>) -> Self {
+    pub fn new(teamspeak: TeamSpeakManager, ws_hub: WsHub) -> Self {
         Self {
             teamspeak,
-            ws_tx,
+            ws_hub,
             generation: Arc::new(AtomicU64::new(0)),
             active_session_id: Arc::new(RwLock::new(None)),
             binding: Arc::new(Mutex::new(None)),
@@ -177,10 +177,9 @@ impl TeamSpeakVideoAdapter {
             publisher: session.publisher,
             ice_tx,
         });
-        let _ = self.ws_tx.send(WsEnvelope::new(
-            "video:published",
-            json!({ "streamId": stream_id }),
-        ));
+        let _ = self
+            .ws_hub
+            .publish("video:published", json!({ "streamId": stream_id }));
     }
 
     async fn clear_pending_if_gen(&self, my_gen: u64) {

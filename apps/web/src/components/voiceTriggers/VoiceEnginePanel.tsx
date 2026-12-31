@@ -82,7 +82,8 @@ export function VoiceEngineProviders() {
   const [editing, setEditing] = useState<VoiceEngineProviderHealth | null>(null);
   const { data, error, isFetching } = useQuery({
     ...resourceOptions<VoiceEngineProviderHealth[]>("/voice-triggers/engine/providers"),
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
 
   return (
@@ -234,7 +235,8 @@ export function VoiceEngineProviders() {
 export function VoiceEngineSessions() {
   const { data } = useQuery({
     ...resourceOptions<VoiceEngineSessionSnapshot[]>("/voice-triggers/engine/sessions"),
-    refetchInterval: 10_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   });
 
   return (

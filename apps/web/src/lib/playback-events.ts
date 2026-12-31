@@ -52,16 +52,14 @@ function applyQueueOrPlaybackEvent(
 
   if (type === "queue.updated") {
     refresh("/queue");
-    refresh("/playback/queue");
-    refresh("/videos/queue");
 
     return true;
   }
 
   if (type === "playback.queue.updated") {
     refresh("/queue");
-    refresh("/playback/queue");
     refresh("/history");
+    refresh("/overview");
 
     return true;
   }
@@ -70,7 +68,7 @@ function applyQueueOrPlaybackEvent(
     refresh("/playback/status");
     if (type === "playback.finished" || type === "playback.error" || type === "playback.started") {
       refresh("/history");
-      refresh("/music/history");
+      refresh("/overview");
     }
 
     return true;
@@ -80,10 +78,10 @@ function applyQueueOrPlaybackEvent(
 }
 
 const prefixRefreshes: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["auto_channel.", ["/auto-channel/status", "/bot/status"]],
-  ["bot.", ["/bot/status"]],
-  ["sound.", ["/sounds"]],
-  ["command.", ["/commands"]],
+  ["auto_channel.", ["/auto-channel/status", "/bot/status", "/overview"]],
+  ["bot.", ["/bot/status", "/overview"]],
+  ["sound.", ["/sounds", "/overview"]],
+  ["command.", ["/commands", "/overview"]],
   ["music.playlist.", ["/music/playlists"]],
 ];
 
@@ -130,6 +128,18 @@ export function applyPlaybackMessage(queryClient: QueryClient, raw: string) {
   if (applyQueueOrPlaybackEvent(queryClient, type, payload, refresh)) return;
   if (type === "auto_channel.status") {
     queryClient.setQueryData(["/auto-channel/status"], payload);
+    queryClient.setQueryData(["/overview"], (prev: Record<string, unknown> | undefined) =>
+      prev ? { ...prev, autoChannel: payload } : prev,
+    );
+
+    return;
+  }
+
+  if (type === "bot.status") {
+    queryClient.setQueryData(["/bot/status"], payload);
+    queryClient.setQueryData(["/overview"], (prev: Record<string, unknown> | undefined) =>
+      prev ? { ...prev, bot: payload } : prev,
+    );
 
     return;
   }

@@ -48,7 +48,42 @@ pub async fn track_http_telemetry(
     if let Ok(val) = HeaderValue::from_str(&correlation_id) {
         response.headers_mut().insert(CORRELATION_HEADER, val);
     }
+    if let Some(successor) = deprecated_route_successor(&method, &path) {
+        response.headers_mut().insert(
+            HeaderName::from_static("deprecation"),
+            HeaderValue::from_static("true"),
+        );
+        if let Ok(link_val) =
+            HeaderValue::from_str(&format!("<{successor}>; rel=\"successor-version\""))
+        {
+            response
+                .headers_mut()
+                .insert(axum::http::header::LINK, link_val);
+        }
+    }
     response
+}
+
+fn deprecated_route_successor(method: &str, path: &str) -> Option<&'static str> {
+    if path == "/api/playback/queue" || path.starts_with("/api/playback/queue/") {
+        return Some("/api/queue");
+    }
+    if (path == "/api/videos/queue" && method != "POST")
+        || path == "/api/videos/queue/reorder"
+        || path.starts_with("/api/videos/queue/")
+    {
+        return Some("/api/queue");
+    }
+    if path == "/api/music/history" {
+        return Some("/api/history?kind=music");
+    }
+    if path == "/api/videos/history" {
+        return Some("/api/history?kind=video");
+    }
+    if path == "/api/voice-triggers/history" {
+        return Some("/api/history?kind=voice");
+    }
+    None
 }
 
 pub async fn require_auth(

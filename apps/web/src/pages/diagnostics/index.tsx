@@ -199,7 +199,8 @@ export function Diagnostics() {
   const snapshotQuery = useQuery({
     queryKey: diagnosticsKeys.snapshot,
     queryFn: ({ signal }) => fetchDiagnosticsSnapshot(signal),
-    refetchInterval: 10_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     placeholderData: keepPreviousData,
   });
 
@@ -207,7 +208,8 @@ export function Diagnostics() {
     queryKey: diagnosticsKeys.history,
     queryFn: ({ signal }) => fetchDiagnosticsHistory(120, signal),
     enabled: activeTab === "history" || activeTab === "overview",
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     placeholderData: keepPreviousData,
   });
 

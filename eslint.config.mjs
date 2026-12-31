@@ -38,8 +38,13 @@ export default [
     "apps/web/vite.config.ts",
     "apps/web/vitest.config.ts",
     "apps/web/playwright.config.ts",
+    "apps/web/tests/e2e/**/*.ts",
   ]),
-  ...scope(react, ["apps/web/src/**/*.{ts,tsx}", "apps/web/tests/**/*.{ts,tsx}"]),
+  ...scope(react, [
+    "apps/web/src/**/*.{ts,tsx}",
+    "apps/web/tests/unit/**/*.{ts,tsx}",
+    "apps/web/tests/components/**/*.{ts,tsx}",
+  ]),
 
   ...ui.map((config) => ({
     ...config,

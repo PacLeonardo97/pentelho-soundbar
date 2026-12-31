@@ -74,7 +74,7 @@ impl SoundboardRepository {
 
     pub fn list_sounds_for(&self, target: Option<MediaTarget>) -> AppResult<Vec<Sound>> {
         let Some(target) = target else {
-            return self.db.with_conn(|conn| {
+            return self.db.with_read_conn(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, original_filename, stored_filename, file_path, mime_type, \
                      size_bytes, duration_ms, volume, created_at, updated_at \
@@ -87,7 +87,7 @@ impl SoundboardRepository {
             });
         };
         let target_str = target.as_str();
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT s.id, s.name, s.original_filename, s.stored_filename, s.file_path, \
                  s.mime_type, s.size_bytes, s.duration_ms, \
@@ -106,7 +106,7 @@ impl SoundboardRepository {
 
     pub fn get_sound_volume_for(&self, id: i64, target: MediaTarget) -> AppResult<Option<i64>> {
         let target_str = target.as_str();
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT COALESCE(sav.volume, s.volume) \
                  FROM sounds s \
@@ -121,7 +121,7 @@ impl SoundboardRepository {
     }
 
     pub fn get_sound(&self, id: i64) -> AppResult<Option<Sound>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT id, name, original_filename, stored_filename, file_path, mime_type, \
                  size_bytes, duration_ms, volume, created_at, updated_at \
@@ -277,7 +277,7 @@ impl SoundboardRepository {
     }
 
     pub fn list_commands(&self) -> AppResult<Vec<Command>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, description, trigger, sound_id, enabled, cooldown_seconds, \
                  permission, created_at, updated_at FROM commands ORDER BY name",
@@ -290,7 +290,7 @@ impl SoundboardRepository {
     }
 
     pub fn get_command(&self, id: i64) -> AppResult<Option<Command>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT id, name, description, trigger, sound_id, enabled, cooldown_seconds, \
                  permission, created_at, updated_at FROM commands WHERE id = ?1",
@@ -302,45 +302,50 @@ impl SoundboardRepository {
     }
 
     pub fn insert_command(&self, input: &NewCommand) -> AppResult<Command> {
-        let id = self.db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO commands(name, description, trigger, sound_id, enabled, \
-                 cooldown_seconds, permission) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    input.name,
-                    input.description,
-                    input.trigger,
-                    input.sound_id,
-                    input.enabled,
-                    input.cooldown_seconds,
-                    input.permission,
-                ],
-            )?;
-            Ok(conn.last_insert_rowid())
-        })?;
+        let id = self
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO commands(name, description, trigger, sound_id, enabled, \
+                     cooldown_seconds, permission) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        input.name,
+                        input.description,
+                        input.trigger,
+                        input.sound_id,
+                        input.enabled,
+                        input.cooldown_seconds,
+                        input.permission,
+                    ],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .map_err(map_command_constraint_error)?;
         self.get_command(id)?
             .ok_or_else(|| AppError::internal("Falha ao carregar comando criado"))
     }
 
     pub fn update_command(&self, id: i64, input: &NewCommand) -> AppResult<Command> {
-        self.db.with_conn(|conn| {
-            conn.execute(
-                "UPDATE commands SET name = ?1, description = ?2, trigger = ?3, sound_id = ?4, \
-                 enabled = ?5, cooldown_seconds = ?6, permission = ?7, \
-                 updated_at = CURRENT_TIMESTAMP WHERE id = ?8",
-                params![
-                    input.name,
-                    input.description,
-                    input.trigger,
-                    input.sound_id,
-                    input.enabled,
-                    input.cooldown_seconds,
-                    input.permission,
-                    id,
-                ],
-            )?;
-            Ok(())
-        })?;
+        self.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE commands SET name = ?1, description = ?2, trigger = ?3, sound_id = ?4, \
+                     enabled = ?5, cooldown_seconds = ?6, permission = ?7, \
+                     updated_at = CURRENT_TIMESTAMP WHERE id = ?8",
+                    params![
+                        input.name,
+                        input.description,
+                        input.trigger,
+                        input.sound_id,
+                        input.enabled,
+                        input.cooldown_seconds,
+                        input.permission,
+                        id,
+                    ],
+                )?;
+                Ok(())
+            })
+            .map_err(map_command_constraint_error)?;
         self.get_command(id)?
             .ok_or_else(|| AppError::not_found("Comando não encontrado"))
     }
@@ -351,6 +356,15 @@ impl SoundboardRepository {
             Ok(())
         })
     }
+}
+
+fn map_command_constraint_error(err: AppError) -> AppError {
+    if let AppError::Database(rusqlite::Error::SqliteFailure(sqlite_err, _)) = &err
+        && sqlite_err.code == rusqlite::ErrorCode::ConstraintViolation
+    {
+        return AppError::conflict("Já existe um comando com este gatilho");
+    }
+    err
 }
 
 fn map_sound_row(row: &Row<'_>) -> rusqlite::Result<Sound> {

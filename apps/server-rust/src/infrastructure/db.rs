@@ -1,8 +1,12 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
+use utoipa::ToSchema;
 
 use crate::shared::error::{AppError, AppResult};
 
@@ -28,9 +32,41 @@ const INCREMENTAL_MIGRATIONS: &[(i64, &str)] = &[
     (8, MIGRATION_008),
 ];
 
+const READER_POOL_SIZE: usize = 4;
+
+/// Atomic counters for locked SQLite operation scopes (each unit represents one
+/// `with_conn`/`with_read_conn` scope rather than individual SQL statements).
+#[derive(Debug, Default)]
+struct DatabaseMetrics {
+    db_operations: AtomicU64,
+    read_operations: AtomicU64,
+    write_operations: AtomicU64,
+    mutex_wait_ns: AtomicU64,
+    mutex_hold_ns: AtomicU64,
+    mutex_contentions: AtomicU64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseMetricsSnapshot {
+    /// Total locked SQLite operation scopes executed (read + write).
+    pub db_operations_total: u64,
+    /// Total locked read-only operation scopes executed.
+    pub read_operations_total: u64,
+    /// Total locked read/write operation scopes executed on the writer connection.
+    pub write_operations_total: u64,
+    pub mutex_wait_ms_total: f64,
+    pub mutex_hold_ms_total: f64,
+    pub mutex_contentions_total: u64,
+    pub reader_pool_size: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    readers: Arc<Vec<Mutex<Connection>>>,
+    next_reader: Arc<AtomicUsize>,
+    metrics: Arc<DatabaseMetrics>,
 }
 
 impl Database {
@@ -39,7 +75,20 @@ impl Database {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        Self::initialize(conn)
+        let mut db = Self::initialize(conn)?;
+        let mut readers = Vec::with_capacity(READER_POOL_SIZE);
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        for _ in 0..READER_POOL_SIZE {
+            if let Ok(reader) = Connection::open_with_flags(path, flags) {
+                let _ = reader.pragma_update(None, "query_only", "ON");
+                let _ = reader.pragma_update(None, "busy_timeout", 5000);
+                let _ = reader.pragma_update(None, "temp_store", "MEMORY");
+                let _ = reader.pragma_update(None, "cache_size", -8000);
+                readers.push(Mutex::new(reader));
+            }
+        }
+        db.readers = Arc::new(readers);
+        Ok(db)
     }
 
     pub fn open_in_memory() -> AppResult<Self> {
@@ -125,27 +174,120 @@ impl Database {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            readers: Arc::new(Vec::new()),
+            next_reader: Arc::new(AtomicUsize::new(0)),
+            metrics: Arc::new(DatabaseMetrics::default()),
         })
     }
 
+    fn lock_measured<'a>(
+        &self,
+        mutex: &'a Mutex<Connection>,
+    ) -> (std::sync::MutexGuard<'a, Connection>, Instant) {
+        let wait_start = Instant::now();
+        let guard = match mutex.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.metrics
+                    .mutex_contentions
+                    .fetch_add(1, Ordering::Relaxed);
+                mutex
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            }
+            Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+        };
+        let wait_ns = u64::try_from(wait_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.metrics
+            .mutex_wait_ns
+            .fetch_add(wait_ns, Ordering::Relaxed);
+        (guard, Instant::now())
+    }
+
+    fn finish_measured(&self, hold_start: Instant, is_read: bool) {
+        let hold_ns = u64::try_from(hold_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.metrics
+            .mutex_hold_ns
+            .fetch_add(hold_ns, Ordering::Relaxed);
+        self.metrics.db_operations.fetch_add(1, Ordering::Relaxed);
+        if is_read {
+            self.metrics.read_operations.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.metrics
+                .write_operations
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> AppResult<T> {
-        let guard = self
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(f(&guard)?)
+        let (guard, hold_start) = self.lock_measured(&self.conn);
+        let result = f(&guard);
+        drop(guard);
+        self.finish_measured(hold_start, false);
+        Ok(result?)
     }
 
     pub fn with_app_conn<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
-        let guard = self
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&guard)
+        let (guard, hold_start) = self.lock_measured(&self.conn);
+        let result = f(&guard);
+        drop(guard);
+        self.finish_measured(hold_start, false);
+        result
+    }
+
+    /// Executes a read-only query against a pooled WAL reader connection when
+    /// available, falling back to the primary connection for `:memory:` DBs.
+    pub fn with_read_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> AppResult<T> {
+        let target = if self.readers.is_empty() {
+            &self.conn
+        } else {
+            let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+            &self.readers[idx]
+        };
+        let (guard, hold_start) = self.lock_measured(target);
+        let result = f(&guard);
+        drop(guard);
+        self.finish_measured(hold_start, true);
+        Ok(result?)
+    }
+
+    pub fn with_read_app_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> AppResult<T>,
+    ) -> AppResult<T> {
+        let target = if self.readers.is_empty() {
+            &self.conn
+        } else {
+            let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+            &self.readers[idx]
+        };
+        let (guard, hold_start) = self.lock_measured(target);
+        let result = f(&guard);
+        drop(guard);
+        self.finish_measured(hold_start, true);
+        result
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub fn metrics(&self) -> DatabaseMetricsSnapshot {
+        let wait_ns = self.metrics.mutex_wait_ns.load(Ordering::Relaxed);
+        let hold_ns = self.metrics.mutex_hold_ns.load(Ordering::Relaxed);
+        DatabaseMetricsSnapshot {
+            db_operations_total: self.metrics.db_operations.load(Ordering::Relaxed),
+            read_operations_total: self.metrics.read_operations.load(Ordering::Relaxed),
+            write_operations_total: self.metrics.write_operations.load(Ordering::Relaxed),
+            mutex_wait_ms_total: wait_ns as f64 / 1_000_000.0,
+            mutex_hold_ms_total: hold_ns as f64 / 1_000_000.0,
+            mutex_contentions_total: self.metrics.mutex_contentions.load(Ordering::Relaxed),
+            reader_pool_size: self.readers.len(),
+        }
     }
 
     pub fn is_ready(&self) -> bool {
-        self.with_conn(|conn| conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)))
+        self.with_read_conn(|conn| conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)))
             .is_ok()
     }
 }

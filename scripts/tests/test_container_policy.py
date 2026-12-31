@@ -129,11 +129,21 @@ class ContainerPolicyTests(unittest.TestCase):
 
     def test_voice_upload_limit_covers_base64_without_changing_video_limit(self):
         config = (ROOT / "apps/web/nginx.conf").read_text()
-        voice = re.search(r"location /api/voice-triggers/\s*\{([^}]+)\}", config)
+        voice = re.search(
+            r"location\s+(?:\^~\s+)?/api/voice-triggers/\s*\{([^}]+)\}",
+            config,
+            re.DOTALL,
+        )
         self.assertIsNotNone(voice)
         self.assertIn("client_max_body_size 14m", voice.group(1))
-        video = re.search(r"location = /api/videos/upload\s*\{([^}]+)\}", config)
+        video = re.search(
+            r"location\s+=\s+/api/videos/upload\s*\{([^}]+)\}",
+            config,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(video)
         self.assertIn("client_max_body_size 2049m", video.group(1))
+        self.assertRegex(config, r"location\s+\^~\s+/api/\s*\{")
 
     def test_nginx_proxies_voice_triggers_without_trailing_slash_redirect(self):
         config = (ROOT / "apps/web/nginx.conf").read_text()

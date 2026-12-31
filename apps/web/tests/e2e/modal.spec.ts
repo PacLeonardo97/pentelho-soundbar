@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures/runtime-guard";
 
 test.describe("Modal dialog accessibility and focus management", () => {
   test("enforces ARIA attributes, Escape/outside/header close, closeDisabled, and focus trap (19 checks)", async ({

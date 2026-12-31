@@ -479,7 +479,7 @@ impl DiagnosticsService {
             loop {
                 interval.tick().await;
                 let point = state.diagnostics.record_sample_point(&state);
-                if state.ws_tx.receiver_count() > 0 {
+                if state.ws_hub.receiver_count() > 0 {
                     state.broadcast("diagnostics.tick", json!({ "point": point }));
                 }
             }

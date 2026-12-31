@@ -1,9 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures/runtime-guard";
 
 test.describe("RemoteProviderForm resilience", () => {
   test("preserves draft, focus, and AWS credentials across background updates and failed saves (8 checks)", async ({
     page,
+    guard,
   }) => {
+    guard.expectHttpError({
+      url: "/api/voice-triggers/engine/providers/tts/amazon_polly/config",
+      status: 400,
+      method: "PUT",
+    });
+
     let submitted: Record<string, unknown> | undefined;
 
     await page.route("**/api/**", async (route) => {

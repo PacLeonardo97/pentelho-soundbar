@@ -40,9 +40,12 @@ export function useMediaQueue(target?: MediaTarget) {
       await action();
       await Promise.all([
         client.invalidateQueries({ queryKey: ["/queue"] }),
-        client.invalidateQueries({ queryKey: ["/playback/queue"] }),
-        client.invalidateQueries({ queryKey: ["/videos/queue"] }),
-        ...(refreshHistory ? [client.invalidateQueries({ queryKey: ["/history"] })] : []),
+        ...(refreshHistory
+          ? [
+              client.invalidateQueries({ queryKey: ["/history"] }),
+              client.invalidateQueries({ queryKey: ["/overview"] }),
+            ]
+          : []),
       ]);
     },
     onError: (error) => {

@@ -97,16 +97,18 @@ export function FloatingQueuesPanel({ open, snapshot }: FloatingQueuesPanelProps
   );
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ["/videos/queue", "floating-inspector", selectedTarget],
+    queryKey: ["/queue", "floating-inspector", selectedTarget],
     queryFn: ({ signal }) => videoApi.queue(1, signal, selectedTarget),
     enabled: open,
-    refetchInterval: open ? 4000 : false,
+    staleTime: 15_000,
+    refetchInterval: open ? 30_000 : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
 
   if (!open) return null;
 
-  const items = data?.data ?? [];
+  const items = (data?.data ?? []).filter((entry) => Boolean(entry?.video));
   const totalQueued = data?.meta.total ?? items.length;
   const activeMatchesTarget =
     snapshot.active && snapshot.hasVideo && (snapshot.target ?? "teamspeak") === selectedTarget;

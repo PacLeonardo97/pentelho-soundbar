@@ -7,17 +7,60 @@ jobs:
   playwright:
     name: Playwright - Browser tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       CI: "true"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+      - name: Install system dependencies for real backend, media, and Nginx E2E
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libsqlite3-dev \
+            libopus-dev \
+            clang \
+            cmake \
+            ffmpeg \
+            nginx \
+            python3
       - name: setup-node
         uses: ./.github/actions/setup-node
-      - name: Install dependencies
+      - name: setup-rust
+        uses: ./.github/actions/setup-rust
+      - name: Cache Rust dependencies for AMD64 E2E backend
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/server-rust -> target
+          shared-key: e2e-backend-x64-v1
+          cache-on-failure: "true"
+      - name: Install Node dependencies
         run: npm ci
       - name: Install Playwright Chromium
         run: npx --workspace=@soundbot/web playwright install --with-deps chromium
-      - name: Run Playwright E2E suite
+      - name: Build backend binary for E2E (separated from Playwright startup)
+        run: node scripts/prepare-e2e-backend.mjs
+      - name: Build frontend bundle for Nginx and Activity E2E checks
+        run: npm run build --workspace=@soundbot/web
+      - name: Run Playwright E2E suite (parallel mocked + isolated real backend)
+        env:
+          E2E_NO_CARGO_BUILD: "1"
         run: bash scripts/run-tests.sh frontend-e2e
+      - name: Verify E2E functional coverage matrix
+        run: npm run test:e2e:matrix
+      - name: Upload Playwright report and failure artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: playwright-e2e-report-${{ github.sha }}
+          overwrite: true
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          if-no-files-found: warn
+          retention-days: 7

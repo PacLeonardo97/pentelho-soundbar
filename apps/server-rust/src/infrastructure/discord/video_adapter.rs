@@ -10,13 +10,12 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 use serde_json::json;
-use tokio::sync::broadcast;
 
 use crate::domain::history::MediaTarget;
 use crate::domain::media::{VideoOutputAdapter, VideoSessionInfo};
 use crate::infrastructure::discord::activity_auth::ActivitySessionStore;
 use crate::infrastructure::media::webm_stream::LiveWebmSubscription;
-use crate::interfaces::ws::WsEnvelope;
+use crate::interfaces::ws::WsHub;
 use crate::shared::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +28,7 @@ struct BoundActivityScope {
 /// Platform-agnostic video output adapter for `MediaTarget::Discord`.
 #[derive(Clone)]
 pub struct DiscordVideoAdapter {
-    ws_tx: broadcast::Sender<WsEnvelope>,
+    ws_hub: WsHub,
     active_session: Arc<RwLock<Option<VideoSessionInfo>>>,
     bound_scope: Arc<RwLock<Option<BoundActivityScope>>>,
     sessions: ActivitySessionStore,
@@ -37,9 +36,9 @@ pub struct DiscordVideoAdapter {
 
 impl DiscordVideoAdapter {
     #[must_use]
-    pub fn new(ws_tx: broadcast::Sender<WsEnvelope>) -> Self {
+    pub fn new(ws_hub: WsHub) -> Self {
         Self {
-            ws_tx,
+            ws_hub,
             active_session: Arc::new(RwLock::new(None)),
             bound_scope: Arc::new(RwLock::new(None)),
             sessions: ActivitySessionStore::new(),
@@ -154,10 +153,10 @@ impl VideoOutputAdapter for DiscordVideoAdapter {
             title = %title,
             "Discord video output adapter attached to live session"
         );
-        let _ = self.ws_tx.send(WsEnvelope::new(
+        let _ = self.ws_hub.publish(
             "video:published",
             json!({ "target": "discord", "sessionId": session_id }),
-        ));
+        );
     }
 
     fn on_session_ended<'a>(

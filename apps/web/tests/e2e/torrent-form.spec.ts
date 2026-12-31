@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures/runtime-guard";
 
 test.describe("Torrent form & video upload modal", () => {
   test("preserves drafts, keyboard navigation, metric isolation, and multi-file selection (11 checks)", async ({

@@ -60,7 +60,7 @@ export function useVideoUpload(defaultTarget: VideoMediaTarget) {
       try {
         await mutation.mutateAsync({ file, title, description, target });
         await Promise.all(
-          ["/videos", "/videos/search", "/queue", "/videos/queue", "/videos/player"].map((key) =>
+          ["/videos", "/videos/search", "/queue", "/videos/player", "/overview"].map((key) =>
             client.invalidateQueries({ queryKey: [key] }),
           ),
         );

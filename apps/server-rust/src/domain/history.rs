@@ -422,7 +422,7 @@ pub struct HistoryFilter {
 }
 
 /// Persisted record returned from the unified `history` table.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct HistoryEntry {
     pub id: String,
     pub category: String,

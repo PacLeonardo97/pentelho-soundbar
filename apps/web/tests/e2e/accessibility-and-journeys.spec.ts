@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import { createVoiceTriggerMock } from "../../src/mocks/voiceTriggerMock";
+import { expect, test } from "./fixtures/runtime-guard";
 
 const EVIDENCE_DIR = process.env.CAPTURE_EVIDENCE_DIR;
 
@@ -345,7 +346,9 @@ async function setupFullAppMocks(page: Page, options?: { failStop?: boolean }) {
 test.describe("Layout, accessibility, clear language, and end-to-end journeys", () => {
   test("validates clear language, tooltips, keyboard navigation, contrast, reduced motion, and error recovery", async ({
     page,
+    guard,
   }) => {
+    guard.expectHttpError({ url: "/api/playback/stop", status: 400, method: "POST" });
     await setupFullAppMocks(page, { failStop: true });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
