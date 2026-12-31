@@ -120,52 +120,136 @@ test.describe("Real E2E — Soundboard (upload, trim, edit, volume, physical cle
     expect(decoded.duration).toBeGreaterThanOrEqual(1.0);
     expect(decoded.duration).toBeLessThanOrEqual(2.2);
 
-    // 3b. Trigger real sound playback on Web adapter, receive live /api/now-playing/stream OggS bytes, and verify history
-    const playRes = await page.request.post("/api/playback/play", {
-      data: { soundId: uploaded.id, target: "web" },
+    // 3b. Trigger real sound playback on Web adapter with a 4s WAV, synchronize with active session,
+    // and unconditionally verify live /api/now-playing/stream Ogg/Opus transmission
+    const liveUploadRes = await page.request.post("/api/sounds", {
+      multipart: {
+        name: "E2E Live Ogg Stream 4s",
+        file: {
+          name: "live-stream-4s.wav",
+          mimeType: "audio/wav",
+          buffer: media.wav4sBuffer,
+        },
+      },
     });
-    expect(playRes.ok(), `play sound on web failed: ${await playRes.text()}`).toBe(true);
+    expect(liveUploadRes.ok(), `live sound upload failed: ${await liveUploadRes.text()}`).toBe(
+      true,
+    );
 
-    // Read first chunk from live /api/now-playing/stream to prove real Ogg/Opus broadcast reception
-    const streamHeader = await page.evaluate(async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3_000);
-      try {
-        const res = await fetch("/api/now-playing/stream", { signal: controller.signal });
-        if (!res.ok || !res.body) {
-          return { status: res.status, contentType: res.headers.get("content-type"), magic: "" };
+    const liveSound = (await liveUploadRes.json()) as { id: number };
+
+    try {
+      const playRes = await page.request.post("/api/playback/play", {
+        data: { soundId: liveSound.id, target: "web" },
+      });
+      expect(playRes.ok(), `play sound on web failed: ${await playRes.text()}`).toBe(true);
+
+      // Synchronize deterministically until the backend reports an active Web audio playback session
+      await expect
+        .poll(
+          async () => {
+            const st = await page.request.get("/api/playback/status?target=web");
+            if (!st.ok()) return null;
+
+            const body = (await st.json()) as { current?: { title?: string } | null };
+
+            return body.current?.title ?? null;
+          },
+          { timeout: 5_000, intervals: [50, 100, 150] },
+        )
+        .toContain("E2E Live Ogg Stream 4s");
+
+      // Unconditionally read live Ogg/Opus stream pages from /api/now-playing/stream (no silent fallback)
+      const streamResult = await page.evaluate(async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6_000);
+        try {
+          const res = await fetch("/api/now-playing/stream", { signal: controller.signal });
+          const contentType = res.headers.get("content-type") ?? "";
+          const sessionHeader = res.headers.get("x-now-playing-session") ?? "";
+          if (res.status !== 200 || !res.body) {
+            return {
+              status: res.status,
+              contentType,
+              sessionHeader,
+              magic: "",
+              totalBytes: 0,
+              oggPageCount: 0,
+              error: null,
+            };
+          }
+
+          const reader = res.body.getReader();
+          const collected: number[] = [];
+          let oggPageCount = 0;
+
+          while (oggPageCount < 3 && collected.length < 32_768) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              for (const b of value) collected.push(b);
+              oggPageCount = 0;
+
+              for (let i = 0; i + 3 < collected.length; i++) {
+                if (
+                  collected[i] === 0x4f &&
+                  collected[i + 1] === 0x67 &&
+                  collected[i + 2] === 0x67 &&
+                  collected[i + 3] === 0x53
+                ) {
+                  oggPageCount += 1;
+                }
+              }
+            }
+          }
+
+          controller.abort();
+
+          return {
+            status: res.status,
+            contentType,
+            sessionHeader,
+            magic: String.fromCharCode(...collected.slice(0, 4)),
+            totalBytes: collected.length,
+            oggPageCount,
+            error: null,
+          };
+        } catch (err) {
+          return {
+            status: 0,
+            contentType: "",
+            sessionHeader: "",
+            magic: "",
+            totalBytes: 0,
+            oggPageCount: 0,
+            error: String(err),
+          };
+        } finally {
+          clearTimeout(timer);
         }
+      });
 
-        const reader = res.body.getReader();
-        const first = await reader.read();
-        controller.abort();
+      expect(streamResult.error, `stream fetch error: ${streamResult.error}`).toBeNull();
+      expect(streamResult.status).toBe(200);
+      expect(streamResult.contentType).toContain("audio/ogg");
+      expect(streamResult.sessionHeader.length).toBeGreaterThan(0);
+      expect(streamResult.magic).toBe("OggS");
+      expect(streamResult.totalBytes).toBeGreaterThan(100);
+      expect(streamResult.oggPageCount).toBeGreaterThanOrEqual(3);
 
-        const bytes = first.value ? Array.from(first.value.slice(0, 4)) : [];
+      // Stop cleanly and confirm history recorded the playback on Web target
+      await page.request.post("/api/playback/stop", { data: { target: "web" } });
 
-        return {
-          status: res.status,
-          contentType: res.headers.get("content-type"),
-          magic: String.fromCharCode(...bytes),
-        };
-      } catch {
-        return { status: 0, contentType: null, magic: "" };
-      } finally {
-        clearTimeout(timer);
-      }
-    });
-    if (streamHeader.status === 200) {
-      expect(streamHeader.contentType ?? "").toContain("audio/ogg");
-      expect(streamHeader.magic).toBe("OggS");
+      const webHistory = (await (
+        await page.request.get("/api/history?page=1&limit=10&target=web")
+      ).json()) as { data: Array<{ title: string; targetAdapter?: string }> };
+      expect(webHistory.data.some((item) => item.title.includes("E2E Live Ogg Stream 4s"))).toBe(
+        true,
+      );
+    } finally {
+      await page.request.post("/api/playback/stop", { data: { target: "web" } });
+      await page.request.delete(`/api/sounds/${liveSound.id}`);
     }
-
-    // Stop cleanly and confirm history recorded the playback on Web target
-    await page.waitForTimeout(300);
-    await page.request.post("/api/playback/stop", { data: { target: "web" } });
-
-    const webHistory = (await (
-      await page.request.get("/api/history?page=1&limit=10&target=web")
-    ).json()) as { data: Array<{ title: string; targetAdapter?: string }> };
-    expect(webHistory.data.some((item) => item.title.includes("E2E Sine Renamed"))).toBe(true);
 
     // 4. Create command, reject duplicate trigger with exact HTTP 409, verify in /commands UI and Dashboard overview
     const cmdRes = await page.request.post("/api/commands", {

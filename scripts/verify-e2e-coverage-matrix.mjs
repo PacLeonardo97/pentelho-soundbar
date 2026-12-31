@@ -22,6 +22,7 @@ const VALID_EXEC_STATUSES = new Set([
 const VALID_VALIDATION_TYPES = new Set([
   "e2e_browser",
   "api_integration",
+  "rust_integration",
   "rust_contract",
   "python_policy",
   "soak",
@@ -66,6 +67,15 @@ const counts = {
   skippedMissingDep: 0,
   pendingExternal: 0,
   notImplemented: 0,
+  byType: {
+    e2e_browser: 0,
+    api_integration: 0,
+    rust_integration: 0,
+    rust_contract: 0,
+    python_policy: 0,
+    soak: 0,
+    uncovered: 0,
+  },
 };
 
 for (const entry of entries) {
@@ -138,6 +148,10 @@ for (const entry of entries) {
   else if (entry.executionStatus === "skipped_missing_dep") counts.skippedMissingDep++;
   else if (entry.executionStatus === "pending_external") counts.pendingExternal++;
   else if (entry.executionStatus === "not_implemented") counts.notImplemented++;
+
+  if (VALID_VALIDATION_TYPES.has(entry.validationType)) {
+    counts.byType[entry.validationType]++;
+  }
 }
 
 if (errors.length > 0) {
@@ -147,6 +161,7 @@ if (errors.length > 0) {
 
 process.stdout.write(
   `Functional Coverage Matrix OK: total=${counts.total} ` +
+    `(type: e2e_browser=${counts.byType.e2e_browser}, rust_integration=${counts.byType.rust_integration}, rust_contract=${counts.byType.rust_contract}, python_policy=${counts.byType.python_policy}, soak=${counts.byType.soak}, uncovered=${counts.byType.uncovered}) ` +
     `(mode: real=${counts.real}, mocked=${counts.mocked}, opt_in_real=${counts.optInReal}, none=${counts.none}) ` +
     `(impl: implemented=${counts.implemented}, partial=${counts.partial}, pending=${counts.pending}) ` +
     `(exec: passed_local=${counts.passedLocal}, skipped_missing_dep=${counts.skippedMissingDep}, pending_external=${counts.pendingExternal}, not_implemented=${counts.notImplemented})\n`,
